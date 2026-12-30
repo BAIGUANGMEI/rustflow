@@ -96,6 +96,7 @@ message TaskRunMessage {
   int64 version = 10;
   google.protobuf.Timestamp created_at = 11;
   google.protobuf.Timestamp updated_at = 12;
+  repeated string upstream_task_run_ids = 13;
 }
 
 message CreateTaskRunRequest {
@@ -105,6 +106,7 @@ message CreateTaskRunRequest {
   optional string cache_key = 4;
   RunState initial_state = 5;
   int32 attempt = 6;
+  repeated string upstream_task_run_ids = 7;
 }
 
 message ProposeFlowRunStateRequest {

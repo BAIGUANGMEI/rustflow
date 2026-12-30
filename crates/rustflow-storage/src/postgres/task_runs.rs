@@ -13,14 +13,32 @@ use uuid::Uuid;
 use super::{PostgresStorage, map_pg_err};
 use crate::traits::TaskRunRepo;
 
+fn decode_upstream_ids(val: serde_json::Value) -> Result<Vec<TaskRunId>> {
+    let strings: Vec<String> = serde_json::from_value(val).map_err(|err| {
+        RustflowError::Serialization(format!(
+            "invalid task_runs.upstream_task_run_ids JSONB: {err}"
+        ))
+    })?;
+    strings
+        .into_iter()
+        .map(|s| {
+            s.parse::<Uuid>().map(TaskRunId::from_uuid).map_err(|err| {
+                RustflowError::Serialization(format!("invalid upstream task_run_id `{s}`: {err}"))
+            })
+        })
+        .collect()
+}
+
 fn row_to_task_run(row: &PgRow) -> Result<TaskRun> {
     let state_type_raw: String = row.get("state_type");
+    let upstream_val: serde_json::Value = row.get("upstream_task_run_ids");
     Ok(TaskRun {
         id: TaskRunId::from_uuid(row.get::<Uuid, _>("id")),
         flow_run_id: FlowRunId::from_uuid(row.get::<Uuid, _>("flow_run_id")),
         task_key: row.get("task_key"),
         name: row.get("name"),
         cache_key: row.get("cache_key"),
+        upstream_task_run_ids: decode_upstream_ids(upstream_val)?,
         state_type: StateType::from_str(&state_type_raw)?,
         state_name: row.get("state_name"),
         state_message: row.get("state_message"),
@@ -41,18 +59,25 @@ impl TaskRunRepo for PostgresStorage {
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
         let now = now_utc();
         let id = TaskRunId::new().into_uuid();
+        let upstream_val = serde_json::to_value(
+            cmd.upstream_task_run_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|err| RustflowError::Serialization(err.to_string()))?;
         let start_time = (cmd.initial_state.state_type == StateType::Running).then_some(now);
         let end_time = cmd.initial_state.state_type.is_terminal().then_some(now);
 
         let row = sqlx::query(
             r#"
             INSERT INTO task_runs (
-                id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
+                id, flow_run_id, task_key, name, cache_key, upstream_task_run_ids, state_type, state_name, state_message,
                 state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, $14, $14)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1, $15, $15)
             RETURNING
-                id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
+                id, flow_run_id, task_key, name, cache_key, upstream_task_run_ids, state_type, state_name, state_message,
                 state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             "#,
         )
@@ -61,6 +86,7 @@ impl TaskRunRepo for PostgresStorage {
         .bind(&cmd.task_key)
         .bind(&cmd.name)
         .bind(&cmd.cache_key)
+        .bind(&upstream_val)
         .bind(cmd.initial_state.state_type.as_str())
         .bind(&cmd.initial_state.name)
         .bind(&cmd.initial_state.message)
@@ -99,7 +125,7 @@ impl TaskRunRepo for PostgresStorage {
         let row = sqlx::query(
             r#"
             SELECT
-                id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
+                id, flow_run_id, task_key, name, cache_key, upstream_task_run_ids, state_type, state_name, state_message,
                 state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             FROM task_runs
             WHERE id = $1
@@ -123,7 +149,7 @@ impl TaskRunRepo for PostgresStorage {
         let rows = sqlx::query(
             r#"
             SELECT
-                id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
+                id, flow_run_id, task_key, name, cache_key, upstream_task_run_ids, state_type, state_name, state_message,
                 state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             FROM task_runs
             WHERE flow_run_id = $1
@@ -195,7 +221,7 @@ impl TaskRunRepo for PostgresStorage {
                 updated_at = $9
             WHERE id = $10 AND version = $11
             RETURNING
-                id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
+                id, flow_run_id, task_key, name, cache_key, upstream_task_run_ids, state_type, state_name, state_message,
                 state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             "#,
         )
@@ -249,7 +275,7 @@ impl TaskRunRepo for PostgresStorage {
         let row = sqlx::query(
             r#"
             SELECT
-                id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
+                id, flow_run_id, task_key, name, cache_key, upstream_task_run_ids, state_type, state_name, state_message,
                 state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             FROM task_runs
             WHERE cache_key = $1 AND state_type = 'completed'

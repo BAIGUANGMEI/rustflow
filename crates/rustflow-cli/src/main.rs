@@ -1,6 +1,7 @@
 //! `rustflow` single-binary CLI entrypoint (server, worker, DB lifecycle, and management commands).
 
 mod http_client;
+mod profiles;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -65,17 +66,17 @@ struct Cli {
 
 #[derive(Debug, Clone, Args)]
 struct ApiOpts {
-    /// Control-plane HTTP API URL.
-    #[arg(
-        long,
-        env = "RUSTFLOW_API_URL",
-        default_value = "http://127.0.0.1:4200"
-    )]
-    api_url: String,
+    /// Control-plane HTTP API URL (falls back to active profile, then http://127.0.0.1:4200).
+    #[arg(long, env = "RUSTFLOW_API_URL")]
+    api_url: Option<String>,
 
-    /// Optional API key for Bearer authentication.
+    /// Optional API key for Bearer authentication (falls back to active profile).
     #[arg(long, env = "RUSTFLOW_API_KEY")]
     api_key: Option<String>,
+
+    /// Optional workspace header (`X-Rustflow-Workspace`, falls back to active profile).
+    #[arg(long, env = "RUSTFLOW_WORKSPACE")]
+    workspace: Option<String>,
 
     /// Print raw JSON output.
     #[arg(long)]
@@ -84,7 +85,21 @@ struct ApiOpts {
 
 impl ApiOpts {
     fn client(&self) -> CliHttpClient {
-        CliHttpClient::new(self.api_url.clone(), self.api_key.clone())
+        let prof = profiles::active_profile();
+        let url = self
+            .api_url
+            .clone()
+            .or_else(|| prof.as_ref().map(|p| p.api_url.clone()))
+            .unwrap_or_else(|| "http://127.0.0.1:4200".to_string());
+        let key = self
+            .api_key
+            .clone()
+            .or_else(|| prof.as_ref().and_then(|p| p.api_key.clone()));
+        let workspace = self
+            .workspace
+            .clone()
+            .or_else(|| prof.as_ref().and_then(|p| p.workspace.clone()));
+        CliHttpClient::new_with_workspace(url, key, workspace)
     }
 }
 
@@ -161,6 +176,42 @@ enum Commands {
         command: VariableCommands,
     },
 
+    /// Manage run and task visual artifacts.
+    Artifact {
+        #[command(subcommand)]
+        command: ArtifactCommands,
+    },
+
+    /// Manage typed configuration blocks and secret credentials.
+    Block {
+        #[command(subcommand)]
+        command: BlockCommands,
+    },
+
+    /// List, toggle, and delete automation rules.
+    Automation {
+        #[command(subcommand)]
+        command: AutomationCommands,
+    },
+
+    /// Inspect caller identity and manage scoped API keys.
+    Auth {
+        #[command(subcommand)]
+        command: AuthCommands,
+    },
+
+    /// Query immutable security and mutation audit logs.
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommands,
+    },
+
+    /// Manage named CLI connection profiles.
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommands,
+    },
+
     /// Prints build version and supported storage backends.
     Version,
 }
@@ -198,6 +249,22 @@ enum RunCommands {
         id: String,
         #[arg(long, default_value = "cancelled via CLI")]
         reason: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Fetch or stream (`--follow`) logs for a flow run.
+    Logs {
+        id: String,
+        #[arg(long)]
+        task_run_id: Option<String>,
+        #[arg(long)]
+        level: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long)]
+        follow: bool,
+        #[arg(long, default_value_t = 200)]
+        limit: u32,
         #[command(flatten)]
         api: ApiOpts,
     },
@@ -381,6 +448,187 @@ enum VariableCommands {
         key: String,
         #[command(flatten)]
         api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ArtifactCommands {
+    /// List artifacts.
+    List {
+        #[arg(long)]
+        flow_run_id: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Get an artifact by ID.
+    Get {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Create an artifact (`markdown`, `table`, `link`, `progress`, or `json`).
+    Create {
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        data: String,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        flow_run_id: Option<String>,
+        #[arg(long)]
+        task_run_id: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Delete an artifact by ID.
+    Delete {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BlockCommands {
+    /// List built-in and custom block types.
+    Types {
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// List block documents (secret fields masked).
+    List {
+        #[arg(long)]
+        block_type: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Load a block document (decrypts secret fields).
+    Get {
+        block_type: String,
+        name: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Create or update a typed block document.
+    Set {
+        block_type: String,
+        name: String,
+        #[arg(long)]
+        data: String,
+        #[arg(long)]
+        description: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Delete a block document.
+    Delete {
+        block_type: String,
+        name: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AutomationCommands {
+    /// List automation rules.
+    List {
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Enable an automation rule by ID.
+    Enable {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Disable an automation rule by ID.
+    Disable {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Delete an automation rule by ID.
+    Delete {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AuthCommands {
+    /// Show the authenticated principal, role, and workspace.
+    Whoami {
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Manage scoped dynamic API keys.
+    Key {
+        #[command(subcommand)]
+        command: AuthKeyCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AuthKeyCommands {
+    List {
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    Create {
+        name: String,
+        #[arg(long, default_value = "operator")]
+        role: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    Revoke {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AuditCommands {
+    /// List security and mutation audit logs.
+    List {
+        #[arg(long)]
+        actor: Option<String>,
+        #[arg(long)]
+        method: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ProfileCommands {
+    List,
+    Set {
+        name: String,
+        #[arg(long)]
+        api_url: String,
+        #[arg(long)]
+        api_key: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    Use {
+        name: String,
+    },
+    Delete {
+        name: String,
     },
 }
 
@@ -578,6 +826,32 @@ async fn set_work_queue_paused(api: &ApiOpts, id: &str, paused: bool) -> Result<
     Ok(())
 }
 
+async fn set_automation_enabled(api: &ApiOpts, id: &str, enabled: bool) -> Result<()> {
+    let client = api.client();
+    let list = client
+        .request_json(Method::GET, "/api/v1/automations?limit=200", None)
+        .await?;
+    let auto = list["automations"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|a| a["id"].as_str() == Some(id)))
+        .cloned()
+        .ok_or_else(|| RustflowError::NotFound {
+            entity: "automation",
+            id: id.to_string(),
+        })?;
+    let body = json!({
+        "name": auto["name"],
+        "enabled": enabled,
+        "trigger": auto["trigger_spec"],
+        "actions": auto["actions_spec"],
+    });
+    let updated = client
+        .request_json(Method::POST, "/api/v1/automations", Some(&body))
+        .await?;
+    print_output(&updated, api.json);
+    Ok(())
+}
+
 async fn set_work_pool_paused(api: &ApiOpts, name: &str, paused: bool) -> Result<()> {
     let client = api.client();
     let list = client
@@ -686,6 +960,8 @@ async fn run() -> Result<()> {
                     .with_broker(broker.clone())
                     .with_role(cfg.server.role)
                     .with_api_keys(cfg.server.api_keys.clone())
+                    .with_scoped_keys(cfg.server.scoped_keys.clone())
+                    .with_basic_auth(cfg.server.basic_auth.clone())
                     .with_secret_key(cfg.server.secret_key.clone());
 
                 let shutdown = CancellationToken::new();
@@ -852,6 +1128,43 @@ async fn run() -> Result<()> {
                     .await?;
                 print_output(&res, api.json);
                 Ok(())
+            }
+            RunCommands::Logs {
+                id,
+                task_run_id,
+                level,
+                search,
+                follow,
+                limit,
+                api,
+            } => {
+                let mut qs = format!("limit={limit}");
+                if let Some(tr) = task_run_id {
+                    qs.push_str(&format!("&task_run_id={}", encode_path_segment(&tr)));
+                }
+                if let Some(lvl) = level {
+                    qs.push_str(&format!("&level={}", encode_path_segment(&lvl)));
+                }
+                if let Some(s) = search {
+                    qs.push_str(&format!("&q={}", encode_path_segment(&s)));
+                }
+                if follow {
+                    let stream_qs = format!("flow_run_id={}&{qs}", encode_path_segment(&id));
+                    api.client()
+                        .stream_sse(&format!("/api/v1/logs/stream?{stream_qs}"))
+                        .await
+                } else {
+                    let res = api
+                        .client()
+                        .request_json(
+                            Method::GET,
+                            &format!("/api/v1/flow-runs/{}/logs?{qs}", encode_path_segment(&id)),
+                            None,
+                        )
+                        .await?;
+                    print_output(&res, api.json);
+                    Ok(())
+                }
             }
         },
         Commands::Deployment { command } => match command {
@@ -1121,6 +1434,320 @@ async fn run() -> Result<()> {
                     )
                     .await?;
                 print_output(&res, api.json);
+                Ok(())
+            }
+        },
+        Commands::Artifact { command } => match command {
+            ArtifactCommands::List {
+                flow_run_id,
+                key,
+                kind,
+                api,
+            } => {
+                let mut qs = String::new();
+                if let Some(fr) = flow_run_id {
+                    qs.push_str(&format!("flow_run_id={}&", encode_path_segment(&fr)));
+                }
+                if let Some(k) = key {
+                    qs.push_str(&format!("key={}&", encode_path_segment(&k)));
+                }
+                if let Some(kd) = kind {
+                    qs.push_str(&format!("kind={}&", encode_path_segment(&kd)));
+                }
+                let path = if qs.is_empty() {
+                    "/api/v1/artifacts".to_string()
+                } else {
+                    format!("/api/v1/artifacts?{}", qs.trim_end_matches('&'))
+                };
+                let res = api.client().request_json(Method::GET, &path, None).await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            ArtifactCommands::Get { id, api } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::GET,
+                        &format!("/api/v1/artifacts/{}", encode_path_segment(&id)),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            ArtifactCommands::Create {
+                kind,
+                data,
+                key,
+                flow_run_id,
+                task_run_id,
+                description,
+                api,
+            } => {
+                let data_val: Value = serde_json::from_str(&data).map_err(|err| {
+                    RustflowError::InvalidInput(format!("invalid --data JSON: {err}"))
+                })?;
+                let body = json!({
+                    "kind": kind,
+                    "data": data_val,
+                    "key": key,
+                    "flow_run_id": flow_run_id,
+                    "task_run_id": task_run_id,
+                    "description": description,
+                });
+                let res = api
+                    .client()
+                    .request_json(Method::POST, "/api/v1/artifacts", Some(&body))
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            ArtifactCommands::Delete { id, api } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::DELETE,
+                        &format!("/api/v1/artifacts/{}", encode_path_segment(&id)),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+        },
+        Commands::Block { command } => match command {
+            BlockCommands::Types { api } => {
+                let res = api
+                    .client()
+                    .request_json(Method::GET, "/api/v1/block-types", None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            BlockCommands::List { block_type, api } => {
+                let path = match block_type {
+                    Some(t) => {
+                        format!("/api/v1/blocks?block_type_slug={}", encode_path_segment(&t))
+                    }
+                    None => "/api/v1/blocks".to_string(),
+                };
+                let res = api.client().request_json(Method::GET, &path, None).await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            BlockCommands::Get {
+                block_type,
+                name,
+                api,
+            } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::GET,
+                        &format!(
+                            "/api/v1/blocks/{}/{}",
+                            encode_path_segment(&block_type),
+                            encode_path_segment(&name)
+                        ),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            BlockCommands::Set {
+                block_type,
+                name,
+                data,
+                description,
+                api,
+            } => {
+                let data_val: Value = serde_json::from_str(&data).map_err(|err| {
+                    RustflowError::InvalidInput(format!("invalid --data JSON: {err}"))
+                })?;
+                let body = json!({
+                    "block_type_slug": block_type,
+                    "name": name,
+                    "data": data_val,
+                    "description": description,
+                });
+                let res = api
+                    .client()
+                    .request_json(Method::POST, "/api/v1/blocks", Some(&body))
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            BlockCommands::Delete {
+                block_type,
+                name,
+                api,
+            } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::DELETE,
+                        &format!(
+                            "/api/v1/blocks/{}/{}",
+                            encode_path_segment(&block_type),
+                            encode_path_segment(&name)
+                        ),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+        },
+        Commands::Automation { command } => match command {
+            AutomationCommands::List { api } => {
+                let res = api
+                    .client()
+                    .request_json(Method::GET, "/api/v1/automations?limit=200", None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            AutomationCommands::Enable { id, api } => set_automation_enabled(&api, &id, true).await,
+            AutomationCommands::Disable { id, api } => {
+                set_automation_enabled(&api, &id, false).await
+            }
+            AutomationCommands::Delete { id, api } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::DELETE,
+                        &format!("/api/v1/automations/{}", encode_path_segment(&id)),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+        },
+        Commands::Auth { command } => match command {
+            AuthCommands::Whoami { api } => {
+                let res = api
+                    .client()
+                    .request_json(Method::GET, "/api/v1/auth/whoami", None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            AuthCommands::Key { command } => match command {
+                AuthKeyCommands::List { api } => {
+                    let res = api
+                        .client()
+                        .request_json(Method::GET, "/api/v1/auth/keys", None)
+                        .await?;
+                    print_output(&res, api.json);
+                    Ok(())
+                }
+                AuthKeyCommands::Create { name, role, api } => {
+                    let workspace = api
+                        .workspace
+                        .clone()
+                        .unwrap_or_else(|| "default".to_string());
+                    let body = json!({
+                        "name": name,
+                        "role": role,
+                        "workspace": workspace,
+                    });
+                    let res = api
+                        .client()
+                        .request_json(Method::POST, "/api/v1/auth/keys", Some(&body))
+                        .await?;
+                    print_output(&res, api.json);
+                    Ok(())
+                }
+                AuthKeyCommands::Revoke { id, api } => {
+                    let res = api
+                        .client()
+                        .request_json(
+                            Method::DELETE,
+                            &format!("/api/v1/auth/keys/{}", encode_path_segment(&id)),
+                            None,
+                        )
+                        .await?;
+                    print_output(&res, api.json);
+                    Ok(())
+                }
+            },
+        },
+        Commands::Audit { command } => match command {
+            AuditCommands::List {
+                actor,
+                method,
+                limit,
+                api,
+            } => {
+                let mut qs = format!("limit={limit}");
+                if let Some(a) = actor {
+                    qs.push_str(&format!("&actor={}", encode_path_segment(&a)));
+                }
+                if let Some(ref w) = api.workspace {
+                    qs.push_str(&format!("&workspace={}", encode_path_segment(w)));
+                }
+                if let Some(m) = method {
+                    qs.push_str(&format!("&method={}", encode_path_segment(&m)));
+                }
+                let res = api
+                    .client()
+                    .request_json(Method::GET, &format!("/api/v1/audit-logs?{qs}"), None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+        },
+        Commands::Profile { command } => match command {
+            ProfileCommands::List => {
+                let file = profiles::load_profiles();
+                print_output(&serde_json::to_value(file).unwrap_or(json!({})), false);
+                Ok(())
+            }
+            ProfileCommands::Set {
+                name,
+                api_url,
+                api_key,
+                workspace,
+            } => {
+                let mut file = profiles::load_profiles();
+                file.profiles.insert(
+                    name.clone(),
+                    profiles::CliProfile {
+                        api_url,
+                        api_key,
+                        workspace,
+                    },
+                );
+                if file.active.is_none() {
+                    file.active = Some(name);
+                }
+                profiles::save_profiles(&file)?;
+                print_output(&serde_json::to_value(file).unwrap_or(json!({})), false);
+                Ok(())
+            }
+            ProfileCommands::Use { name } => {
+                let mut file = profiles::load_profiles();
+                if !file.profiles.contains_key(&name) {
+                    return Err(RustflowError::NotFound {
+                        entity: "profile",
+                        id: name,
+                    });
+                }
+                file.active = Some(name);
+                profiles::save_profiles(&file)?;
+                print_output(&serde_json::to_value(file).unwrap_or(json!({})), false);
+                Ok(())
+            }
+            ProfileCommands::Delete { name } => {
+                let mut file = profiles::load_profiles();
+                let removed = file.profiles.remove(&name).is_some();
+                if file.active.as_deref() == Some(name.as_str()) {
+                    file.active = file.profiles.keys().next().cloned();
+                }
+                profiles::save_profiles(&file)?;
+                print_output(&json!({ "deleted": removed }), false);
                 Ok(())
             }
         },

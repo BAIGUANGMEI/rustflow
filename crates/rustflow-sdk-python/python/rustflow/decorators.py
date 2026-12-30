@@ -32,6 +32,7 @@ from .context import (
     TaskRunContext,
     _current_flow,
     _current_task,
+    _pending_task_meta,
 )
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
 from .results import LocalResultStore, ResultStore, default_result_store
@@ -192,9 +193,26 @@ def build_parameter_schema(fn: Callable[..., Any]) -> dict[str, Any]:
     return schema
 
 
+def _collect_upstream_futures(value: Any, out: list[TaskFuture]) -> None:
+    if isinstance(value, TaskFuture):
+        out.append(value)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            _collect_upstream_futures(item, out)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _collect_upstream_futures(item, out)
+
+
 def _resolve_futures(value: Any) -> Any:
     if isinstance(value, TaskFuture):
         return value.result()
+    if isinstance(value, list):
+        return [_resolve_futures(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_resolve_futures(v) for v in value)
+    if isinstance(value, dict):
+        return {k: _resolve_futures(v) for k, v in value.items()}
     return value
 
 
@@ -720,9 +738,20 @@ def task(
                     raise FlowCancelledError("flow run cancelled before task start")
 
                 active_store = result_store or flow_ctx.result_store or default_result_store()
+                pending_meta = _pending_task_meta.get()
+                upstream_ids: list[str] = []
+                future_handle: Optional[TaskFuture] = None
+                if pending_meta is not None:
+                    upstream_ids, future_handle = pending_meta
+                    _pending_task_meta.set(None)
                 task_run_id, version = session.create_task_run(
-                    task_key=task_name, name=task_name, cache_key=cache_key
+                    task_key=task_name,
+                    name=task_name,
+                    cache_key=cache_key,
+                    upstream_task_run_ids=upstream_ids,
                 )
+                if future_handle is not None:
+                    future_handle.task_run_id = task_run_id
                 attempt = 1
 
                 while True:
@@ -811,9 +840,20 @@ def task(
                     raise FlowCancelledError("flow run cancelled before task start")
 
                 active_store = result_store or flow_ctx.result_store or default_result_store()
+                pending_meta = _pending_task_meta.get()
+                upstream_ids: list[str] = []
+                future_handle: Optional[TaskFuture] = None
+                if pending_meta is not None:
+                    upstream_ids, future_handle = pending_meta
+                    _pending_task_meta.set(None)
                 task_run_id, version = session.create_task_run(
-                    task_key=task_name, name=task_name, cache_key=cache_key
+                    task_key=task_name,
+                    name=task_name,
+                    cache_key=cache_key,
+                    upstream_task_run_ids=upstream_ids,
                 )
+                if future_handle is not None:
+                    future_handle.task_run_id = task_run_id
                 attempt = 1
 
                 while True:
@@ -895,16 +935,41 @@ def task(
                 raise RustflowError(
                     f"@task `{task_name}.submit()` must be invoked inside an active @flow"
                 )
+            wait_for = kwargs.pop("wait_for", None)
+            upstream_futs: list[TaskFuture] = []
+            _collect_upstream_futures(args, upstream_futs)
+            _collect_upstream_futures(kwargs, upstream_futs)
+            if wait_for is not None:
+                _collect_upstream_futures(wait_for, upstream_futs)
+
             ctx_copy = contextvars.copy_context()
+            fut = TaskFuture(None, task_name)
 
             def _run_in_thread() -> Any:
                 resolved_args = tuple(_resolve_futures(a) for a in args)
                 resolved_kwargs = {k: _resolve_futures(v) for k, v in kwargs.items()}
-                if inspect.iscoroutinefunction(fn):
-                    return ctx_copy.run(lambda: asyncio.run(wrapper(*resolved_args, **resolved_kwargs)))
-                return ctx_copy.run(wrapper, *resolved_args, **resolved_kwargs)
+                if wait_for is not None:
+                    _resolve_futures(wait_for)
+                seen_ids: set[str] = set()
+                upstream_ids: list[str] = []
+                for uf in upstream_futs:
+                    if uf.task_run_id and uf.task_run_id not in seen_ids:
+                        seen_ids.add(uf.task_run_id)
+                        upstream_ids.append(uf.task_run_id)
 
-            return TaskFuture(flow_ctx.executor.submit(_run_in_thread), task_name)
+                def _invoke() -> Any:
+                    meta_tok = _pending_task_meta.set((upstream_ids, fut))
+                    try:
+                        if inspect.iscoroutinefunction(fn):
+                            return asyncio.run(wrapper(*resolved_args, **resolved_kwargs))
+                        return wrapper(*resolved_args, **resolved_kwargs)
+                    finally:
+                        _pending_task_meta.reset(meta_tok)
+
+                return ctx_copy.run(_invoke)
+
+            fut._future = flow_ctx.executor.submit(_run_in_thread)
+            return fut
 
         def map_items(*iterables: Iterable[Any], **static_kwargs: Any) -> list[TaskFuture]:
             futures: list[TaskFuture] = []

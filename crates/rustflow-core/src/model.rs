@@ -6,10 +6,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::config::Role;
 use crate::error::{Result, RustflowError};
 use crate::id::{
-    AutomationId, ConcurrencyLimitId, DeploymentId, EventId, FlowId, FlowRunId, LeaseId, TaskRunId,
-    WorkPoolId, WorkQueueId, WorkerId,
+    ApiKeyId, ArtifactId, AuditLogId, AutomationId, BlockId, ConcurrencyLimitId, DeploymentId,
+    EventId, FlowId, FlowRunId, LeaseId, TaskRunId, WorkPoolId, WorkQueueId, WorkerId,
 };
 use crate::state::{RunState, StateType};
 
@@ -412,6 +413,8 @@ pub struct TaskRun {
     pub task_key: String,
     pub name: String,
     pub cache_key: Option<String>,
+    #[serde(default)]
+    pub upstream_task_run_ids: Vec<TaskRunId>,
     pub state_type: StateType,
     pub state_name: String,
     pub state_message: Option<String>,
@@ -432,6 +435,8 @@ pub struct CreateTaskRun {
     pub task_key: String,
     pub name: String,
     pub cache_key: Option<String>,
+    #[serde(default)]
+    pub upstream_task_run_ids: Vec<TaskRunId>,
     pub initial_state: RunState,
     pub attempt: i32,
 }
@@ -449,6 +454,7 @@ impl CreateTaskRun {
             task_key: task_key.into(),
             name: name.into(),
             cache_key: None,
+            upstream_task_run_ids: Vec::new(),
             initial_state,
             attempt: 1,
         }
@@ -715,6 +721,207 @@ pub struct LogEntry {
     pub message: String,
     pub logger_name: String,
     pub timestamp: DateTime<Utc>,
+}
+
+/// Dynamic filter criteria for cross-run log search.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogFilter {
+    pub flow_run_id: Option<FlowRunId>,
+    pub task_run_id: Option<TaskRunId>,
+    pub level: Option<String>,
+    pub search: Option<String>,
+    pub since: Option<DateTime<Utc>>,
+    pub until: Option<DateTime<Utc>>,
+}
+
+/// Kind of visual artifact attached to a flow or task run.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Markdown,
+    Table,
+    Link,
+    Progress,
+    Json,
+}
+
+impl ArtifactKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown",
+            Self::Table => "table",
+            Self::Link => "link",
+            Self::Progress => "progress",
+            Self::Json => "json",
+        }
+    }
+}
+
+impl std::str::FromStr for ArtifactKind {
+    type Err = RustflowError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "markdown" => Ok(Self::Markdown),
+            "table" => Ok(Self::Table),
+            "link" => Ok(Self::Link),
+            "progress" => Ok(Self::Progress),
+            "json" => Ok(Self::Json),
+            other => Err(RustflowError::InvalidInput(format!(
+                "invalid artifact kind `{other}` (expected markdown, table, link, progress, or json)"
+            ))),
+        }
+    }
+}
+
+/// Persisted visual artifact produced by a flow or task run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: ArtifactId,
+    pub key: Option<String>,
+    pub kind: ArtifactKind,
+    pub flow_run_id: Option<FlowRunId>,
+    pub task_run_id: Option<TaskRunId>,
+    pub description: Option<String>,
+    pub data: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Command to create an artifact.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CreateArtifact {
+    pub key: Option<String>,
+    pub kind: ArtifactKind,
+    pub flow_run_id: Option<FlowRunId>,
+    pub task_run_id: Option<TaskRunId>,
+    pub description: Option<String>,
+    pub data: serde_json::Value,
+}
+
+/// Dynamic filter criteria for querying artifacts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactFilter {
+    pub flow_run_id: Option<FlowRunId>,
+    pub task_run_id: Option<TaskRunId>,
+    pub key: Option<String>,
+    pub kind: Option<ArtifactKind>,
+}
+
+/// Schema definition for a typed Block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlockType {
+    pub slug: String,
+    pub display_name: String,
+    pub description: Option<String>,
+    pub schema: serde_json::Value,
+    #[serde(default)]
+    pub secret_fields: Vec<String>,
+    #[serde(default)]
+    pub builtin: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Command to register or update a custom Block type.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpsertBlockType {
+    pub slug: String,
+    pub display_name: String,
+    pub description: Option<String>,
+    pub schema: serde_json::Value,
+    #[serde(default)]
+    pub secret_fields: Vec<String>,
+}
+
+/// Persisted typed Block document (secret fields encrypted at rest when `secret_key` is set).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlockDocument {
+    pub id: BlockId,
+    pub block_type_slug: String,
+    pub name: String,
+    pub data: serde_json::Value,
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Command to upsert a typed Block document keyed by `(block_type_slug, name)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpsertBlockDocument {
+    pub block_type_slug: String,
+    pub name: String,
+    pub data: serde_json::Value,
+    pub description: Option<String>,
+}
+
+/// Logical workspace for RBAC scope isolation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Command to create or update a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertWorkspace {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// Persisted scoped API key metadata (never stores plaintext secret).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeyRecord {
+    pub id: ApiKeyId,
+    pub name: String,
+    pub key_prefix: String,
+    #[serde(skip_serializing)]
+    pub key_hash: String,
+    pub role: Role,
+    pub workspace: String,
+    pub revoked: bool,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// Command to persist a hashed API key record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateApiKeyRecord {
+    pub name: String,
+    pub key_prefix: String,
+    pub key_hash: String,
+    pub role: Role,
+    pub workspace: String,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// Immutable security & mutation audit record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditLogEntry {
+    pub id: AuditLogId,
+    pub actor: String,
+    pub role: String,
+    pub workspace: String,
+    pub method: String,
+    pub path: String,
+    pub status_code: i32,
+    pub resource_kind: Option<String>,
+    pub resource_id: Option<String>,
+    pub detail: Option<String>,
+    pub occurred_at: DateTime<Utc>,
+}
+
+/// Dynamic filter criteria for querying audit logs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditLogFilter {
+    pub actor: Option<String>,
+    pub workspace: Option<String>,
+    pub method: Option<String>,
+    pub since: Option<DateTime<Utc>>,
+    pub until: Option<DateTime<Utc>>,
 }
 
 /// Global variable or encrypted secret entry.

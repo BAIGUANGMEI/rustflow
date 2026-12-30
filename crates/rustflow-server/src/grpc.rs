@@ -20,6 +20,7 @@ use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
 use crate::coordinator::OrchestrationCoordinator;
+use crate::log_hub::LogHub;
 use crate::work_hub::WorkNotifyHub;
 
 const LOG_BATCH_SIZE: usize = 128;
@@ -29,6 +30,7 @@ const LOG_BATCH_SIZE: usize = 128;
 pub struct OrchestrationGrpcService {
     coordinator: OrchestrationCoordinator,
     work_hub: Arc<WorkNotifyHub>,
+    log_hub: Arc<LogHub>,
     shutdown: CancellationToken,
 }
 
@@ -38,8 +40,15 @@ impl OrchestrationGrpcService {
         Self {
             coordinator,
             work_hub,
+            log_hub: Arc::new(LogHub::default()),
             shutdown: CancellationToken::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_log_hub(mut self, log_hub: Arc<LogHub>) -> Self {
+        self.log_hub = log_hub;
+        self
     }
 
     #[must_use]
@@ -162,6 +171,11 @@ fn task_run_to_proto(task: TaskRun) -> v1::TaskRunMessage {
         version: task.version,
         created_at: Some(datetime_to_proto(task.created_at)),
         updated_at: Some(datetime_to_proto(task.updated_at)),
+        upstream_task_run_ids: task
+            .upstream_task_run_ids
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect(),
     }
 }
 
@@ -338,6 +352,10 @@ impl OrchestrationService for OrchestrationGrpcService {
             Some(state) => RunState::try_from(state).map_err(map_err_to_status)?,
             None => RunState::pending(),
         };
+        let mut upstream_task_run_ids = Vec::with_capacity(req.upstream_task_run_ids.len());
+        for raw_id in req.upstream_task_run_ids {
+            upstream_task_run_ids.push(parse_id::<TaskRunId>(&raw_id, "upstream_task_run_ids")?);
+        }
         let task = self
             .coordinator
             .storage()
@@ -347,6 +365,7 @@ impl OrchestrationService for OrchestrationGrpcService {
                 task_key: req.task_key,
                 name: req.name,
                 cache_key: req.cache_key,
+                upstream_task_run_ids,
                 initial_state,
                 attempt: req.attempt.max(1),
             })
@@ -541,7 +560,9 @@ impl OrchestrationService for OrchestrationGrpcService {
                     .insert_logs_batch(&buffer)
                     .await
                     .map_err(map_err_to_status)?;
-                buffer.clear();
+                for item in buffer.drain(..) {
+                    self.log_hub.publish(item);
+                }
             }
         }
 
@@ -553,6 +574,9 @@ impl OrchestrationService for OrchestrationGrpcService {
                 .insert_logs_batch(&buffer)
                 .await
                 .map_err(map_err_to_status)?;
+            for item in buffer.drain(..) {
+                self.log_hub.publish(item);
+            }
         }
 
         Ok(Response::new(v1::StreamLogsResponse { accepted }))

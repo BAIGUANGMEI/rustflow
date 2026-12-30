@@ -227,7 +227,11 @@ fn build_openapi_spec() -> Value {
             { "name": "Concurrency", "description": "Global slot concurrency limits." },
             { "name": "Events & Webhooks", "description": "Historical events, live SSE stream, and webhook ingress." },
             { "name": "Automations", "description": "Reactive sliding-window and proactive SLA timer rules." },
-            { "name": "Variables", "description": "Global variables and optionally AES-256-GCM encrypted secrets." }
+            { "name": "Variables", "description": "Global variables and optionally AES-256-GCM encrypted secrets." },
+            { "name": "Logs", "description": "Cross-run log search, HTTP ingestion, and live SSE streaming." },
+            { "name": "Artifacts", "description": "Structured flow/task run outputs (markdown, table, link, progress, JSON)." },
+            { "name": "Blocks", "description": "Typed, schema-validated connectors and encrypted secret blocks." },
+            { "name": "Governance", "description": "RBAC identity, dynamic API keys, workspaces, and audit logs." }
         ],
         "paths": paths,
         "components": {
@@ -765,6 +769,177 @@ fn build_paths(
             }
         }),
     );
+    let ok_any = merge_responses(
+        json!({ "200": json_response("OK", json!({ "type": "object", "additionalProperties": true })) }),
+        std_errors.clone(),
+    );
+    for (path, method, op_id, tag, summary) in [
+        (
+            "/api/v1/logs",
+            "get",
+            "queryLogs",
+            "Logs",
+            "Search logs across flow/task runs",
+        ),
+        (
+            "/api/v1/logs",
+            "post",
+            "ingestLogs",
+            "Logs",
+            "Ingest structured log entries",
+        ),
+        (
+            "/api/v1/logs/stream",
+            "get",
+            "streamLogs",
+            "Logs",
+            "Real-time SSE log stream",
+        ),
+        (
+            "/api/v1/artifacts",
+            "get",
+            "listArtifacts",
+            "Artifacts",
+            "List run/task artifacts",
+        ),
+        (
+            "/api/v1/artifacts",
+            "post",
+            "createArtifact",
+            "Artifacts",
+            "Create a visual artifact",
+        ),
+        (
+            "/api/v1/artifacts/{id}",
+            "get",
+            "getArtifact",
+            "Artifacts",
+            "Get artifact by ID",
+        ),
+        (
+            "/api/v1/artifacts/{id}",
+            "delete",
+            "deleteArtifact",
+            "Artifacts",
+            "Delete artifact by ID",
+        ),
+        (
+            "/api/v1/block-types",
+            "get",
+            "listBlockTypes",
+            "Blocks",
+            "List built-in and custom block types",
+        ),
+        (
+            "/api/v1/block-types",
+            "post",
+            "upsertBlockType",
+            "Blocks",
+            "Create or update a custom block type",
+        ),
+        (
+            "/api/v1/blocks",
+            "get",
+            "listBlocks",
+            "Blocks",
+            "List block documents (secret fields masked)",
+        ),
+        (
+            "/api/v1/blocks",
+            "post",
+            "upsertBlock",
+            "Blocks",
+            "Create or update a typed block document",
+        ),
+        (
+            "/api/v1/blocks/{type_slug}/{name}",
+            "get",
+            "getBlock",
+            "Blocks",
+            "Get block document (decrypts secret fields)",
+        ),
+        (
+            "/api/v1/blocks/{type_slug}/{name}",
+            "delete",
+            "deleteBlock",
+            "Blocks",
+            "Delete block document",
+        ),
+        (
+            "/api/v1/automations/{id}",
+            "delete",
+            "deleteAutomation",
+            "Automations",
+            "Delete an automation rule",
+        ),
+        (
+            "/api/v1/auth/whoami",
+            "get",
+            "authWhoami",
+            "Governance",
+            "Inspect authenticated principal, role, and workspace",
+        ),
+        (
+            "/api/v1/auth/keys",
+            "get",
+            "listApiKeys",
+            "Governance",
+            "List scoped API keys (hashes excluded)",
+        ),
+        (
+            "/api/v1/auth/keys",
+            "post",
+            "createApiKey",
+            "Governance",
+            "Create scoped API key (returns plaintext once)",
+        ),
+        (
+            "/api/v1/auth/keys/{id}",
+            "delete",
+            "revokeApiKey",
+            "Governance",
+            "Revoke an API key",
+        ),
+        (
+            "/api/v1/workspaces",
+            "get",
+            "listWorkspaces",
+            "Governance",
+            "List workspaces",
+        ),
+        (
+            "/api/v1/workspaces",
+            "post",
+            "upsertWorkspace",
+            "Governance",
+            "Create or update a workspace",
+        ),
+        (
+            "/api/v1/workspaces/{name}",
+            "delete",
+            "deleteWorkspace",
+            "Governance",
+            "Delete a workspace",
+        ),
+        (
+            "/api/v1/audit-logs",
+            "get",
+            "listAuditLogs",
+            "Governance",
+            "Query immutable audit logs",
+        ),
+    ] {
+        let entry = map.entry(path.to_string()).or_insert_with(|| json!({}));
+        entry.as_object_mut().expect("path item object").insert(
+            method.to_string(),
+            json!({
+                "operationId": op_id,
+                "tags": [tag],
+                "summary": summary,
+                "responses": ok_any.clone(),
+            }),
+        );
+    }
     map.insert(
         "/api/v1/work-pools/{id}/queues".to_string(),
         json!({
@@ -1731,6 +1906,20 @@ mod tests {
         ("/api/v1/automations", &["get", "post"]),
         ("/api/v1/variables", &["get", "post"]),
         ("/api/v1/variables/{key}", &["get", "delete"]),
+        ("/api/v1/logs", &["get", "post"]),
+        ("/api/v1/logs/stream", &["get"]),
+        ("/api/v1/artifacts", &["get", "post"]),
+        ("/api/v1/artifacts/{id}", &["get", "delete"]),
+        ("/api/v1/block-types", &["get", "post"]),
+        ("/api/v1/blocks", &["get", "post"]),
+        ("/api/v1/blocks/{type_slug}/{name}", &["get", "delete"]),
+        ("/api/v1/automations/{id}", &["delete"]),
+        ("/api/v1/auth/whoami", &["get"]),
+        ("/api/v1/auth/keys", &["get", "post"]),
+        ("/api/v1/auth/keys/{id}", &["delete"]),
+        ("/api/v1/workspaces", &["get", "post"]),
+        ("/api/v1/workspaces/{name}", &["delete"]),
+        ("/api/v1/audit-logs", &["get"]),
         ("/webhooks/{slug}", &["post"]),
     ];
 

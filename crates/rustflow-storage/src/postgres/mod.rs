@@ -1,11 +1,14 @@
 //! PostgreSQL storage backend utilizing MVCC, row-level locks (`FOR UPDATE`),
 //! and `FOR UPDATE SKIP LOCKED` for lock-free horizontal worker claiming.
 
+mod artifacts;
 mod automations;
+mod blocks;
 mod deployments;
 mod events;
 mod flow_runs;
 mod flows;
+mod governance;
 mod leases;
 mod logs;
 mod task_runs;
@@ -152,6 +155,18 @@ impl StorageBackend for PostgresStorage {
     }
 
     fn variables(&self) -> &dyn crate::traits::VariableRepo {
+        self
+    }
+
+    fn artifacts(&self) -> &dyn crate::traits::ArtifactRepo {
+        self
+    }
+
+    fn blocks(&self) -> &dyn crate::traits::BlockRepo {
+        self
+    }
+
+    fn governance(&self) -> &dyn crate::traits::GovernanceRepo {
         self
     }
 }

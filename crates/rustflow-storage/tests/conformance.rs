@@ -40,7 +40,8 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_deployments_and_workers_lifecycle(backend.clone()).await;
     conformance_events_and_automations_buckets(backend.clone()).await;
     conformance_variables_and_atomic_reactive_bucket(backend.clone()).await;
-    conformance_work_queues_decay_and_deployment_limits(backend).await;
+    conformance_work_queues_decay_and_deployment_limits(backend.clone()).await;
+    conformance_artifacts_dag_logs_blocks_governance(backend).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
@@ -1807,6 +1808,305 @@ async fn conformance_work_queues_decay_and_deployment_limits(backend: Arc<dyn St
             .expect("burst 3 capped"),
         AcquireLeaseOutcome::Exhausted { .. }
     ));
+}
+
+async fn conformance_artifacts_dag_logs_blocks_governance(backend: Arc<dyn StorageBackend>) {
+    use rustflow_core::{
+        ArtifactFilter, ArtifactKind, AuditLogEntry, AuditLogFilter, AuditLogId,
+        CreateApiKeyRecord, CreateArtifact, LogFilter, Role, UpsertBlockDocument, UpsertBlockType,
+        UpsertWorkspace,
+    };
+
+    // 1. Task DAG upstream_task_run_ids
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("m7", "dag-flow"))
+        .await
+        .expect("m7 flow");
+    let run = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun::new(flow.id, "dag-run", RunState::running()))
+        .await
+        .expect("m7 run");
+    let t1 = backend
+        .task_runs()
+        .create_task_run(CreateTaskRun::new(
+            run.id,
+            "extract",
+            "extract",
+            RunState::pending(),
+        ))
+        .await
+        .expect("t1");
+    let t2 = backend
+        .task_runs()
+        .create_task_run(CreateTaskRun {
+            flow_run_id: run.id,
+            task_key: "transform".to_string(),
+            name: "transform".to_string(),
+            cache_key: None,
+            upstream_task_run_ids: vec![t1.id],
+            initial_state: RunState::pending(),
+            attempt: 1,
+        })
+        .await
+        .expect("t2");
+    assert_eq!(t2.upstream_task_run_ids, vec![t1.id]);
+    let loaded_t2 = backend
+        .task_runs()
+        .get_task_run(t2.id)
+        .await
+        .expect("get t2");
+    assert_eq!(loaded_t2.upstream_task_run_ids, vec![t1.id]);
+
+    // 2. Artifacts CRUD + filter
+    let art = backend
+        .artifacts()
+        .create_artifact(CreateArtifact {
+            key: Some("summary".to_string()),
+            kind: ArtifactKind::Markdown,
+            flow_run_id: Some(run.id),
+            task_run_id: Some(t2.id),
+            description: Some("Daily summary".to_string()),
+            data: json!({ "markdown": "# OK\nRows: 42" }),
+        })
+        .await
+        .expect("create artifact");
+    let arts = backend
+        .artifacts()
+        .list_artifacts(
+            &ArtifactFilter {
+                flow_run_id: Some(run.id),
+                kind: Some(ArtifactKind::Markdown),
+                ..Default::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("list artifacts");
+    assert_eq!(arts.len(), 1);
+    assert_eq!(arts[0].id, art.id);
+    assert!(
+        backend
+            .artifacts()
+            .delete_artifact(art.id)
+            .await
+            .expect("delete artifact")
+    );
+
+    // 3. Cross-run LogRepo::query_logs with level/task/search/time filters
+    let base = now_utc();
+    backend
+        .logs()
+        .insert_logs_batch(&[
+            LogEntry {
+                id: Uuid::now_v7(),
+                flow_run_id: Some(run.id),
+                task_run_id: Some(t1.id),
+                level: "INFO".to_string(),
+                message: "extracted 100% rows".to_string(),
+                logger_name: "etl.extract".to_string(),
+                timestamp: base,
+            },
+            LogEntry {
+                id: Uuid::now_v7(),
+                flow_run_id: Some(run.id),
+                task_run_id: Some(t2.id),
+                level: "ERROR".to_string(),
+                message: "schema mismatch detected".to_string(),
+                logger_name: "etl.transform".to_string(),
+                timestamp: base + Duration::seconds(1),
+            },
+        ])
+        .await
+        .expect("insert logs");
+    let err_logs = backend
+        .logs()
+        .query_logs(
+            &LogFilter {
+                level: Some("error".to_string()),
+                task_run_id: Some(t2.id),
+                search: Some("mismatch".to_string()),
+                ..Default::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("query error logs");
+    assert_eq!(err_logs.len(), 1);
+    let pct_logs = backend
+        .logs()
+        .query_logs(
+            &LogFilter {
+                search: Some("100%".to_string()),
+                ..Default::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("query literal percent");
+    assert_eq!(pct_logs.len(), 1);
+
+    // 4. Blocks & custom block types
+    let bt = backend
+        .blocks()
+        .upsert_block_type(UpsertBlockType {
+            slug: "custom-api".to_string(),
+            display_name: "Custom API".to_string(),
+            description: Some("External API config".to_string()),
+            schema: json!({ "type": "object", "properties": { "token": { "type": "string" } } }),
+            secret_fields: vec!["token".to_string()],
+        })
+        .await
+        .expect("upsert block type");
+    assert_eq!(bt.slug, "custom-api");
+    let bdoc = backend
+        .blocks()
+        .upsert_block_document(UpsertBlockDocument {
+            block_type_slug: "custom-api".to_string(),
+            name: "prod".to_string(),
+            data: json!({ "token": "enc-placeholder" }),
+            description: None,
+        })
+        .await
+        .expect("upsert block doc");
+    assert_eq!(bdoc.name, "prod");
+    assert!(
+        backend
+            .blocks()
+            .get_block_document("custom-api", "prod")
+            .await
+            .expect("get block")
+            .is_some()
+    );
+    assert!(
+        backend
+            .blocks()
+            .delete_block_document("custom-api", "prod")
+            .await
+            .expect("delete block")
+    );
+
+    // 5. Automation delete
+    let auto = backend
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "m7-deletable".to_string(),
+            enabled: true,
+            trigger: TriggerSpec::Reactive {
+                event_name_prefix: "rustflow.test".to_string(),
+                resource_kind: None,
+                resource_id: None,
+                threshold: 1,
+                within_ms: 1000,
+                group_by_resource: false,
+            },
+            actions: vec![ActionSpec::LogAlert {
+                level: "info".to_string(),
+                message: "hi".to_string(),
+            }],
+        })
+        .await
+        .expect("upsert auto");
+    assert!(
+        backend
+            .automations()
+            .delete_automation(auto.id)
+            .await
+            .expect("delete auto")
+    );
+
+    // 6. Governance (workspaces, API keys, audit logs)
+    backend
+        .governance()
+        .upsert_workspace(UpsertWorkspace {
+            name: "analytics".to_string(),
+            description: Some("Data team".to_string()),
+        })
+        .await
+        .expect("upsert workspace");
+    let workspaces = backend
+        .governance()
+        .list_workspaces()
+        .await
+        .expect("list ws");
+    assert!(workspaces.iter().any(|w| w.name == "default"));
+    assert!(workspaces.iter().any(|w| w.name == "analytics"));
+    assert!(
+        backend
+            .governance()
+            .delete_workspace("default")
+            .await
+            .is_err()
+    );
+    assert!(
+        backend
+            .governance()
+            .delete_workspace("analytics")
+            .await
+            .expect("del analytics")
+    );
+
+    assert!(!backend.governance().has_active_api_keys().await.unwrap());
+    let key = backend
+        .governance()
+        .create_api_key(CreateApiKeyRecord {
+            name: "ci-key".to_string(),
+            key_prefix: "rf_12345".to_string(),
+            key_hash: "hash-ci-key-unique".to_string(),
+            role: Role::Operator,
+            workspace: "default".to_string(),
+            expires_at: None,
+        })
+        .await
+        .expect("create api key");
+    assert!(backend.governance().has_active_api_keys().await.unwrap());
+    let found = backend
+        .governance()
+        .find_api_key_by_hash("hash-ci-key-unique")
+        .await
+        .expect("find key")
+        .expect("present");
+    assert_eq!(found.id, key.id);
+    assert!(
+        backend
+            .governance()
+            .revoke_api_key(key.id)
+            .await
+            .expect("revoke key")
+    );
+    assert!(!backend.governance().has_active_api_keys().await.unwrap());
+
+    backend
+        .governance()
+        .insert_audit_log(&AuditLogEntry {
+            id: AuditLogId::new(),
+            actor: "admin".to_string(),
+            role: "admin".to_string(),
+            workspace: "default".to_string(),
+            method: "POST".to_string(),
+            path: "/api/v1/blocks".to_string(),
+            status_code: 200,
+            resource_kind: Some("block".to_string()),
+            resource_id: Some("prod".to_string()),
+            detail: None,
+            occurred_at: base,
+        })
+        .await
+        .expect("insert audit");
+    let audits = backend
+        .governance()
+        .list_audit_logs(
+            &AuditLogFilter {
+                actor: Some("admin".to_string()),
+                method: Some("post".to_string()),
+                ..Default::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("list audit");
+    assert_eq!(audits.len(), 1);
 }
 
 #[tokio::test]

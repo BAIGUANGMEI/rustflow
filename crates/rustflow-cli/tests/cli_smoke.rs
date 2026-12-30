@@ -236,6 +236,93 @@ log_format = "json"
     ]);
     assert_eq!(del_dep["deleted"], false);
 
+    // M7 CLI subcommands: artifact, block, automation, auth, audit, profile.
+    let created_art = run_cli(&[
+        "artifact",
+        "create",
+        "--kind",
+        "markdown",
+        "--key",
+        "cli-md",
+        "--data",
+        r#"{"markdown":"hello"}"#,
+    ]);
+    let art_id = created_art["artifact"]["id"].as_str().unwrap().to_string();
+    let arts = run_cli(&["artifact", "list", "--kind", "markdown"]);
+    assert_eq!(arts["artifacts"].as_array().unwrap().len(), 1);
+    let del_art = run_cli(&["artifact", "delete", &art_id]);
+    assert_eq!(del_art["deleted"], true);
+
+    let btypes = run_cli(&["block", "types"]);
+    assert!(!btypes["block_types"].as_array().unwrap().is_empty());
+    let set_blk = run_cli(&[
+        "block",
+        "set",
+        "secret-credential",
+        "cli-tok",
+        "--data",
+        r#"{"value":"tok-xyz"}"#,
+    ]);
+    assert_eq!(set_blk["block"]["data"]["value"], "********");
+    let got_blk = run_cli(&["block", "get", "secret-credential", "cli-tok"]);
+    assert_eq!(got_blk["block"]["data"]["value"], "tok-xyz");
+    let del_blk = run_cli(&["block", "delete", "secret-credential", "cli-tok"]);
+    assert_eq!(del_blk["deleted"], true);
+
+    let who = run_cli(&["auth", "whoami"]);
+    assert_eq!(who["principal"]["role"], "admin");
+    let dyn_key = run_cli(&[
+        "auth",
+        "key",
+        "create",
+        "temp-ci",
+        "--role",
+        "viewer",
+        "--workspace",
+        "default",
+    ]);
+    let dyn_id = dyn_key["record"]["id"].as_str().unwrap().to_string();
+    let keys_list = run_cli(&["auth", "key", "list"]);
+    assert_eq!(keys_list["api_keys"].as_array().unwrap().len(), 1);
+    let rev = run_cli(&["auth", "key", "revoke", &dyn_id]);
+    assert_eq!(rev["revoked"], true);
+
+    let audits = run_cli(&["audit", "list", "--limit", "10"]);
+    assert!(!audits["audit_logs"].as_array().unwrap().is_empty());
+
+    let autos = run_cli(&["automation", "list"]);
+    assert!(autos["automations"].is_array());
+
+    // Profile set / use / list / delete in isolated temp file.
+    let profile_path = temp.path().join("profiles.json");
+    let run_profile = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(bin)
+            .args(args)
+            .env("RUSTFLOW_PROFILES_PATH", &profile_path)
+            .output()
+            .expect("profile cli");
+        assert!(
+            out.status.success(),
+            "profile cli {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("profile json")
+    };
+    run_profile(&[
+        "profile",
+        "set",
+        "staging",
+        "--api-url",
+        &api_url,
+        "--api-key",
+        api_key,
+    ]);
+    run_profile(&["profile", "use", "staging"]);
+    let plist = run_profile(&["profile", "list"]);
+    assert_eq!(plist["active"], "staging");
+    let pdel = run_profile(&["profile", "delete", "staging"]);
+    assert_eq!(pdel["deleted"], true);
+
     let _ = srv.kill();
     let _ = srv.wait();
 }

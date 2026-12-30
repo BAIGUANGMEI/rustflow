@@ -20,19 +20,25 @@ class CachedResult:
 class TaskFuture:
     """Handle representing a task submitted for concurrent execution via `.submit()` / `.map()`."""
 
-    def __init__(self, future: Future[Any], task_name: str) -> None:
-        self._future = future
+    def __init__(self, future: Optional[Future[Any]], task_name: str) -> None:
+        self._future: Optional[Future[Any]] = future
         self.task_name = task_name
+        self.task_run_id: Optional[str] = None
+
+    def _require_future(self) -> Future[Any]:
+        if self._future is None:
+            raise RustflowError(f"TaskFuture `{self.task_name}` has not been scheduled yet")
+        return self._future
 
     def result(self, timeout: Optional[float] = None) -> Any:
-        return self._future.result(timeout=timeout)
+        return self._require_future().result(timeout=timeout)
 
     def wait(self, timeout: Optional[float] = None) -> TaskFuture:
-        self._future.result(timeout=timeout)
+        self._require_future().result(timeout=timeout)
         return self
 
     def done(self) -> bool:
-        return self._future.done()
+        return self._require_future().done()
 
 
 @dataclass
@@ -82,6 +88,9 @@ class RunLogger:
 
 _current_flow: ContextVar[Optional[FlowRunContext]] = ContextVar("rustflow_current_flow", default=None)
 _current_task: ContextVar[Optional[TaskRunContext]] = ContextVar("rustflow_current_task", default=None)
+_pending_task_meta: ContextVar[Optional[tuple[list[str], Optional[TaskFuture]]]] = ContextVar(
+    "rustflow_pending_task_meta", default=None
+)
 
 
 def get_flow_context() -> FlowRunContext:

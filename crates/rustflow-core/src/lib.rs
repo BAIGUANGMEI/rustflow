@@ -1,6 +1,7 @@
 //! Core domain model, strongly-typed identifiers, state machine contracts,
 //! error types, and layered configuration for `rustflow`.
 
+pub mod blocks;
 pub mod config;
 pub mod error;
 pub mod id;
@@ -9,22 +10,27 @@ pub mod schema;
 pub mod state;
 pub mod time;
 
+pub use blocks::{builtin_block_types, mask_block_data};
 pub use config::{
-    LogFormat, MessagingConfig, ObservabilityConfig, RustflowConfig, ServerConfig, ServerRole,
-    StorageConfig,
+    BasicUserConfig, LogFormat, MessagingConfig, ObservabilityConfig, Role, RustflowConfig,
+    ScopedApiKeyConfig, ServerConfig, ServerRole, StorageConfig,
 };
 pub use error::{Result, RustflowError};
 pub use id::{
-    AutomationId, ConcurrencyLimitId, DeploymentId, EventId, FlowId, FlowRunId, LeaseId,
-    StateTransitionId, TaskRunId, WorkPoolId, WorkQueueId, WorkerId,
+    ApiKeyId, ArtifactId, AuditLogId, AutomationId, BlockId, ConcurrencyLimitId, DeploymentId,
+    EventId, FlowId, FlowRunId, LeaseId, StateTransitionId, TaskRunId, WorkPoolId, WorkQueueId,
+    WorkerId,
 };
 pub use model::{
-    AcquireLeaseOutcome, AcquireLeaseRequest, ActionSpec, ApplyFlowRunState, ApplyTaskRunState,
-    Automation, AutomationBucket, CollisionStrategy, ConcurrencyLease, ConcurrencyLimit,
-    CreateFlowRun, CreateTaskRun, Deployment, Event, EventFilter, Flow, FlowRun, FlowRunFilter,
-    LogEntry, Pagination, ReapLeasesSummary, RegisterWorker, Schedule, TaskRun, TriggerSpec,
-    UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertVariable,
-    UpsertWorkPool, UpsertWorkQueue, Variable, WorkPool, WorkQueue, Worker,
+    AcquireLeaseOutcome, AcquireLeaseRequest, ActionSpec, ApiKeyRecord, ApplyFlowRunState,
+    ApplyTaskRunState, Artifact, ArtifactFilter, ArtifactKind, AuditLogEntry, AuditLogFilter,
+    Automation, AutomationBucket, BlockDocument, BlockType, CollisionStrategy, ConcurrencyLease,
+    ConcurrencyLimit, CreateApiKeyRecord, CreateArtifact, CreateFlowRun, CreateTaskRun, Deployment,
+    Event, EventFilter, Flow, FlowRun, FlowRunFilter, LogEntry, LogFilter, Pagination,
+    ReapLeasesSummary, RegisterWorker, Schedule, TaskRun, TriggerSpec, UpsertAutomation,
+    UpsertBlockDocument, UpsertBlockType, UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow,
+    UpsertVariable, UpsertWorkPool, UpsertWorkQueue, UpsertWorkspace, Variable, WorkPool,
+    WorkQueue, Worker, Workspace,
 };
 pub use schema::{merge_parameters, validate_parameters};
 pub use state::{RunKind, RunState, StateTransition, StateType, TransitionDecision};

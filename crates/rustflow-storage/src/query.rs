@@ -47,10 +47,59 @@ pub enum EventsCol {
     ReceivedAt,
 }
 
+/// `logs` table columns used by dynamic cross-run search queries.
+#[derive(Copy, Clone, Debug, Iden)]
+pub enum LogsCol {
+    #[iden = "logs"]
+    Table,
+    Id,
+    FlowRunId,
+    TaskRunId,
+    Level,
+    Message,
+    LoggerName,
+    Timestamp,
+}
+
+/// `audit_logs` table columns used by dynamic audit search queries.
+#[derive(Copy, Clone, Debug, Iden)]
+pub enum AuditLogsCol {
+    #[iden = "audit_logs"]
+    Table,
+    Id,
+    Actor,
+    Role,
+    Workspace,
+    Method,
+    Path,
+    StatusCode,
+    ResourceKind,
+    ResourceId,
+    Detail,
+    OccurredAt,
+}
+
 /// Escapes SQL `LIKE` metacharacters so prefix filters match literally with `ESCAPE '\'`.
 pub(crate) fn escape_like_prefix(prefix: &str) -> String {
     let mut out = String::with_capacity(prefix.len() + 1);
     for ch in prefix.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push('%');
+    out
+}
+
+/// Escapes SQL `LIKE` metacharacters so substring filters match literally with `ESCAPE '\'`.
+pub(crate) fn escape_like_contains(needle: &str) -> String {
+    let mut out = String::with_capacity(needle.len() + 2);
+    out.push('%');
+    for ch in needle.chars() {
         match ch {
             '\\' | '%' | '_' => {
                 out.push('\\');

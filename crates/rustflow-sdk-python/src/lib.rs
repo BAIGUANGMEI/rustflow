@@ -206,17 +206,19 @@ impl NativeFlowSession {
         Ok(())
     }
 
-    #[pyo3(signature = (task_key, name, cache_key=None))]
+    #[pyo3(signature = (task_key, name, cache_key=None, upstream_task_run_ids=None))]
     fn create_task_run(
         &self,
         py: Python<'_>,
         task_key: String,
         name: String,
         cache_key: Option<String>,
+        upstream_task_run_ids: Option<Vec<String>>,
     ) -> PyResult<(String, i64)> {
         let rt = runtime()?;
         let client = self.client.clone();
         let flow_run_id = self.flow_run_id;
+        let upstream = upstream_task_run_ids.unwrap_or_default();
 
         let msg = py
             .detach(move || {
@@ -225,6 +227,7 @@ impl NativeFlowSession {
                     task_key,
                     name,
                     cache_key,
+                    upstream_task_run_ids: upstream,
                     initial_state: Some(RunState::pending().into()),
                     attempt: 1,
                 }))

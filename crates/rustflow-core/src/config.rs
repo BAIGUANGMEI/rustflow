@@ -74,6 +74,88 @@ impl std::str::FromStr for ServerRole {
     }
 }
 
+/// RBAC permission role attached to authenticated principals.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Viewer,
+    Operator,
+    #[default]
+    Admin,
+}
+
+impl Role {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Viewer => "viewer",
+            Self::Operator => "operator",
+            Self::Admin => "admin",
+        }
+    }
+
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Viewer => 1,
+            Self::Operator => 2,
+            Self::Admin => 3,
+        }
+    }
+
+    #[must_use]
+    pub const fn allows(self, required: Self) -> bool {
+        self.rank() >= required.rank()
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for Role {
+    type Err = RustflowError;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "viewer" => Ok(Self::Viewer),
+            "operator" => Ok(Self::Operator),
+            "admin" => Ok(Self::Admin),
+            other => Err(RustflowError::InvalidInput(format!(
+                "invalid role `{other}` (expected viewer, operator, or admin)"
+            ))),
+        }
+    }
+}
+
+fn default_workspace_name() -> String {
+    "default".to_string()
+}
+
+/// Optional HTTP Basic Auth user entry configured in `server.basic_auth`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasicUserConfig {
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default = "default_workspace_name")]
+    pub workspace: String,
+}
+
+/// Optional static API key with explicit RBAC role and workspace scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopedApiKeyConfig {
+    pub name: String,
+    pub key: String,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default = "default_workspace_name")]
+    pub workspace: String,
+}
+
 /// Network server listener configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
@@ -84,6 +166,10 @@ pub struct ServerConfig {
     pub role: ServerRole,
     #[serde(default)]
     pub api_keys: Vec<String>,
+    #[serde(default)]
+    pub scoped_keys: Vec<ScopedApiKeyConfig>,
+    #[serde(default)]
+    pub basic_auth: Vec<BasicUserConfig>,
     #[serde(default)]
     pub secret_key: Option<String>,
 }
@@ -96,6 +182,8 @@ impl Default for ServerConfig {
             graceful_shutdown_secs: 30,
             role: ServerRole::All,
             api_keys: Vec::new(),
+            scoped_keys: Vec::new(),
+            basic_auth: Vec::new(),
             secret_key: None,
         }
     }

@@ -1,11 +1,14 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use rustflow_core::{FlowRunId, LogEntry, Pagination, Result, TaskRunId, truncate_micros};
+use rustflow_core::{
+    FlowRunId, LogEntry, LogFilter, Pagination, Result, TaskRunId, truncate_micros,
+};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use super::{PostgresStorage, map_pg_err};
+use crate::query::escape_like_contains;
 use crate::traits::LogRepo;
 
 fn row_to_log(row: &PgRow) -> LogEntry {
@@ -78,6 +81,83 @@ impl LogRepo for PostgresStorage {
         .fetch_all(self.pool())
         .await
         .map_err(map_pg_err)?;
+
+        Ok(rows.iter().map(row_to_log).collect())
+    }
+
+    async fn query_logs(
+        &self,
+        filter: &LogFilter,
+        pagination: Pagination,
+    ) -> Result<Vec<LogEntry>> {
+        enum BindVal {
+            Uuid(Uuid),
+            Text(String),
+            Ts(DateTime<Utc>),
+        }
+        let mut clauses: Vec<String> = Vec::new();
+        let mut binds: Vec<BindVal> = Vec::new();
+        if let Some(fr) = filter.flow_run_id {
+            binds.push(BindVal::Uuid(fr.into_uuid()));
+            clauses.push(format!("flow_run_id = ${}", binds.len()));
+        }
+        if let Some(tr) = filter.task_run_id {
+            binds.push(BindVal::Uuid(tr.into_uuid()));
+            clauses.push(format!("task_run_id = ${}", binds.len()));
+        }
+        if let Some(ref lvl) = filter.level
+            && !lvl.trim().is_empty()
+        {
+            binds.push(BindVal::Text(lvl.trim().to_ascii_lowercase()));
+            clauses.push(format!("LOWER(level) = ${}", binds.len()));
+        }
+        if let Some(ref search) = filter.search
+            && !search.trim().is_empty()
+        {
+            let pattern = escape_like_contains(&search.trim().to_ascii_lowercase());
+            binds.push(BindVal::Text(pattern));
+            let idx = binds.len();
+            clauses.push(format!(
+                "(LOWER(message) LIKE ${idx} ESCAPE '\\' OR LOWER(logger_name) LIKE ${idx} ESCAPE '\\')"
+            ));
+        }
+        if let Some(since) = filter.since {
+            binds.push(BindVal::Ts(truncate_micros(since)));
+            clauses.push(format!("timestamp >= ${}", binds.len()));
+        }
+        if let Some(until) = filter.until {
+            binds.push(BindVal::Ts(truncate_micros(until)));
+            clauses.push(format!("timestamp <= ${}", binds.len()));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+        let order_sql = if filter.flow_run_id.is_some() {
+            "ORDER BY timestamp ASC, id ASC"
+        } else {
+            "ORDER BY timestamp DESC, id DESC"
+        };
+        let limit_idx = binds.len() + 1;
+        let offset_idx = binds.len() + 2;
+        let sql = format!(
+            "SELECT id, flow_run_id, task_run_id, level, message, logger_name, timestamp FROM logs{where_sql} {order_sql} LIMIT ${limit_idx} OFFSET ${offset_idx}"
+        );
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for b in binds {
+            q = match b {
+                BindVal::Uuid(u) => q.bind(u),
+                BindVal::Text(s) => q.bind(s),
+                BindVal::Ts(ts) => q.bind(ts),
+            };
+        }
+        let rows = q
+            .bind(i64::from(pagination.limit))
+            .bind(i64::from(pagination.offset))
+            .fetch_all(self.pool())
+            .await
+            .map_err(map_pg_err)?;
 
         Ok(rows.iter().map(row_to_log).collect())
     }

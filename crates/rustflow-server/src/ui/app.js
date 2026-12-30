@@ -115,6 +115,9 @@
     automations: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.6 3.4 9h4.1L7 14.4 12.6 7H8.5L9 1.6Z"/></svg>',
     variables: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="12" height="7" rx="1.4"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>',
     events: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 8h2.6l1.7-4.5 2.4 9 1.8-4.5h3.9"/></svg>',
+    logs: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.2" width="12" height="11.6" rx="1.4"/><path d="M4.8 6h6.4M4.8 8.6h6.4M4.8 11.2h4"/></svg>',
+    blocks: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="1.8" width="5.2" height="5.2" rx="1"/><rect x="9" y="1.8" width="5.2" height="5.2" rx="1"/><rect x="5.4" y="9" width="5.2" height="5.2" rx="1"/></svg>',
+    access: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8 13 3.8v4c0 3-2.1 5.4-5 6.4-2.9-1-5-3.4-5-6.4v-4l5-2Z"/><path d="m5.8 8 1.5 1.5 3-3"/></svg>',
     tasks: '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h10M2 7h7M2 10.5h8.5"/></svg>',
     webhook: '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 8.5 8.5 5.5"/><path d="M6.8 3.2 8.2 1.8a2.8 2.8 0 0 1 4 4L10.8 7.2"/><path d="M7.2 10.8 5.8 12.2a2.8 2.8 0 0 1-4-4L3.2 6.8"/></svg>',
     sun: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>',
@@ -129,11 +132,14 @@
     { id: 'overview', section: 'monitor', icon: 'overview', labelKey: 'nav.overview' },
     { id: 'runs', section: 'monitor', icon: 'runs', labelKey: 'nav.runs', countKey: 'runs' },
     { id: 'events', section: 'monitor', icon: 'events', labelKey: 'nav.events', countKey: 'events' },
+    { id: 'logs', section: 'monitor', icon: 'logs', labelKey: 'nav.logs' },
     { id: 'deployments', section: 'operate', icon: 'deployments', labelKey: 'nav.deployments', countKey: 'deployments' },
     { id: 'pools', section: 'operate', icon: 'pools', labelKey: 'nav.pools', countKey: 'pools' },
     { id: 'concurrency', section: 'operate', icon: 'concurrency', labelKey: 'nav.concurrency', countKey: 'limits' },
     { id: 'automations', section: 'operate', icon: 'automations', labelKey: 'nav.automations', countKey: 'automations' },
+    { id: 'blocks', section: 'operate', icon: 'blocks', labelKey: 'nav.blocks', countKey: 'blocks' },
     { id: 'variables', section: 'operate', icon: 'variables', labelKey: 'nav.variables', countKey: 'variables' },
+    { id: 'access', section: 'operate', icon: 'access', labelKey: 'nav.access' },
   ];
 
   const I18N = {
@@ -149,6 +155,9 @@
       'nav.automations': 'Automations',
       'nav.variables': 'Variables & Secrets',
       'nav.events': 'Event Stream',
+      'nav.logs': 'Global Logs',
+      'nav.blocks': 'Blocks',
+      'nav.access': 'Access & Audit',
       'sidebar.runtime': 'Runtime',
       'sidebar.storage': 'Storage',
       'sidebar.broker': 'Broker',
@@ -175,6 +184,12 @@
       'sub.variables': 'Global configuration values and AES-256-GCM encrypted secrets',
       'title.events': 'Event Stream',
       'sub.events': 'Real-time SSE feed and historical domain event explorer',
+      'title.logs': 'Global Logs',
+      'sub.logs': 'Cross-run log search and real-time SSE tailing',
+      'title.blocks': 'Typed Blocks & Connectors',
+      'sub.blocks': 'Schema-validated connectors with AES-256-GCM secret field encryption',
+      'title.access': 'Access & Audit',
+      'sub.access': 'RBAC identity, workspaces, API keys, and audit logs',
       'kpi.flowRuns': 'Flow Runs',
       'kpi.taskRuns': 'Task Runs',
       'kpi.events': 'Events Ingested',
@@ -236,6 +251,9 @@
       'btn.newLimit': 'New / Update Limit',
       'btn.newAutomation': 'New Automation',
       'btn.newVariable': 'New Variable',
+      'btn.newBlock': 'New Block',
+      'btn.newKey': 'New API Key',
+      'btn.newWorkspace': 'New Workspace',
       'btn.backfill': 'Backfill',
       'btn.reveal': 'Reveal',
       'btn.delete': 'Delete',
@@ -256,11 +274,14 @@
       'noTransitions': 'No state transitions recorded.',
       'noLogs': 'No log entries match the current filter.',
       'drawer.tasks': 'Tasks & Timeline',
+      'drawer.artifacts': 'Artifacts',
       'drawer.transitions': 'State Transitions',
       'drawer.logs': 'Logs',
       'drawer.json': 'Parameters & JSON',
       'drawer.parameters': 'Parameters',
       'drawer.rawPayload': 'Raw Flow Run JSON',
+      'noArtifacts': 'No artifacts recorded for this flow run.',
+      'noBlocks': 'No blocks configured yet.',
       'modal.metrics': 'Prometheus Metrics Snapshot',
       'modal.triggerTitle': 'Trigger Deployment Run',
       'modal.depTitle': 'Create / Update Deployment',
@@ -304,6 +325,9 @@
       'nav.automations': '自动化规则',
       'nav.variables': '变量与密钥',
       'nav.events': '事件流',
+      'nav.logs': '全局日志',
+      'nav.blocks': '凭证与 Blocks',
+      'nav.access': '权限与审计',
       'sidebar.runtime': '运行时',
       'sidebar.storage': '存储',
       'sidebar.broker': '事件总线',
@@ -330,6 +354,12 @@
       'sub.variables': '全局配置项与可选 AES-256-GCM 静态加密密钥',
       'title.events': '事件流',
       'sub.events': '实时 SSE 订阅与历史领域事件检索',
+      'title.logs': '全局日志',
+      'sub.logs': '跨运行日志检索与实时 SSE 日志尾随',
+      'title.blocks': 'Blocks 凭证与连接器',
+      'sub.blocks': 'Schema 强校验连接器与 AES-256-GCM 密钥字段加密',
+      'title.access': '权限与审计',
+      'sub.access': 'RBAC 身份信息、Workspace、API Keys 与审计日志',
       'kpi.flowRuns': 'Flow Runs',
       'kpi.taskRuns': 'Task Runs',
       'kpi.events': '摄取事件数',
@@ -391,6 +421,9 @@
       'btn.newLimit': '新建 / 更新限额',
       'btn.newAutomation': '新建规则',
       'btn.newVariable': '新建变量',
+      'btn.newBlock': '新建 Block',
+      'btn.newKey': '新建 API Key',
+      'btn.newWorkspace': '新建 Workspace',
       'btn.backfill': '补数',
       'btn.reveal': '显示',
       'btn.delete': '删除',
@@ -410,12 +443,15 @@
       'noTasks': '该运行暂无 Task Run 记录。',
       'noTransitions': '暂无状态迁移记录。',
       'noLogs': '没有符合过滤条件的日志。',
-      'drawer.tasks': '任务与甘特图',
+      'drawer.tasks': '任务与拓扑',
+      'drawer.artifacts': '产出物',
       'drawer.transitions': '状态迁移链',
       'drawer.logs': '日志控制台',
       'drawer.json': '参数与 JSON',
       'drawer.parameters': '输入参数',
       'drawer.rawPayload': '原始 Flow Run JSON',
+      'noArtifacts': '该运行暂无 Artifact 产出物。',
+      'noBlocks': '暂无已配置的 Block。',
       'modal.metrics': 'Prometheus 指标快照',
       'modal.triggerTitle': '触发部署运行',
       'modal.depTitle': '创建 / 更新部署',
@@ -455,6 +491,7 @@
     lang: localStorage.getItem('rf_lang') === 'zh' ? 'zh' : 'en',
     theme: localStorage.getItem('rf_theme') === 'light' ? 'light' : 'dark',
     apiKey: localStorage.getItem('rf_api_key') || '',
+    workspace: localStorage.getItem('rf_workspace') || '',
     authPrompted: false,
     view: 'overview',
     refreshMs: 5000,
@@ -471,6 +508,18 @@
     automations: [],
     variables: [],
     revealedVars: {},
+    blockTypes: [],
+    blocks: [],
+    revealedBlocks: {},
+    globalLogs: [],
+    globalLogsMode: 'history',
+    globalLogsFilter: { q: '', level: '', flow_run_id: '' },
+    globalLogEventSource: null,
+    whoami: null,
+    apiKeys: [],
+    workspaces: [],
+    auditLogs: [],
+    accessError: '',
     liveEvents: [],
     historyEvents: [],
     eventsMode: 'live',
@@ -491,11 +540,16 @@
       loading: false,
       flowRun: null,
       taskRuns: [],
+      artifacts: [],
+      tasksView: 'gantt',
       subflows: [],
       transitions: [],
       logs: [],
       logLevel: 'ALL',
       logSearch: '',
+      logTaskId: '',
+      logStreamActive: false,
+      logEventSource: null,
     },
     refreshTimer: null,
     sseSource: null,
@@ -668,6 +722,9 @@
     if (state.apiKey) {
       headers['Authorization'] = `Bearer ${state.apiKey}`;
     }
+    if (state.workspace) {
+      headers['X-Rustflow-Workspace'] = state.workspace;
+    }
     const resp = await fetch(path, Object.assign({}, options, { headers }));
     const text = await resp.text();
     let data = null;
@@ -760,6 +817,7 @@
       pools: state.pools.length,
       limits: state.limits.length,
       automations: state.automations.length,
+      blocks: state.blocks.length,
       variables: state.variables.length,
       events: state.liveEvents.length || (state.stats?.metrics?.events_ingested ?? 0),
     };
@@ -800,6 +858,9 @@
   }
 
   function navigateTo(view, runId = null) {
+    if (state.view === 'logs' && view !== 'logs') {
+      closeGlobalLogSSE();
+    }
     state.view = view;
     const nextHash = runId ? `#runs/${runId}` : `#${view}`;
     if (location.hash !== nextHash) {
@@ -809,6 +870,11 @@
     renderSidebar();
     updateTopbarHeading();
     renderMain();
+    if (view === 'logs' && state.globalLogsMode === 'history' && state.globalLogs.length === 0) {
+      queryGlobalLogs();
+    } else if (view === 'access') {
+      loadAccessData();
+    }
     if (runId) {
       openRunDrawer(runId);
     }
@@ -827,7 +893,7 @@
       if (state.runsFilter.flow_id) qs.set('flow_id', state.runsFilter.flow_id);
       if (state.runsFilter.state_type) qs.set('state_type', state.runsFilter.state_type);
 
-      const [stats, flowsRes, overviewRunsRes, runsRes, depsRes, poolsRes, limitsRes, autosRes, varsRes, eventsRes] =
+      const [stats, flowsRes, overviewRunsRes, runsRes, depsRes, poolsRes, limitsRes, autosRes, varsRes, blockTypesRes, blocksRes, eventsRes] =
         await Promise.all([
           apiFetch('/api/v1/stats'),
           apiFetch('/api/v1/flows?limit=200'),
@@ -838,6 +904,8 @@
           apiFetch('/api/v1/concurrency-limits?limit=100'),
           apiFetch('/api/v1/automations?limit=100'),
           apiFetch('/api/v1/variables?limit=100'),
+          apiFetch('/api/v1/block-types').catch(() => ({ block_types: [] })),
+          apiFetch('/api/v1/blocks?limit=200').catch(() => ({ blocks: [] })),
           state.liveEvents.length === 0 ? apiFetch('/api/v1/events?limit=100') : Promise.resolve(null),
         ]);
 
@@ -850,6 +918,8 @@
       state.limits = limitsRes.limits || [];
       state.automations = autosRes.automations || [];
       state.variables = varsRes.variables || [];
+      state.blockTypes = blockTypesRes.block_types || [];
+      state.blocks = blocksRes.blocks || [];
 
       if (eventsRes && Array.isArray(eventsRes.events) && state.liveEvents.length === 0) {
         state.liveEvents = eventsRes.events.slice(0, 250);
@@ -883,6 +953,12 @@
       renderSidebar();
       renderMain();
 
+      if (state.view === 'access' && !silent) {
+        await loadAccessData();
+      }
+      if (state.view === 'logs' && state.globalLogsMode === 'history' && !silent) {
+        await queryGlobalLogs();
+      }
       if (state.drawer.open && state.drawer.runId && !silent) {
         await loadDrawerData(state.drawer.runId, true);
       }
@@ -1131,6 +1207,308 @@
     return `<div class="chart-wrap"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Task execution Gantt timeline">${grid}${rows}</svg></div>`;
   }
 
+  function renderTaskDagSvg(taskRuns) {
+    if (!taskRuns.length) return '';
+    const byId = new Map(taskRuns.map((tr) => [tr.id, tr]));
+    const depthCache = new Map();
+    const visiting = new Set();
+
+    function depthOf(id) {
+      if (depthCache.has(id)) return depthCache.get(id);
+      if (visiting.has(id)) return 0;
+      visiting.add(id);
+      const tr = byId.get(id);
+      let d = 0;
+      const ups = Array.isArray(tr?.upstream_task_run_ids) ? tr.upstream_task_run_ids : [];
+      for (const up of ups) {
+        if (byId.has(up)) {
+          d = Math.max(d, depthOf(up) + 1);
+        }
+      }
+      visiting.delete(id);
+      depthCache.set(id, d);
+      return d;
+    }
+
+    const layers = new Map();
+    for (const tr of taskRuns) {
+      const d = depthOf(tr.id);
+      if (!layers.has(d)) layers.set(d, []);
+      layers.get(d).push(tr);
+    }
+    const maxLayer = Math.max(0, ...layers.keys());
+    const maxRows = Math.max(1, ...Array.from(layers.values()).map((a) => a.length));
+
+    const nodeW = 166;
+    const nodeH = 54;
+    const colGap = 54;
+    const rowGap = 20;
+    const padX = 20;
+    const padY = 20;
+
+    const W = padX * 2 + (maxLayer + 1) * nodeW + maxLayer * colGap;
+    const H = padY * 2 + maxRows * nodeH + (maxRows - 1) * rowGap;
+
+    const pos = new Map();
+    for (let d = 0; d <= maxLayer; d++) {
+      const items = layers.get(d) || [];
+      const colH = items.length * nodeH + (items.length - 1) * rowGap;
+      const startY = padY + (H - padY * 2 - colH) / 2;
+      items.forEach((tr, idx) => {
+        pos.set(tr.id, {
+          x: padX + d * (nodeW + colGap),
+          y: startY + idx * (nodeH + rowGap),
+        });
+      });
+    }
+
+    let edges = '';
+    for (const tr of taskRuns) {
+      const to = pos.get(tr.id);
+      const ups = Array.isArray(tr.upstream_task_run_ids) ? tr.upstream_task_run_ids : [];
+      for (const upId of ups) {
+        const from = pos.get(upId);
+        if (!from || !to) continue;
+        const x1 = from.x + nodeW;
+        const y1 = from.y + nodeH / 2;
+        const x2 = to.x;
+        const y2 = to.y + nodeH / 2;
+        const cx = (x1 + x2) / 2;
+        edges += `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${cx.toFixed(1)} ${y1.toFixed(1)}, ${cx.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="var(--border-strong)" stroke-width="1.6" marker-end="url(#dagArrow)" />`;
+      }
+    }
+
+    let nodes = '';
+    for (const tr of taskRuns) {
+      const p = pos.get(tr.id);
+      const color = stateMeta(tr.state_type).color;
+      const name = tr.name.length > 20 ? `${tr.name.slice(0, 19)}…` : tr.name;
+      const dur = runDurationMs(tr);
+      const durTxt = dur != null ? formatDurationMs(dur) : (tr.cache_key && tr.state_type === 'completed' ? 'cached' : '—');
+      const tip = `${tr.name}\n${stateMeta(tr.state_type).label} · ${durTxt}\nClick to view task logs`;
+      nodes += `
+        <g class="dag-node" data-action="inspect-task-logs" data-task-id="${escHtml(tr.id)}" data-tip="${escHtml(tip)}">
+          <rect x="${p.x.toFixed(1)}" y="${p.y.toFixed(1)}" width="${nodeW}" height="${nodeH}" rx="8" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="1.2" />
+          <circle cx="${(p.x + 14).toFixed(1)}" cy="${(p.y + 20).toFixed(1)}" r="4.5" fill="${color}" />
+          <text x="${(p.x + 25).toFixed(1)}" y="${(p.y + 24).toFixed(1)}" fill="var(--text)" font-size="11.5" font-weight="600">${escHtml(name)}</text>
+          <text x="${(p.x + 14).toFixed(1)}" y="${(p.y + 41).toFixed(1)}" fill="var(--text-muted)" font-size="10">${escHtml(stateMeta(tr.state_type).label)} · ${escHtml(durTxt)}</text>
+        </g>`;
+    }
+
+    const hasEdges = edges.length > 0;
+    return `
+      <div class="dag-wrap">
+        <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Task dependency DAG">
+          <defs>
+            <marker id="dagArrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--border-strong)" />
+            </marker>
+          </defs>
+          ${edges}
+          ${nodes}
+        </svg>
+        ${hasEdges ? '' : '<div class="muted" style="font-size:11.5px;margin-top:6px">No upstream task edges recorded for this run (submit tasks with TaskFuture args or wait_for=[] to build DAG edges).</div>'}
+      </div>`;
+  }
+
+  function formatInlineMd(escaped) {
+    return escaped
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  }
+
+  function renderMarkdownLite(raw) {
+    const lines = String(raw ?? '').split(/\r?\n/);
+    const out = [];
+    let inList = false;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (inList) { out.push('</ul>'); inList = false; }
+        continue;
+      }
+      if (trimmed.startsWith('### ')) {
+        if (inList) { out.push('</ul>'); inList = false; }
+        out.push(`<h3>${formatInlineMd(escHtml(trimmed.slice(4)))}</h3>`);
+      } else if (trimmed.startsWith('## ')) {
+        if (inList) { out.push('</ul>'); inList = false; }
+        out.push(`<h2>${formatInlineMd(escHtml(trimmed.slice(3)))}</h2>`);
+      } else if (trimmed.startsWith('# ')) {
+        if (inList) { out.push('</ul>'); inList = false; }
+        out.push(`<h1>${formatInlineMd(escHtml(trimmed.slice(2)))}</h1>`);
+      } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+        if (!inList) { out.push('<ul>'); inList = true; }
+        out.push(`<li>${formatInlineMd(escHtml(trimmed.slice(2)))}</li>`);
+      } else {
+        if (inList) { out.push('</ul>'); inList = false; }
+        out.push(`<p>${formatInlineMd(escHtml(trimmed))}</p>`);
+      }
+    }
+    if (inList) out.push('</ul>');
+    return `<div class="artifact-md">${out.join('')}</div>`;
+  }
+
+  function renderArtifactBody(art) {
+    const d = art.data;
+    if (art.kind === 'markdown') {
+      const md = typeof d === 'string' ? d : (d?.markdown ?? JSON.stringify(d, null, 2));
+      return renderMarkdownLite(md);
+    }
+    if (art.kind === 'table') {
+      let cols = [];
+      let rows = [];
+      if (Array.isArray(d)) {
+        if (d.length && typeof d[0] === 'object' && d[0] !== null) {
+          cols = Object.keys(d[0]);
+          rows = d;
+        }
+      } else if (d && typeof d === 'object') {
+        if (Array.isArray(d.rows)) {
+          rows = d.rows;
+          cols = Array.isArray(d.columns) ? d.columns : (rows[0] && typeof rows[0] === 'object' && !Array.isArray(rows[0]) ? Object.keys(rows[0]) : []);
+        }
+      }
+      if (!rows.length) {
+        return `<pre class="code-box">${escHtml(JSON.stringify(d, null, 2))}</pre>`;
+      }
+      return `
+        <div class="table-wrap">
+          <table class="data-table compact">
+            ${cols.length ? `<thead><tr>${cols.map((c) => `<th>${escHtml(c)}</th>`).join('')}</tr></thead>` : ''}
+            <tbody>
+              ${rows.map((row) => {
+                if (Array.isArray(row)) {
+                  return `<tr>${row.map((cell) => `<td class="mono">${escHtml(typeof cell === 'object' ? JSON.stringify(cell) : cell)}</td>`).join('')}</tr>`;
+                }
+                const keys = cols.length ? cols : Object.keys(row || {});
+                return `<tr>${keys.map((k) => `<td class="mono">${escHtml(typeof row?.[k] === 'object' ? JSON.stringify(row[k]) : row?.[k])}</td>`).join('')}</tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>`;
+    }
+    if (art.kind === 'link') {
+      const hrefRaw = String((d && typeof d === 'object' ? (d.link || d.url) : d) || '');
+      const safeHref = /^https?:\/\//i.test(hrefRaw) ? hrefRaw : '';
+      const label = (d && typeof d === 'object' && (d.link_text || d.label)) ? (d.link_text || d.label) : hrefRaw;
+      return safeHref
+        ? `<a class="artifact-link" href="${escHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escHtml(label)} ↗</a>`
+        : `<div class="mono muted">${escHtml(hrefRaw)}</div>`;
+    }
+    if (art.kind === 'progress') {
+      const rawPct = Number(typeof d === 'number' ? d : (d?.progress ?? 0));
+      const pct = Math.max(0, Math.min(100, Number.isFinite(rawPct) ? rawPct : 0));
+      const desc = d && typeof d === 'object' ? (d.description || '') : '';
+      return `
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;justify-content:space-between;font-size:12px">
+            <span class="text-secondary">${escHtml(desc || art.description || 'Progress')}</span>
+            <span class="mono tnum" style="font-weight:600">${escHtml(pct.toFixed(1))}%</span>
+          </div>
+          <div class="artifact-progress-track"><div class="artifact-progress-fill" style="width:${pct}%"></div></div>
+        </div>`;
+    }
+    return `<pre class="code-box">${escHtml(JSON.stringify(d, null, 2))}</pre>`;
+  }
+
+  async function queryGlobalLogs() {
+    try {
+      const qs = new URLSearchParams({ limit: '250' });
+      if (state.globalLogsFilter.q.trim()) qs.set('q', state.globalLogsFilter.q.trim());
+      if (state.globalLogsFilter.level) qs.set('level', state.globalLogsFilter.level);
+      if (state.globalLogsFilter.flow_run_id.trim()) qs.set('flow_run_id', state.globalLogsFilter.flow_run_id.trim());
+      const res = await apiFetch(`/api/v1/logs?${qs.toString()}`);
+      state.globalLogs = res.logs || [];
+      if (state.view === 'logs') renderMain();
+    } catch (err) {
+      toast(`Query logs failed: ${err.message}`, 'bad');
+    }
+  }
+
+  function closeGlobalLogSSE() {
+    if (state.globalLogEventSource) {
+      state.globalLogEventSource.close();
+      state.globalLogEventSource = null;
+    }
+  }
+
+  function connectGlobalLogSSE() {
+    closeGlobalLogSSE();
+    const qs = new URLSearchParams();
+    if (state.globalLogsFilter.q.trim()) qs.set('q', state.globalLogsFilter.q.trim());
+    if (state.globalLogsFilter.level) qs.set('level', state.globalLogsFilter.level);
+    if (state.globalLogsFilter.flow_run_id.trim()) qs.set('flow_run_id', state.globalLogsFilter.flow_run_id.trim());
+    if (state.apiKey) qs.set('api_key', state.apiKey);
+    const url = `/api/v1/logs/stream${qs.toString() ? `?${qs.toString()}` : ''}`;
+    const es = new EventSource(url);
+    es.onmessage = (msg) => {
+      try {
+        const entry = JSON.parse(msg.data);
+        if (!state.globalLogs.some((x) => x.id === entry.id)) {
+          state.globalLogs.unshift(entry);
+          if (state.globalLogs.length > 500) state.globalLogs.pop();
+          if (state.view === 'logs') renderMain();
+        }
+      } catch {
+        // ignore keep-alives
+      }
+    };
+    state.globalLogEventSource = es;
+  }
+
+  function closeDrawerLogSSE() {
+    if (state.drawer.logEventSource) {
+      state.drawer.logEventSource.close();
+      state.drawer.logEventSource = null;
+    }
+    state.drawer.logStreamActive = false;
+  }
+
+  function connectDrawerLogSSE() {
+    closeDrawerLogSSE();
+    if (!state.drawer.runId) return;
+    const qs = new URLSearchParams({ flow_run_id: state.drawer.runId });
+    if (state.drawer.logTaskId) qs.set('task_run_id', state.drawer.logTaskId);
+    if (state.apiKey) qs.set('api_key', state.apiKey);
+    const es = new EventSource(`/api/v1/logs/stream?${qs.toString()}`);
+    es.onmessage = (msg) => {
+      try {
+        const entry = JSON.parse(msg.data);
+        if (!state.drawer.logs.some((x) => x.id === entry.id)) {
+          state.drawer.logs.push(entry);
+          if (state.drawer.logs.length > 500) state.drawer.logs.shift();
+          if (state.drawer.open && state.drawer.tab === 'logs') renderDrawer();
+        }
+      } catch {
+        // ignore keep-alives
+      }
+    };
+    state.drawer.logEventSource = es;
+    state.drawer.logStreamActive = true;
+  }
+
+  async function loadAccessData() {
+    state.accessError = '';
+    try {
+      const [whoRes, wsRes] = await Promise.all([
+        apiFetch('/api/v1/auth/whoami'),
+        apiFetch('/api/v1/workspaces').catch(() => ({ workspaces: [] })),
+      ]);
+      state.whoami = whoRes.principal || null;
+      state.workspaces = wsRes.workspaces || [];
+      const [keysRes, auditRes] = await Promise.all([
+        apiFetch('/api/v1/auth/keys').catch((e) => { state.accessError = e.message; return { api_keys: [] }; }),
+        apiFetch('/api/v1/audit-logs?limit=80').catch(() => ({ audit_logs: [] })),
+      ]);
+      state.apiKeys = keysRes.api_keys || [];
+      state.auditLogs = auditRes.audit_logs || [];
+      if (state.view === 'access') renderMain();
+    } catch (err) {
+      state.accessError = err.message;
+      if (state.view === 'access') renderMain();
+    }
+  }
+
   /* ── View Renderers ─────────────────────────────────────────────────── */
 
   function withPreservedFocus(fn) {
@@ -1164,8 +1542,11 @@
       else if (state.view === 'pools') el.innerHTML = renderPoolsView();
       else if (state.view === 'concurrency') el.innerHTML = renderConcurrencyView();
       else if (state.view === 'automations') el.innerHTML = renderAutomationsView();
+      else if (state.view === 'blocks') el.innerHTML = renderBlocksView();
       else if (state.view === 'variables') el.innerHTML = renderVariablesView();
       else if (state.view === 'events') el.innerHTML = renderEventsView();
+      else if (state.view === 'logs') el.innerHTML = renderLogsView();
+      else if (state.view === 'access') el.innerHTML = renderAccessView();
     });
   }
 
@@ -1780,6 +2161,7 @@
                     <div class="entity-card-controls">
                       <button type="button" class="switch ${a.enabled ? 'on' : ''}" data-action="toggle-automation" data-id="${escHtml(a.id)}" aria-label="Toggle automation enabled"></button>
                       <button type="button" class="btn btn-sm btn-ghost" data-action="open-auto-modal" data-id="${escHtml(a.id)}">${escHtml(t('btn.edit'))}</button>
+                      <button type="button" class="btn btn-sm btn-danger" data-action="delete-automation" data-id="${escHtml(a.id)}">${escHtml(t('btn.delete'))}</button>
                     </div>
                   </div>
                   <div class="automation-summary mono">${summarizeTrigger(a.trigger_spec)}</div>
@@ -1946,9 +2328,216 @@
       </div>`;
   }
 
+  function renderLogsView() {
+    const f = state.globalLogsFilter;
+    const rows = state.globalLogs.length
+      ? `<div class="log-console" style="max-height:580px">
+          ${state.globalLogs
+            .map((l) => {
+              const lc = String(l.level || 'info').toLowerCase();
+              return `
+                <div class="log-row log-row-global lvl-${escHtml(lc)}">
+                  <span class="log-ts">${escHtml(fmtClock(l.timestamp))}</span>
+                  <span class="log-lvl lvl-${escHtml(lc)}">${escHtml(lc.toUpperCase())}</span>
+                  <span class="log-logger" title="${escHtml(l.logger_name)}">${escHtml(l.logger_name || 'rustflow')}</span>
+                  ${l.flow_run_id ? `<button type="button" class="log-run-link" data-action="inspect-run" data-id="${escHtml(l.flow_run_id)}" title="${escHtml(l.flow_run_id)}">${escHtml(shortId(l.flow_run_id))}</button>` : '<span class="muted">—</span>'}
+                  <span class="log-msg">${escHtml(l.message)}</span>
+                </div>`;
+            })
+            .join('')}
+         </div>`
+      : `<div class="empty-state">${escHtml(t('noLogs'))}</div>`;
+
+    return `
+      <div class="panel">
+        <div class="panel-header">
+          <div class="toolbar" style="width:100%;flex-wrap:wrap;gap:8px">
+            <div class="chip-group">
+              <button type="button" class="filter-chip ${state.globalLogsMode === 'history' ? 'active' : ''}" data-action="global-logs-mode" data-mode="history">${escHtml(t('historyMode'))}</button>
+              <button type="button" class="filter-chip ${state.globalLogsMode === 'live' ? 'active' : ''}" data-action="global-logs-mode" data-mode="live">Live Tail SSE</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-action="clear-global-logs">${escHtml(t('btn.clear'))}</button>
+            </div>
+            <div class="panel-actions" style="flex-wrap:wrap">
+              <input type="search" class="input-control" id="globalLogQ" placeholder="Search message..." value="${escHtml(f.q)}" style="width:180px" />
+              <select class="select-control" id="globalLogLevel" aria-label="Log level">
+                ${['', 'DEBUG', 'INFO', 'WARN', 'ERROR'].map((lv) => `<option value="${lv}" ${f.level === lv ? 'selected' : ''}>${lv || 'ALL'}</option>`).join('')}
+              </select>
+              <input type="text" class="input-control mono" id="globalLogRunId" placeholder="flow_run_id" value="${escHtml(f.flow_run_id)}" style="width:200px" />
+              <button type="button" class="btn btn-sm btn-primary" data-action="query-global-logs">${escHtml(state.globalLogsMode === 'live' ? 'Reconnect' : t('btn.queryHistory'))}</button>
+            </div>
+          </div>
+        </div>
+        <div class="panel-body">${rows}</div>
+      </div>`;
+  }
+
+  function renderBlocksView() {
+    const typeChips = state.blockTypes.length
+      ? state.blockTypes
+          .map((bt) => `<button type="button" class="filter-chip" data-action="open-block-modal" data-type="${escHtml(bt.slug)}">${escHtml(bt.display_name)} <span class="mono muted">(${escHtml(bt.slug)})</span></button>`)
+          .join('')
+      : '<span class="muted">No block types registered.</span>';
+
+    const rows = state.blocks.length
+      ? `<table class="data-table">
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Name</th>
+              <th>Description</th>
+              <th>Data</th>
+              <th>${escHtml(t('col.updated'))}</th>
+              <th>${escHtml(t('col.actions'))}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.blocks
+              .map((b) => {
+                const key = `${b.block_type_slug}/${b.name}`;
+                const shown = state.revealedBlocks[key] !== undefined ? state.revealedBlocks[key] : b.data;
+                return `
+                  <tr>
+                    <td><span class="badge badge-info mono">${escHtml(b.block_type_slug)}</span></td>
+                    <td class="mono" style="font-weight:600">${escHtml(b.name)}</td>
+                    <td class="text-secondary">${escHtml(b.description || '—')}</td>
+                    <td class="mono truncate" style="max-width:300px" title="${escHtml(JSON.stringify(shown))}">${escHtml(JSON.stringify(shown))}</td>
+                    <td class="tnum muted">${escHtml(fmtIsoShort(b.updated_at))}</td>
+                    <td>
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-sm btn-ghost" data-action="reveal-block" data-type="${escHtml(b.block_type_slug)}" data-name="${escHtml(b.name)}">${state.revealedBlocks[key] !== undefined ? 'Hide' : escHtml(t('btn.reveal'))}</button>
+                        <button type="button" class="btn btn-sm btn-ghost" data-action="open-block-modal" data-type="${escHtml(b.block_type_slug)}" data-name="${escHtml(b.name)}">${escHtml(t('btn.edit'))}</button>
+                        <button type="button" class="btn btn-sm btn-danger" data-action="delete-block" data-type="${escHtml(b.block_type_slug)}" data-name="${escHtml(b.name)}">${escHtml(t('btn.delete'))}</button>
+                      </div>
+                    </td>
+                  </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>`
+      : `<div class="empty-state">${escHtml(t('noBlocks'))}</div>`;
+
+    return `
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <h2 class="panel-title">Block Types (${state.blockTypes.length})</h2>
+            <span class="panel-subtitle">Click a type to create a schema-validated connector or secret block</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" data-action="open-block-modal">${ICONS.plus}<span>${escHtml(t('btn.newBlock'))}</span></button>
+        </div>
+        <div class="panel-body">
+          <div class="chip-row-wrap">${typeChips}</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Saved Blocks (${state.blocks.length})</h2>
+        </div>
+        <div class="table-wrap">${rows}</div>
+      </div>`;
+  }
+
+  function renderAccessView() {
+    const p = state.whoami;
+    const roleBadge = p?.role === 'admin' ? 'badge-ok' : p?.role === 'operator' ? 'badge-info' : 'badge-neutral';
+    const wsRows = state.workspaces.length
+      ? `<table class="data-table compact">
+          <thead><tr><th>Name</th><th>Description</th><th>${escHtml(t('col.updated'))}</th><th>${escHtml(t('col.actions'))}</th></tr></thead>
+          <tbody>
+            ${state.workspaces.map((ws) => `
+              <tr>
+                <td class="mono" style="font-weight:600">${escHtml(ws.name)}</td>
+                <td class="text-secondary">${escHtml(ws.description || '—')}</td>
+                <td class="tnum muted">${escHtml(fmtIsoShort(ws.updated_at))}</td>
+                <td>${ws.name === 'default' ? '<span class="muted">protected</span>' : `<button type="button" class="btn btn-sm btn-danger" data-action="delete-workspace" data-name="${escHtml(ws.name)}">${escHtml(t('btn.delete'))}</button>`}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`
+      : '<div class="empty-state">No workspaces loaded.</div>';
+
+    const keyRows = state.apiKeys.length
+      ? `<table class="data-table compact">
+          <thead><tr><th>Name</th><th>Prefix</th><th>Role</th><th>Workspace</th><th>Status</th><th>${escHtml(t('col.actions'))}</th></tr></thead>
+          <tbody>
+            ${state.apiKeys.map((k) => `
+              <tr>
+                <td style="font-weight:600">${escHtml(k.name)}</td>
+                <td class="mono">${escHtml(k.key_prefix)}…</td>
+                <td><span class="badge ${k.role === 'admin' ? 'badge-ok' : k.role === 'operator' ? 'badge-info' : 'badge-neutral'} mono">${escHtml(k.role)}</span></td>
+                <td class="mono">${escHtml(k.workspace)}</td>
+                <td>${k.revoked ? '<span class="badge badge-bad">revoked</span>' : '<span class="badge badge-ok">active</span>'}</td>
+                <td>${k.revoked ? '<span class="muted">—</span>' : `<button type="button" class="btn btn-sm btn-danger" data-action="revoke-api-key" data-id="${escHtml(k.id)}">Revoke</button>`}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`
+      : `<div class="empty-state">${state.accessError ? escHtml(state.accessError) : 'No dynamic API keys issued yet.'}</div>`;
+
+    const auditRows = state.auditLogs.length
+      ? `<table class="data-table compact">
+          <thead><tr><th>Time</th><th>Actor</th><th>Role</th><th>Workspace</th><th>Request</th><th>Status</th></tr></thead>
+          <tbody>
+            ${state.auditLogs.map((a) => `
+              <tr>
+                <td class="mono muted">${escHtml(fmtIsoShort(a.occurred_at))}</td>
+                <td class="mono">${escHtml(a.actor)}</td>
+                <td><span class="badge badge-neutral mono">${escHtml(a.role)}</span></td>
+                <td class="mono">${escHtml(a.workspace)}</td>
+                <td class="mono truncate" style="max-width:340px" title="${escHtml(a.detail || '')}"><strong>${escHtml(a.method)}</strong> ${escHtml(a.path)}</td>
+                <td><span class="badge ${a.status_code >= 400 ? 'badge-bad' : 'badge-ok'} tnum">${escHtml(a.status_code)}</span></td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`
+      : `<div class="empty-state">${state.accessError ? 'Admin role required to view audit logs.' : 'No audit log entries recorded yet.'}</div>`;
+
+    return `
+      <div class="panel">
+        <div class="identity-banner">
+          <div class="identity-meta">
+            <strong>Identity:</strong>
+            <span class="mono">${escHtml(p?.actor || 'anonymous')}</span>
+            <span class="badge ${roleBadge} mono">${escHtml(p?.role || 'unknown')}</span>
+            <span class="pill-tag mono">workspace: ${escHtml(p?.workspace || state.workspace || '*')}</span>
+            <span class="pill-tag mono">${escHtml(p?.is_anonymous ? 'open-mode' : 'authenticated')}</span>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="open-auth-modal">Switch Credentials / Workspace</button>
+        </div>
+      </div>
+
+      <div class="analytics-grid">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Workspaces (${state.workspaces.length})</h2>
+            <button type="button" class="btn btn-primary btn-sm" data-action="open-workspace-modal">${ICONS.plus}<span>${escHtml(t('btn.newWorkspace'))}</span></button>
+          </div>
+          <div class="table-wrap">${wsRows}</div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">API Keys (${state.apiKeys.length})</h2>
+            <button type="button" class="btn btn-primary btn-sm" data-action="open-key-modal">${ICONS.plus}<span>${escHtml(t('btn.newKey'))}</span></button>
+          </div>
+          <div class="table-wrap">${keyRows}</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Audit Logs (${state.auditLogs.length})</h2>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="refresh-access">${escHtml(t('btn.refresh'))}</button>
+        </div>
+        <div class="table-wrap">${auditRows}</div>
+      </div>`;
+  }
+
   /* ── Slide-Over Run Inspector Drawer ────────────────────────────────── */
 
   async function openRunDrawer(runId) {
+    if (state.drawer.runId && state.drawer.runId !== runId) {
+      closeDrawerLogSSE();
+      state.drawer.logTaskId = '';
+    }
     state.drawer.open = true;
     state.drawer.runId = runId;
     state.drawer.tab = state.drawer.tab || 'tasks';
@@ -1962,6 +2551,7 @@
   }
 
   function closeRunDrawer() {
+    closeDrawerLogSSE();
     state.drawer.open = false;
     state.drawer.runId = null;
     $('#drawerBackdrop').hidden = true;
@@ -1988,6 +2578,7 @@
       if (state.drawer.runId !== runId) return;
       state.drawer.flowRun = detail.flow_run;
       state.drawer.taskRuns = detail.task_runs || [];
+      state.drawer.artifacts = detail.artifacts || [];
       state.drawer.subflows = (subflowsRes.flow_runs || []).filter((sf) => sf.id !== runId);
       state.drawer.transitions = transRes.transitions || [];
       state.drawer.logs = logsRes.logs || [];
@@ -2032,6 +2623,7 @@
     const canCancel = !TERMINAL_STATES.has(r.state_type);
     const tabs = [
       { id: 'tasks', label: `${t('drawer.tasks')} (${state.drawer.taskRuns.length})` },
+      { id: 'artifacts', label: `${t('drawer.artifacts')} (${state.drawer.artifacts.length})` },
       { id: 'transitions', label: `${t('drawer.transitions')} (${state.drawer.transitions.length})` },
       { id: 'logs', label: `${t('drawer.logs')} (${state.drawer.logs.length})` },
       { id: 'json', label: t('drawer.json') },
@@ -2071,8 +2663,14 @@
         ? `
           ${subflowsHtml}
           <div class="panel">
-            <div class="panel-header"><h3 class="panel-title">Gantt Execution Timeline</h3></div>
-            <div class="panel-body">${renderTaskGanttSvg(r, tasks)}</div>
+            <div class="panel-header">
+              <h3 class="panel-title">${state.drawer.tasksView === 'dag' ? 'Task Dependency DAG' : 'Gantt Execution Timeline'}</h3>
+              <div class="chip-group">
+                <button type="button" class="filter-chip ${state.drawer.tasksView !== 'dag' ? 'active' : ''}" data-action="tasks-view" data-mode="gantt">Gantt</button>
+                <button type="button" class="filter-chip ${state.drawer.tasksView === 'dag' ? 'active' : ''}" data-action="tasks-view" data-mode="dag">DAG</button>
+              </div>
+            </div>
+            <div class="panel-body">${state.drawer.tasksView === 'dag' ? renderTaskDagSvg(tasks) : renderTaskGanttSvg(r, tasks)}</div>
           </div>
           <div class="panel">
             <div class="table-wrap">
@@ -2112,6 +2710,28 @@
             </div>
           </div>`
         : `${subflowsHtml}<div class="empty-state">${escHtml(t('noTasks'))}</div>`;
+    } else if (state.drawer.tab === 'artifacts') {
+      const arts = state.drawer.artifacts || [];
+      bodyHtml = arts.length
+        ? `<div class="artifact-list">
+            ${arts
+              .map(
+                (art) => `
+                <article class="artifact-card">
+                  <div class="artifact-card-head">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                      <span class="badge badge-info mono">${escHtml(art.kind)}</span>
+                      <span class="mono" style="font-weight:600">${escHtml(art.key || shortId(art.id))}</span>
+                      ${art.description ? `<span class="muted">${escHtml(art.description)}</span>` : ''}
+                    </div>
+                    <span class="mono muted" style="font-size:11px">${escHtml(fmtIsoShort(art.created_at))}</span>
+                  </div>
+                  <div class="artifact-card-body">${renderArtifactBody(art)}</div>
+                </article>`
+              )
+              .join('')}
+           </div>`
+        : `<div class="empty-state">${escHtml(t('noArtifacts'))}</div>`;
     } else if (state.drawer.tab === 'transitions') {
       const list = state.drawer.transitions;
       bodyHtml = list.length
@@ -2145,20 +2765,27 @@
     } else if (state.drawer.tab === 'logs') {
       const lvl = state.drawer.logLevel;
       const q = state.drawer.logSearch.trim().toLowerCase();
+      const taskFilter = state.drawer.logTaskId;
       const filteredLogs = state.drawer.logs.filter((l) => {
+        if (taskFilter && l.task_run_id !== taskFilter) return false;
         if (lvl !== 'ALL' && String(l.level || '').toUpperCase() !== lvl) return false;
         if (q && !`${l.message} ${l.logger_name}`.toLowerCase().includes(q)) return false;
         return true;
       });
       bodyHtml = `
-        <div class="toolbar">
+        <div class="toolbar" style="flex-wrap:wrap;gap:8px">
           <div class="chip-group">
             ${['ALL', 'DEBUG', 'INFO', 'WARN', 'ERROR']
               .map((k) => `<button type="button" class="filter-chip ${lvl === k ? 'active' : ''}" data-action="log-level" data-level="${k}">${k}</button>`)
               .join('')}
           </div>
-          <div class="panel-actions">
-            <input type="search" class="input-control" id="drawerLogSearch" placeholder="Filter logs..." value="${escHtml(state.drawer.logSearch)}" style="width:160px" />
+          <div class="panel-actions" style="flex-wrap:wrap">
+            <select class="select-control" id="drawerLogTaskFilter" aria-label="Filter by task">
+              <option value="">All Tasks</option>
+              ${state.drawer.taskRuns.map((tr) => `<option value="${escHtml(tr.id)}" ${taskFilter === tr.id ? 'selected' : ''}>${escHtml(tr.name)}</option>`).join('')}
+            </select>
+            <input type="search" class="input-control" id="drawerLogSearch" placeholder="Filter logs..." value="${escHtml(state.drawer.logSearch)}" style="width:150px" />
+            <button type="button" class="btn btn-sm ${state.drawer.logStreamActive ? 'btn-primary' : 'btn-ghost'}" data-action="toggle-drawer-log-stream">${state.drawer.logStreamActive ? '● Live' : 'Live Stream'}</button>
             <button type="button" class="btn btn-sm btn-ghost" data-action="copy-logs">${escHtml(t('btn.copy'))}</button>
             <button type="button" class="btn btn-sm btn-ghost" data-action="download-logs">${escHtml(t('btn.download'))}</button>
           </div>
@@ -2315,12 +2942,17 @@
 
   function openAuthModal() {
     openModal({
-      title: 'API Key Authentication',
+      title: 'Authentication & Workspace',
       bodyHtml: `
         <div class="field">
           <label for="authApiKeyInput">Bearer Token / API Key</label>
           <input type="password" id="authApiKeyInput" class="input-control mono" value="${escHtml(state.apiKey)}" placeholder="Leave empty if auth is disabled" />
           <span class="field-hint">Stored in browser localStorage and sent via Authorization: Bearer and SSE ?api_key=.</span>
+        </div>
+        <div class="field">
+          <label for="authWorkspaceInput">Workspace (optional)</label>
+          <input type="text" id="authWorkspaceInput" class="input-control mono" value="${escHtml(state.workspace)}" placeholder="default" />
+          <span class="field-hint">Sent via X-Rustflow-Workspace header for scoped API keys and auditing.</span>
         </div>`,
       footerHtml: `
         <button type="button" class="btn btn-ghost" id="clearAuthKeyBtn">Clear</button>
@@ -2328,20 +2960,224 @@
       onMount: () => {
         $('#clearAuthKeyBtn').addEventListener('click', async () => {
           state.apiKey = '';
+          state.workspace = '';
           state.authPrompted = false;
           localStorage.removeItem('rf_api_key');
+          localStorage.removeItem('rf_workspace');
           closeModal();
           connectSSE();
           await refreshAll(false);
         });
         $('#saveAuthKeyBtn').addEventListener('click', async () => {
           state.apiKey = $('#authApiKeyInput').value.trim();
+          state.workspace = $('#authWorkspaceInput').value.trim();
           state.authPrompted = false;
           if (state.apiKey) localStorage.setItem('rf_api_key', state.apiKey);
           else localStorage.removeItem('rf_api_key');
+          if (state.workspace) localStorage.setItem('rf_workspace', state.workspace);
+          else localStorage.removeItem('rf_workspace');
           closeModal();
           connectSSE();
           await refreshAll(false);
+        });
+      },
+    });
+  }
+
+  function openBlockModal(typeSlug = null, existingName = null) {
+    const chosenSlug = typeSlug || state.blockTypes[0]?.slug || 'secret-credential';
+    const existing = existingName ? state.blocks.find((b) => b.block_type_slug === chosenSlug && b.name === existingName) : null;
+    const renderFieldsForType = (slug, seedData) => {
+      const bt = state.blockTypes.find((x) => x.slug === slug);
+      const props = bt?.schema?.properties || {};
+      const required = new Set(Array.isArray(bt?.schema?.required) ? bt.schema.required : []);
+      const secrets = new Set(Array.isArray(bt?.secret_fields) ? bt.secret_fields : []);
+      const entries = Object.entries(props);
+      if (!entries.length) {
+        return `<div class="field full"><label>Data (JSON)</label><textarea id="blockRawJson" class="textarea-control mono" rows="6">${escHtml(JSON.stringify(seedData || {}, null, 2))}</textarea></div>`;
+      }
+      return entries
+        .map(([k, spec]) => {
+          const info = resolveSchemaProp(spec);
+          const isSecret = secrets.has(k);
+          const reqMark = required.has(k) ? '<span style="color:var(--bad)"> *</span>' : '';
+          const val = seedData?.[k] !== undefined && seedData[k] !== '********' ? seedData[k] : (spec?.default ?? '');
+          if (info.type === 'boolean') {
+            return `<div class="field"><label class="checkbox-row"><input type="checkbox" data-block-field="${escHtml(k)}" data-block-type="boolean" ${val ? 'checked' : ''} /><span>${escHtml(k)}${reqMark}</span></label></div>`;
+          }
+          if (info.type === 'integer' || info.type === 'number') {
+            return `<div class="field"><label>${escHtml(k)}${reqMark}</label><input type="number" step="${info.type === 'integer' ? '1' : 'any'}" class="input-control mono" data-block-field="${escHtml(k)}" data-block-type="${escHtml(info.type)}" value="${escHtml(val)}" /></div>`;
+          }
+          return `<div class="field"><label>${escHtml(k)}${reqMark}${isSecret ? ' <span class="badge badge-warn">secret</span>' : ''}</label><input type="${isSecret ? 'password' : 'text'}" class="input-control mono" data-block-field="${escHtml(k)}" data-block-type="string" value="${escHtml(val)}" placeholder="${isSecret ? 'Enter secret value' : ''}" /></div>`;
+        })
+        .join('');
+    };
+
+    const seed = existing ? (state.revealedBlocks[`${chosenSlug}/${existingName}`] || existing.data) : {};
+    openModal({
+      title: existing ? `Edit Block: ${chosenSlug}/${existingName}` : 'New Block',
+      wide: true,
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="field">
+            <label for="blockTypeSelect">Block Type</label>
+            <select id="blockTypeSelect" class="select-control" ${existing ? 'disabled' : ''}>
+              ${state.blockTypes.map((bt) => `<option value="${escHtml(bt.slug)}" ${bt.slug === chosenSlug ? 'selected' : ''}>${escHtml(bt.display_name)} (${escHtml(bt.slug)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="blockNameInput">Block Name</label>
+            <input type="text" id="blockNameInput" class="input-control mono" value="${escHtml(existing?.name || '')}" placeholder="prod-postgres" ${existing ? 'readonly' : ''} />
+          </div>
+          <div class="field full">
+            <label for="blockDescInput">Description</label>
+            <input type="text" id="blockDescInput" class="input-control" value="${escHtml(existing?.description || '')}" />
+          </div>
+        </div>
+        <div id="blockFieldsWrap" class="form-grid">${renderFieldsForType(chosenSlug, seed)}</div>`,
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" data-action="close-modal">${escHtml(t('btn.close'))}</button>
+        <button type="button" class="btn btn-primary" id="saveBlockBtn">${escHtml(t('btn.save'))}</button>`,
+      onMount: () => {
+        if (!existing) {
+          $('#blockTypeSelect').addEventListener('change', (ev) => {
+            $('#blockFieldsWrap').innerHTML = renderFieldsForType(ev.target.value, {});
+          });
+        }
+        $('#saveBlockBtn').addEventListener('click', async () => {
+          const slug = $('#blockTypeSelect').value;
+          const name = $('#blockNameInput').value.trim();
+          if (!name) {
+            toast('Block name must not be empty', 'warn');
+            return;
+          }
+          let data = {};
+          const rawEl = $('#blockRawJson');
+          if (rawEl) {
+            try { data = JSON.parse(rawEl.value || '{}'); } catch { toast(t('invalidJson'), 'bad'); return; }
+          } else {
+            document.querySelectorAll('[data-block-field]').forEach((el) => {
+              const k = el.dataset.blockField;
+              const tp = el.dataset.blockType;
+              if (tp === 'boolean') data[k] = el.checked;
+              else if (tp === 'integer' || tp === 'number') {
+                if (el.value !== '') data[k] = Number(el.value);
+              } else if (el.value !== '') {
+                data[k] = el.value;
+              }
+            });
+          }
+          try {
+            await apiFetch('/api/v1/blocks', {
+              method: 'POST',
+              body: JSON.stringify({
+                block_type_slug: slug,
+                name,
+                data,
+                description: $('#blockDescInput').value.trim() || null,
+              }),
+            });
+            delete state.revealedBlocks[`${slug}/${name}`];
+            toast(t('saved'), 'ok');
+            closeModal();
+            await refreshAll(true);
+          } catch (err) {
+            toast(`Save failed: ${err.message}`, 'bad');
+          }
+        });
+      },
+    });
+  }
+
+  function openWorkspaceModal() {
+    openModal({
+      title: 'New Workspace',
+      bodyHtml: `
+        <div class="field">
+          <label for="wsNameInput">Name</label>
+          <input type="text" id="wsNameInput" class="input-control mono" placeholder="analytics" />
+        </div>
+        <div class="field">
+          <label for="wsDescInput">Description</label>
+          <input type="text" id="wsDescInput" class="input-control" placeholder="Analytics team workflows" />
+        </div>`,
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" data-action="close-modal">${escHtml(t('btn.close'))}</button>
+        <button type="button" class="btn btn-primary" id="saveWsBtn">${escHtml(t('btn.save'))}</button>`,
+      onMount: () => {
+        $('#saveWsBtn').addEventListener('click', async () => {
+          const name = $('#wsNameInput').value.trim();
+          if (!name) { toast('Workspace name is required', 'warn'); return; }
+          try {
+            await apiFetch('/api/v1/workspaces', {
+              method: 'POST',
+              body: JSON.stringify({ name, description: $('#wsDescInput').value.trim() || null }),
+            });
+            toast(t('saved'), 'ok');
+            closeModal();
+            await loadAccessData();
+          } catch (err) {
+            toast(`Save failed: ${err.message}`, 'bad');
+          }
+        });
+      },
+    });
+  }
+
+  function openApiKeyModal() {
+    openModal({
+      title: 'Create Scoped API Key',
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="field full">
+            <label for="keyNameInput">Key Name</label>
+            <input type="text" id="keyNameInput" class="input-control" placeholder="ci-deployer" />
+          </div>
+          <div class="field">
+            <label for="keyRoleSelect">Role</label>
+            <select id="keyRoleSelect" class="select-control">
+              <option value="viewer">viewer (read-only)</option>
+              <option value="operator" selected>operator (read + writes)</option>
+              <option value="admin">admin (full access)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="keyWorkspaceInput">Workspace</label>
+            <input type="text" id="keyWorkspaceInput" class="input-control mono" value="default" placeholder="* or workspace name" />
+          </div>
+        </div>`,
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" data-action="close-modal">${escHtml(t('btn.close'))}</button>
+        <button type="button" class="btn btn-primary" id="createKeyBtn">Create Key</button>`,
+      onMount: () => {
+        $('#createKeyBtn').addEventListener('click', async () => {
+          const name = $('#keyNameInput').value.trim();
+          if (!name) { toast('Key name is required', 'warn'); return; }
+          try {
+            const res = await apiFetch('/api/v1/auth/keys', {
+              method: 'POST',
+              body: JSON.stringify({
+                name,
+                role: $('#keyRoleSelect').value,
+                workspace: $('#keyWorkspaceInput').value.trim() || 'default',
+              }),
+            });
+            await loadAccessData();
+            openModal({
+              title: 'API Key Created (Shown Once)',
+              bodyHtml: `
+                <div class="field">
+                  <label>Copy this key now — it will never be shown again:</label>
+                  <div class="key-once-box mono">${escHtml(res.api_key)}</div>
+                </div>
+                <div class="muted" style="font-size:12px">Role: <strong>${escHtml(res.record?.role)}</strong> · Workspace: <strong>${escHtml(res.record?.workspace)}</strong></div>`,
+              footerHtml: `
+                <button type="button" class="btn btn-ghost" data-action="copy" data-copy="${escHtml(res.api_key)}">${escHtml(t('btn.copy'))}</button>
+                <button type="button" class="btn btn-primary" data-action="close-modal">Done</button>`,
+            });
+          } catch (err) {
+            toast(`Create key failed: ${err.message}`, 'bad');
+          }
         });
       },
     });
@@ -3128,7 +3964,7 @@
     if (!actionEl) return;
     const action = actionEl.dataset.action;
 
-    if (['copy', 'cancel-run', 'toggle-deployment', 'delete-dep', 'toggle-pool', 'open-queue-modal', 'toggle-queue', 'delete-queue', 'toggle-limit', 'toggle-automation', 'open-trigger-modal', 'open-backfill-modal', 'open-dep-modal', 'open-pool-modal', 'open-limit-modal', 'open-auto-modal', 'reveal-var', 'open-var-modal', 'delete-var'].includes(action)) {
+    if (['copy', 'cancel-run', 'toggle-deployment', 'delete-dep', 'toggle-pool', 'open-queue-modal', 'toggle-queue', 'delete-queue', 'toggle-limit', 'toggle-automation', 'delete-automation', 'open-trigger-modal', 'open-backfill-modal', 'open-dep-modal', 'open-pool-modal', 'open-limit-modal', 'open-auto-modal', 'reveal-var', 'open-var-modal', 'delete-var', 'reveal-block', 'open-block-modal', 'delete-block', 'delete-workspace', 'revoke-api-key'].includes(action)) {
       e.stopPropagation();
     }
 
@@ -3160,6 +3996,17 @@
       await loadDrawerData(state.drawer.runId, false);
     } else if (action === 'drawer-tab') {
       state.drawer.tab = actionEl.dataset.tab;
+      renderDrawer();
+    } else if (action === 'tasks-view') {
+      state.drawer.tasksView = actionEl.dataset.mode;
+      renderDrawer();
+    } else if (action === 'inspect-task-logs') {
+      state.drawer.logTaskId = actionEl.dataset.taskId || '';
+      state.drawer.tab = 'logs';
+      renderDrawer();
+    } else if (action === 'toggle-drawer-log-stream') {
+      if (state.drawer.logStreamActive) closeDrawerLogSSE();
+      else connectDrawerLogSSE();
       renderDrawer();
     } else if (action === 'log-level') {
       state.drawer.logLevel = actionEl.dataset.level;
@@ -3319,6 +4166,14 @@
       } catch (err) {
         toast(`Update failed: ${err.message}`, 'bad');
       }
+    } else if (action === 'delete-automation') {
+      try {
+        await apiFetch(`/api/v1/automations/${encodeURIComponent(actionEl.dataset.id)}`, { method: 'DELETE' });
+        toast('Automation deleted', 'ok');
+        await refreshAll(true);
+      } catch (err) {
+        toast(`Delete failed: ${err.message}`, 'bad');
+      }
     } else if (action === 'open-auth-modal') {
       openAuthModal();
     } else if (action === 'open-var-modal') {
@@ -3377,6 +4232,72 @@
       state.selectedEventId = actionEl.dataset.id;
       state.eventsMode = 'live';
       navigateTo('events');
+    } else if (action === 'global-logs-mode') {
+      state.globalLogsMode = actionEl.dataset.mode;
+      if (state.globalLogsMode === 'live') {
+        connectGlobalLogSSE();
+      } else {
+        closeGlobalLogSSE();
+        await queryGlobalLogs();
+      }
+      renderMain();
+    } else if (action === 'query-global-logs') {
+      if (state.globalLogsMode === 'live') connectGlobalLogSSE();
+      else await queryGlobalLogs();
+    } else if (action === 'clear-global-logs') {
+      state.globalLogs = [];
+      renderMain();
+    } else if (action === 'open-block-modal') {
+      openBlockModal(actionEl.dataset.type || null, actionEl.dataset.name || null);
+    } else if (action === 'reveal-block') {
+      const slug = actionEl.dataset.type;
+      const name = actionEl.dataset.name;
+      const k = `${slug}/${name}`;
+      if (state.revealedBlocks[k] !== undefined) {
+        delete state.revealedBlocks[k];
+        renderMain();
+      } else {
+        try {
+          const res = await apiFetch(`/api/v1/blocks/${encodeURIComponent(slug)}/${encodeURIComponent(name)}`);
+          state.revealedBlocks[k] = res.block?.data;
+          renderMain();
+        } catch (err) {
+          toast(`Reveal failed: ${err.message}`, 'bad');
+        }
+      }
+    } else if (action === 'delete-block') {
+      const slug = actionEl.dataset.type;
+      const name = actionEl.dataset.name;
+      try {
+        await apiFetch(`/api/v1/blocks/${encodeURIComponent(slug)}/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        delete state.revealedBlocks[`${slug}/${name}`];
+        toast('Block deleted', 'ok');
+        await refreshAll(true);
+      } catch (err) {
+        toast(`Delete failed: ${err.message}`, 'bad');
+      }
+    } else if (action === 'open-workspace-modal') {
+      openWorkspaceModal();
+    } else if (action === 'delete-workspace') {
+      try {
+        await apiFetch(`/api/v1/workspaces/${encodeURIComponent(actionEl.dataset.name)}`, { method: 'DELETE' });
+        toast('Workspace deleted', 'ok');
+        await loadAccessData();
+      } catch (err) {
+        toast(`Delete failed: ${err.message}`, 'bad');
+      }
+    } else if (action === 'open-key-modal') {
+      openApiKeyModal();
+    } else if (action === 'revoke-api-key') {
+      try {
+        await apiFetch(`/api/v1/auth/keys/${encodeURIComponent(actionEl.dataset.id)}`, { method: 'DELETE' });
+        toast('API key revoked', 'ok');
+        await loadAccessData();
+      } catch (err) {
+        toast(`Revoke failed: ${err.message}`, 'bad');
+      }
+    } else if (action === 'refresh-access') {
+      await loadAccessData();
     } else if (action === 'close-modal') {
       closeModal();
     }
@@ -3394,6 +4315,12 @@
       state.runsFilter.limit = Number(e.target.value);
       state.runsFilter.offset = 0;
       await refreshAll(true);
+    } else if (e.target.id === 'drawerLogTaskFilter') {
+      state.drawer.logTaskId = e.target.value;
+      if (state.drawer.logStreamActive) connectDrawerLogSSE();
+      renderDrawer();
+    } else if (e.target.id === 'globalLogLevel') {
+      state.globalLogsFilter.level = e.target.value;
     }
   });
 
@@ -3410,6 +4337,10 @@
     } else if (e.target.id === 'drawerLogSearch') {
       state.drawer.logSearch = e.target.value;
       renderDrawer();
+    } else if (e.target.id === 'globalLogQ') {
+      state.globalLogsFilter.q = e.target.value;
+    } else if (e.target.id === 'globalLogRunId') {
+      state.globalLogsFilter.flow_run_id = e.target.value;
     }
   });
 
@@ -3461,6 +4392,8 @@
     updateTopbarHeading();
     connectSSE();
     await refreshAll(true);
+    if (state.view === 'logs') await queryGlobalLogs();
+    else if (state.view === 'access') await loadAccessData();
     if (initial.runId) {
       await openRunDrawer(initial.runId);
     }

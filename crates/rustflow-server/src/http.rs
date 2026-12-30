@@ -32,6 +32,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::auth::{ApiAuth, http_auth_middleware};
 use crate::coordinator::OrchestrationCoordinator;
+use crate::http_m7;
+use crate::log_hub::LogHub;
 use crate::metrics::MetricsRegistry;
 use crate::secrets::SecretCipher;
 use crate::work_hub::WorkNotifyHub;
@@ -46,6 +48,7 @@ const SSE_BUFFER: usize = 128;
 pub(crate) struct HttpState {
     pub(crate) coordinator: OrchestrationCoordinator,
     pub(crate) work_hub: Arc<WorkNotifyHub>,
+    pub(crate) log_hub: Arc<LogHub>,
     pub(crate) broker: Arc<dyn EventBroker>,
     pub(crate) events: Arc<EventIngestor>,
     pub(crate) metrics: Arc<MetricsRegistry>,
@@ -187,7 +190,7 @@ fn default_empty_obj() -> serde_json::Value {
     serde_json::Value::Object(serde_json::Map::new())
 }
 
-fn error_response(err: RustflowError) -> Response {
+pub(crate) fn error_response(err: RustflowError) -> Response {
     let status = match &err {
         RustflowError::NotFound { .. } => StatusCode::NOT_FOUND,
         RustflowError::InvalidInput(_) | RustflowError::Serialization(_) => StatusCode::BAD_REQUEST,
@@ -274,6 +277,53 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
             "/api/v1/variables/{key}",
             get(get_variable).delete(delete_variable),
         )
+        .route(
+            "/api/v1/logs",
+            get(http_m7::query_logs).post(http_m7::ingest_logs),
+        )
+        .route("/api/v1/logs/stream", get(http_m7::stream_logs_sse))
+        .route(
+            "/api/v1/artifacts",
+            get(http_m7::list_artifacts).post(http_m7::create_artifact),
+        )
+        .route(
+            "/api/v1/artifacts/{id}",
+            get(http_m7::get_artifact).delete(http_m7::delete_artifact),
+        )
+        .route(
+            "/api/v1/block-types",
+            get(http_m7::list_block_types).post(http_m7::upsert_block_type),
+        )
+        .route(
+            "/api/v1/blocks",
+            get(http_m7::list_blocks).post(http_m7::upsert_block),
+        )
+        .route(
+            "/api/v1/blocks/{type_slug}/{name}",
+            get(http_m7::get_block).delete(http_m7::delete_block),
+        )
+        .route(
+            "/api/v1/automations/{id}",
+            axum::routing::delete(http_m7::delete_automation),
+        )
+        .route("/api/v1/auth/whoami", get(http_m7::whoami))
+        .route(
+            "/api/v1/auth/keys",
+            get(http_m7::list_api_keys).post(http_m7::create_api_key),
+        )
+        .route(
+            "/api/v1/auth/keys/{id}",
+            axum::routing::delete(http_m7::revoke_api_key),
+        )
+        .route(
+            "/api/v1/workspaces",
+            get(http_m7::list_workspaces).post(http_m7::upsert_workspace),
+        )
+        .route(
+            "/api/v1/workspaces/{name}",
+            axum::routing::delete(http_m7::delete_workspace),
+        )
+        .route("/api/v1/audit-logs", get(http_m7::list_audit_logs))
         .with_state(state)
         .route_layer(middleware::from_fn_with_state(auth, http_auth_middleware));
 
@@ -494,9 +544,22 @@ async fn get_flow_run(State(state): State<HttpState>, Path(id): Path<String>) ->
         Err(err) => return error_response(err),
     };
 
+    let artifacts = coord
+        .storage()
+        .artifacts()
+        .list_artifacts(
+            &rustflow_core::ArtifactFilter {
+                flow_run_id: Some(flow_run_id),
+                ..Default::default()
+            },
+            Pagination::new(100, 0),
+        )
+        .await
+        .unwrap_or_default();
+
     (
         StatusCode::OK,
-        Json(json!({ "flow_run": flow_run, "task_runs": task_runs })),
+        Json(json!({ "flow_run": flow_run, "task_runs": task_runs, "artifacts": artifacts })),
     )
         .into_response()
 }
@@ -531,7 +594,7 @@ async fn list_flow_run_transitions(
 async fn list_flow_run_logs(
     State(state): State<HttpState>,
     Path(id): Path<String>,
-    Query(q): Query<PaginationQuery>,
+    Query(q): Query<http_m7::LogsQuery>,
 ) -> Response {
     let coord = state.coordinator;
     let flow_run_id = match FlowRunId::from_str(&id) {
@@ -542,14 +605,28 @@ async fn list_flow_run_logs(
             )));
         }
     };
+    let task_run_id = match q.task_run_id {
+        Some(raw) if !raw.trim().is_empty() => match rustflow_core::TaskRunId::from_str(&raw) {
+            Ok(id) => Some(id),
+            Err(err) => {
+                return error_response(RustflowError::InvalidInput(format!(
+                    "invalid task_run_id: {err}"
+                )));
+            }
+        },
+        _ => None,
+    };
+    let filter = rustflow_core::LogFilter {
+        flow_run_id: Some(flow_run_id),
+        task_run_id,
+        level: q.level,
+        search: q.q,
+        since: q.since,
+        until: q.until,
+    };
     let pagination = Pagination::new(q.limit.unwrap_or(200), q.offset.unwrap_or(0));
 
-    match coord
-        .storage()
-        .logs()
-        .list_logs_by_flow_run(flow_run_id, pagination)
-        .await
-    {
+    match coord.storage().logs().query_logs(&filter, pagination).await {
         Ok(logs) => (StatusCode::OK, Json(json!({ "logs": logs }))).into_response(),
         Err(err) => error_response(err),
     }

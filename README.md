@@ -311,6 +311,8 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M3** — `InMemory`/`Redis`/`NATS` event bus, Reactive/Proactive automations, SSE, Prometheus `/metrics`, embedded Web UI, `DockerDriver`
 - [x] **M4** — Graceful stream shutdown, HTTPS webhooks, `KubernetesDriver`, live NATS test, `criterion` & `rustflow-bench` benchmarks, `v0.1.0` packaging & docs
 - [x] **M5** — Python `async`/`submit`/`map`/subflows/`ResultStore`/`flow.serve()`, API Key auth, AES-256-GCM secrets & Variables, `parameter_schema` forms, Backfill, multi-active `--role`/cancel relay/atomic buckets, paused work pools, and full management CLI
+- [x] **M6** — P1 Work Queues (priority + queue cap), token-bucket `slot_decay_per_second` decay, JSON Schema validator + dynamic forms, deployment `concurrency_limit` / `collision_strategy`, and multi-schedules
+- [x] **M7** — P2 Artifacts, Task DAG topology view, global & live SSE log streaming, typed encrypted Blocks, RBAC / Basic Auth / DB API Keys / Workspaces / Audit Logs, and CLI profiles + full subcommands
 
 ## Documentation
 

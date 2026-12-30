@@ -268,4 +268,13 @@ impl AutomationRepo for SqliteStorage {
 
         row_to_bucket(&row)
     }
+
+    async fn delete_automation(&self, id: AutomationId) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM automations WHERE id = ?1")
+            .bind(encode_uuid(id.into_uuid()))
+            .execute(self.write_pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(res.rows_affected() > 0)
+    }
 }

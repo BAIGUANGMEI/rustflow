@@ -517,3 +517,71 @@ def test_python_m6_schema_validation_and_serve_p1_options(rustflow_server: str) 
         "GET", f"{rustflow_server}/api/v1/flow-runs/{ok_body['flow_run']['id']}"
     )
     assert detail["flow_run"]["state_type"] == "completed"
+
+
+def test_python_m7_dag_edges_artifacts_and_blocks(rustflow_server: str) -> None:
+    from rustflow import (
+        PostgresConnector,
+        create_link_artifact,
+        create_markdown_artifact,
+        create_progress_artifact,
+        create_table_artifact,
+        delete_block,
+        list_artifacts,
+    )
+
+    @task(name="extract")
+    def extract() -> int:
+        return 10
+
+    @task(name="double")
+    def double(x: int) -> int:
+        return x * 2
+
+    @task(name="report")
+    def report(val: int) -> int:
+        create_markdown_artifact(f"# Result\nValue = **{val}**", key="md-summary")
+        create_table_artifact([{"metric": "val", "value": val}], key="tbl-summary")
+        create_link_artifact("https://example.com/run", link_text="Dashboard", key="lnk")
+        create_progress_artifact(100.0, key="prog", description="Complete")
+        return val
+
+    @flow(name="m7-dag-flow", namespace="m7", api_url=rustflow_server)
+    def dag_flow() -> int:
+        f1 = extract.submit()
+        f2 = double.submit(f1)
+        f3 = report.submit(f2, wait_for=[f1])
+        return f3.result()
+
+    assert dag_flow() == 20
+
+    _, runs_resp = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs?limit=20")
+    dag_run = next(r for r in runs_resp["flow_runs"] if r["name"] == "m7-dag-flow-run")
+    _, detail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{dag_run['id']}")
+    by_name = {t["name"]: t for t in detail["task_runs"]}
+    assert by_name["double"]["upstream_task_run_ids"] == [by_name["extract"]["id"]]
+    assert set(by_name["report"]["upstream_task_run_ids"]) == {
+        by_name["extract"]["id"],
+        by_name["double"]["id"],
+    }
+
+    arts = list_artifacts(flow_run_id=dag_run["id"], api_url=rustflow_server)
+    assert {a["kind"] for a in arts} == {"markdown", "table", "link", "progress"}
+
+    # Typed Block save (masked) -> load (decrypted) -> delete
+    pg = PostgresConnector(
+        name="analytics-dw",
+        data={
+            "host": "dw.local",
+            "port": 5432,
+            "database": "dw",
+            "username": "ro",
+            "password": "pg-password-m7",
+            "ssl_mode": "prefer",
+        },
+    )
+    saved = pg.save(api_url=rustflow_server)
+    assert saved["data"]["password"] == "********"
+    loaded = PostgresConnector.load("analytics-dw", api_url=rustflow_server)
+    assert loaded.data["password"] == "pg-password-m7"
+    assert delete_block("postgres-connector", "analytics-dw", api_url=rustflow_server) is True

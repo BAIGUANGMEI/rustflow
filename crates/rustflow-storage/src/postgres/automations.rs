@@ -256,4 +256,13 @@ impl AutomationRepo for PostgresStorage {
 
         row_to_bucket(&row)
     }
+
+    async fn delete_automation(&self, id: AutomationId) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM automations WHERE id = $1")
+            .bind(id.into_uuid())
+            .execute(self.pool())
+            .await
+            .map_err(map_pg_err)?;
+        Ok(res.rows_affected() > 0)
+    }
 }

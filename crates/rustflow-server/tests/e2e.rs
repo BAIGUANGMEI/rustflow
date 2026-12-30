@@ -372,6 +372,7 @@ async fn e2e_live_cancellation_signal_over_grpc_stream() {
             cache_key: None,
             initial_state: Some(RunState::pending().into()),
             attempt: 1,
+            upstream_task_run_ids: Vec::new(),
         })
         .await
         .expect("create late task");

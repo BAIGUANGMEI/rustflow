@@ -3,13 +3,16 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
-    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, Automation,
-    AutomationBucket, AutomationId, ConcurrencyLease, ConcurrencyLimit, CreateFlowRun,
-    CreateTaskRun, Deployment, DeploymentId, Event, EventFilter, Flow, FlowId, FlowRun,
-    FlowRunFilter, FlowRunId, LeaseId, LogEntry, Pagination, ReapLeasesSummary, RegisterWorker,
-    Result, RunKind, StateTransition, TaskRun, TaskRunId, UpsertAutomation, UpsertConcurrencyLimit,
-    UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool, UpsertWorkQueue, Variable,
-    WorkPool, WorkPoolId, WorkQueue, WorkQueueId, Worker, WorkerId,
+    AcquireLeaseOutcome, AcquireLeaseRequest, ApiKeyId, ApiKeyRecord, ApplyFlowRunState,
+    ApplyTaskRunState, Artifact, ArtifactFilter, ArtifactId, AuditLogEntry, AuditLogFilter,
+    Automation, AutomationBucket, AutomationId, BlockDocument, BlockType, ConcurrencyLease,
+    ConcurrencyLimit, CreateApiKeyRecord, CreateArtifact, CreateFlowRun, CreateTaskRun, Deployment,
+    DeploymentId, Event, EventFilter, Flow, FlowId, FlowRun, FlowRunFilter, FlowRunId, LeaseId,
+    LogEntry, LogFilter, Pagination, ReapLeasesSummary, RegisterWorker, Result, RunKind,
+    StateTransition, TaskRun, TaskRunId, UpsertAutomation, UpsertBlockDocument, UpsertBlockType,
+    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool,
+    UpsertWorkQueue, UpsertWorkspace, Variable, WorkPool, WorkPoolId, WorkQueue, WorkQueueId,
+    Worker, WorkerId, Workspace,
 };
 use uuid::Uuid;
 
@@ -60,6 +63,15 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
 
     /// Global variables and encrypted secrets repository.
     fn variables(&self) -> &dyn VariableRepo;
+
+    /// Visual artifacts repository.
+    fn artifacts(&self) -> &dyn ArtifactRepo;
+
+    /// Typed configuration blocks & custom block types repository.
+    fn blocks(&self) -> &dyn BlockRepo;
+
+    /// Governance repository (workspaces, API keys, audit logs).
+    fn governance(&self) -> &dyn GovernanceRepo;
 }
 
 /// Flow definition persistence.
@@ -192,6 +204,10 @@ pub trait LogRepo: Send + Sync {
         flow_run_id: FlowRunId,
         pagination: Pagination,
     ) -> Result<Vec<LogEntry>>;
+
+    /// Queries logs across runs using dynamic filter criteria.
+    async fn query_logs(&self, filter: &LogFilter, pagination: Pagination)
+    -> Result<Vec<LogEntry>>;
 }
 
 /// Deployment and schedule persistence.
@@ -343,6 +359,9 @@ pub trait AutomationRepo: Send + Sync {
         now: DateTime<Utc>,
         window_end: DateTime<Utc>,
     ) -> Result<AutomationBucket>;
+
+    /// Deletes an automation rule by ID. Returns `true` if removed.
+    async fn delete_automation(&self, id: AutomationId) -> Result<bool>;
 }
 
 /// Global variables and encrypted secrets persistence.
@@ -359,4 +378,55 @@ pub trait VariableRepo: Send + Sync {
 
     /// Deletes a variable by `key`. Returns `Ok(true)` if removed, `Ok(false)` otherwise.
     async fn delete_variable(&self, key: &str) -> Result<bool>;
+}
+
+/// Visual artifact persistence.
+#[async_trait]
+pub trait ArtifactRepo: Send + Sync {
+    async fn create_artifact(&self, cmd: CreateArtifact) -> Result<Artifact>;
+    async fn get_artifact(&self, id: ArtifactId) -> Result<Artifact>;
+    async fn list_artifacts(
+        &self,
+        filter: &ArtifactFilter,
+        pagination: Pagination,
+    ) -> Result<Vec<Artifact>>;
+    async fn delete_artifact(&self, id: ArtifactId) -> Result<bool>;
+}
+
+/// Typed Block registry and encrypted Block document persistence.
+#[async_trait]
+pub trait BlockRepo: Send + Sync {
+    async fn upsert_block_type(&self, cmd: UpsertBlockType) -> Result<BlockType>;
+    async fn list_custom_block_types(&self) -> Result<Vec<BlockType>>;
+    async fn upsert_block_document(&self, cmd: UpsertBlockDocument) -> Result<BlockDocument>;
+    async fn get_block_document(
+        &self,
+        block_type_slug: &str,
+        name: &str,
+    ) -> Result<Option<BlockDocument>>;
+    async fn list_block_documents(
+        &self,
+        block_type_slug: Option<&str>,
+        pagination: Pagination,
+    ) -> Result<Vec<BlockDocument>>;
+    async fn delete_block_document(&self, block_type_slug: &str, name: &str) -> Result<bool>;
+}
+
+/// Workspaces, scoped dynamic API keys, and audit logs persistence.
+#[async_trait]
+pub trait GovernanceRepo: Send + Sync {
+    async fn upsert_workspace(&self, cmd: UpsertWorkspace) -> Result<Workspace>;
+    async fn list_workspaces(&self) -> Result<Vec<Workspace>>;
+    async fn delete_workspace(&self, name: &str) -> Result<bool>;
+    async fn create_api_key(&self, cmd: CreateApiKeyRecord) -> Result<ApiKeyRecord>;
+    async fn list_api_keys(&self) -> Result<Vec<ApiKeyRecord>>;
+    async fn find_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKeyRecord>>;
+    async fn has_active_api_keys(&self) -> Result<bool>;
+    async fn revoke_api_key(&self, id: ApiKeyId) -> Result<bool>;
+    async fn insert_audit_log(&self, entry: &AuditLogEntry) -> Result<()>;
+    async fn list_audit_logs(
+        &self,
+        filter: &AuditLogFilter,
+        pagination: Pagination,
+    ) -> Result<Vec<AuditLogEntry>>;
 }

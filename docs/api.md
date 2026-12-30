@@ -51,9 +51,9 @@ Source of truth: [`crates/rustflow-server/src/http.rs`](../crates/rustflow-serve
 | --- | --- | --- |
 | `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
 | `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
-| `GET /api/v1/flow-runs/{id}` | Path `id` (UUID) | `200 { "flow_run": FlowRun, "task_runs": TaskRun[] }` |
+| `GET /api/v1/flow-runs/{id}` | Path `id` (UUID) | `200 { "flow_run": FlowRun, "task_runs": TaskRun[], "artifacts": Artifact[] }` |
 | `GET /api/v1/flow-runs/{id}/transitions` | Path `id` (UUID) | `200 { "transitions": StateTransition[] }` |
-| `GET /api/v1/flow-runs/{id}/logs` | Path `id` (UUID), `?limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
+| `GET /api/v1/flow-runs/{id}/logs` | Path `id` (UUID), `?task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
 | `POST /api/v1/flow-runs/{id}/cancel` | Optional `{ "reason": "..." }` | `200 { "flow_run": FlowRun }` |
 
 Canonical `StateType` values (from `rustflow_core::StateType`):
@@ -89,9 +89,52 @@ curl -X POST "http://127.0.0.1:4200/api/v1/flow-runs/<RUN_ID>/cancel" \
 | `POST /api/v1/variables` | `{ key, value, is_secret?, description? }` | `200 { "variable": Variable }` (secret value masked in response) |
 | `DELETE /api/v1/variables/{key}` | Path `key` | `200 { "deleted": true }` |
 
-### Authentication
+### Authentication, RBAC, Workspaces & Audit Logs
 
-When `server.api_keys` is configured (`RUSTFLOW_SERVER__API_KEYS`), all `/api/v1/*` HTTP endpoints and all gRPC services require a valid key via `Authorization: Bearer <key>`, `x-api-key: <key>`, or `?api_key=<key>` (for browser SSE `EventSource`). `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, `/docs`, `/`, `/assets/*`, and `/webhooks/{slug}` remain accessible without a token.
+When any static credential (`server.api_keys`, `server.scoped_keys`, `server.basic_auth`) or active database API key exists, all `/api/v1/*` HTTP endpoints and all gRPC services require authentication via `Authorization: Bearer <key>`, `x-api-key: <key>`, `Authorization: Basic <base64(user:pass)>`, or `?api_key=<key>` (for browser SSE `EventSource`). Without configured credentials or active DB keys, the server stays in open-admin local mode.
+
+Role matrix: `viewer` (read-only), `operator` (read + operational writes), `admin` (full access including API keys, workspaces, and audit logs). Use `X-Rustflow-Workspace: <name>` to scope requests (enforced when a principal is bound to a non-wildcard workspace). `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, `/docs`, `/`, `/assets/*`, and `/webhooks/{slug}` remain accessible without a token.
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/auth/whoami` | — | `200 { "principal": AuthPrincipal }` |
+| `GET /api/v1/auth/keys` | Admin only | `200 { "api_keys": ApiKeyRecord[] }` (prefix + metadata only; hashes omitted) |
+| `POST /api/v1/auth/keys` | Admin only `{ name, role?, workspace?, expires_at? }` | `201 { "record": ApiKeyRecord, "api_key": string }` (`api_key` returned once) |
+| `DELETE /api/v1/auth/keys/{id}` | Admin only | `200 { "revoked": boolean }` |
+| `GET /api/v1/workspaces` | — | `200 { "workspaces": Workspace[] }` |
+| `POST /api/v1/workspaces` | Admin only `{ name, description? }` | `200 { "workspace": Workspace }` |
+| `DELETE /api/v1/workspaces/{name}` | Admin only (`default` cannot be deleted) | `200 { "deleted": boolean }` |
+| `GET /api/v1/audit-logs` | Admin only `?actor&workspace&method&since&until&limit=100&offset=0` | `200 { "audit_logs": AuditLogEntry[] }` |
+
+### Global Logs & Live Log Stream
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/logs` | `?flow_run_id&task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
+| `POST /api/v1/logs` | Single log item or `{ "logs": LogItem[] }` | `201 { "accepted": number }` |
+| `GET /api/v1/logs/stream` | `?flow_run_id&task_run_id&level&q` | `200 text/event-stream` (`LogEntry` JSON events) |
+
+### Artifacts
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/artifacts` | `?flow_run_id&task_run_id&key&kind&limit=100&offset=0` | `200 { "artifacts": Artifact[] }` |
+| `POST /api/v1/artifacts` | `{ key?, kind, flow_run_id?, task_run_id?, description?, data }` (`kind`: `markdown` \| `table` \| `link` \| `progress` \| `json`) | `201 { "artifact": Artifact }` |
+| `GET /api/v1/artifacts/{id}` | Path `id` (UUID) | `200 { "artifact": Artifact }` |
+| `DELETE /api/v1/artifacts/{id}` | Path `id` (UUID) | `200 { "deleted": boolean }` |
+
+### Typed Blocks & Encrypted Connectors
+
+Built-in types: `secret-credential`, `postgres-connector`, `aws-credentials`, `slack-webhook`, `s3-bucket`, `http-webhook`. Secret fields are validated against JSON Schema, encrypted at rest with AES-256-GCM when `server.secret_key` is set, masked in list/upsert responses, and decrypted on `GET /api/v1/blocks/{type_slug}/{name}`.
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/block-types` | — | `200 { "block_types": BlockType[] }` |
+| `POST /api/v1/block-types` | `{ slug, display_name, description?, schema, secret_fields? }` | `200 { "block_type": BlockType }` |
+| `GET /api/v1/blocks` | `?block_type_slug&limit=100&offset=0` | `200 { "blocks": BlockDocument[] }` (`secret_fields` masked) |
+| `POST /api/v1/blocks` | `{ block_type_slug, name, data, description? }` | `200 { "block": BlockDocument }` (`secret_fields` masked) |
+| `GET /api/v1/blocks/{type_slug}/{name}` | Path `type_slug`, `name` | `200 { "block": BlockDocument }` (decrypted secrets) |
+| `DELETE /api/v1/blocks/{type_slug}/{name}` | Path `type_slug`, `name` | `200 { "deleted": boolean }` |
 
 Supported `schedule` variants (`Schedule` tagged enum):
 - `{"kind": "cron", "expression": "0 2 * * *", "timezone": "UTC"}`
@@ -159,6 +202,7 @@ curl -X POST "http://127.0.0.1:4200/webhooks/deploy-trigger" \
 | --- | --- | --- |
 | `GET /api/v1/automations` | `?limit=50&offset=0` | `200 { "automations": Automation[] }` |
 | `POST /api/v1/automations` | `{ name, enabled?, trigger, actions }` | `200 { "automation": Automation }` (upsert by `name`) |
+| `DELETE /api/v1/automations/{id}` | Path `id` (UUID) | `200 { "deleted": boolean }` |
 
 > **Field name note**: `POST /api/v1/automations` expects `trigger` and `actions`, while `GET /api/v1/automations` returns persisted records with `trigger_spec` and `actions_spec`.
 

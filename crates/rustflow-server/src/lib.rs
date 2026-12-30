@@ -5,6 +5,8 @@ pub mod coordinator;
 pub mod event_grpc;
 pub mod grpc;
 pub mod http;
+pub mod http_m7;
+pub mod log_hub;
 pub mod metrics;
 pub mod openapi;
 pub mod secrets;
@@ -17,7 +19,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use futures_util::StreamExt;
-use rustflow_core::{FlowRunId, Result, RustflowError, ServerRole};
+use rustflow_core::{
+    BasicUserConfig, FlowRunId, Result, RustflowError, ScopedApiKeyConfig, ServerRole,
+};
 use rustflow_events::{AutomationEngine, DefaultActionExecutor, EventIngestor};
 use rustflow_messaging::{EventBroker, InMemoryBroker};
 use rustflow_orchestration::RulePipeline;
@@ -30,10 +34,11 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tonic::service::Routes;
 
-pub use auth::{ApiAuth, GrpcAuthInterceptor};
+pub use auth::{ApiAuth, AuthPrincipal, GrpcAuthInterceptor};
 pub use coordinator::OrchestrationCoordinator;
 pub use event_grpc::EventGrpcService;
 pub use grpc::OrchestrationGrpcService;
+pub use log_hub::LogHub;
 pub use metrics::MetricsRegistry;
 pub use secrets::SecretCipher;
 pub use signals::SignalHub;
@@ -49,12 +54,15 @@ pub struct ServerState {
     pub pipeline: Arc<RulePipeline>,
     pub signals: Arc<SignalHub>,
     pub work_hub: Arc<WorkNotifyHub>,
+    pub log_hub: Arc<LogHub>,
     pub broker: Arc<dyn EventBroker>,
     pub events: Arc<EventIngestor>,
     pub metrics: Arc<MetricsRegistry>,
     pub start_background_services: bool,
     pub role: ServerRole,
     pub api_keys: Vec<String>,
+    pub scoped_keys: Vec<ScopedApiKeyConfig>,
+    pub basic_auth: Vec<BasicUserConfig>,
     pub secret_key: Option<String>,
     pub scheduler_config: SchedulerConfig,
     pub reaper_config: ReaperConfig,
@@ -76,12 +84,15 @@ impl ServerState {
             pipeline: Arc::new(RulePipeline::default_pipeline()),
             signals: Arc::new(SignalHub::new()),
             work_hub: Arc::new(WorkNotifyHub::new()),
+            log_hub: Arc::new(LogHub::default()),
             broker,
             events,
             metrics,
             start_background_services: true,
             role: ServerRole::All,
             api_keys: Vec::new(),
+            scoped_keys: Vec::new(),
+            basic_auth: Vec::new(),
             secret_key: None,
             scheduler_config: SchedulerConfig::default(),
             reaper_config: ReaperConfig::default(),
@@ -130,6 +141,18 @@ impl ServerState {
     }
 
     #[must_use]
+    pub fn with_scoped_keys(mut self, scoped_keys: Vec<ScopedApiKeyConfig>) -> Self {
+        self.scoped_keys = scoped_keys;
+        self
+    }
+
+    #[must_use]
+    pub fn with_basic_auth(mut self, basic_auth: Vec<BasicUserConfig>) -> Self {
+        self.basic_auth = basic_auth;
+        self
+    }
+
+    #[must_use]
     pub fn with_secret_key(mut self, secret_key: Option<String>) -> Self {
         self.secret_key = secret_key;
         self
@@ -168,12 +191,16 @@ pub fn build_router(state: ServerState) -> Router {
 /// SSE and gRPC streams terminate promptly on graceful shutdown.
 pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToken) -> Router {
     let coordinator = state.coordinator();
-    let auth = ApiAuth::new(state.api_keys.clone());
+    let auth = ApiAuth::new(state.api_keys.clone())
+        .with_scoped_keys(state.scoped_keys.clone())
+        .with_basic_auth(state.basic_auth.clone())
+        .with_storage(state.storage.clone());
     let cipher = SecretCipher::from_optional_key(state.secret_key.as_deref());
     let http_router = http::build_http_router(
         http::HttpState {
             coordinator: coordinator.clone(),
             work_hub: state.work_hub.clone(),
+            log_hub: state.log_hub.clone(),
             broker: state.broker.clone(),
             events: state.events.clone(),
             metrics: state.metrics.clone(),
@@ -187,6 +214,7 @@ pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToke
     let mut routes = Routes::builder();
     routes.add_service(OrchestrationServiceServer::with_interceptor(
         OrchestrationGrpcService::new(coordinator, state.work_hub.clone())
+            .with_log_hub(state.log_hub.clone())
             .with_shutdown(shutdown.child_token()),
         interceptor.clone(),
     ));

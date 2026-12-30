@@ -200,6 +200,7 @@ impl FlowContext {
                 cache_key: opts.cache_key.clone(),
                 initial_state: Some(RunState::pending().into()),
                 attempt: 1,
+                upstream_task_run_ids: Vec::new(),
             })
             .await?;
 

@@ -127,6 +127,22 @@ define_id!(
     /// Identifier for a reactive or proactive automation rule.
     AutomationId
 );
+define_id!(
+    /// Identifier for a run or task artifact (markdown, table, link, progress, json).
+    ArtifactId
+);
+define_id!(
+    /// Identifier for a typed configuration block document.
+    BlockId
+);
+define_id!(
+    /// Identifier for a persisted scoped API key record.
+    ApiKeyId
+);
+define_id!(
+    /// Identifier for an immutable governance audit log record.
+    AuditLogId
+);
 
 #[cfg(test)]
 mod tests {

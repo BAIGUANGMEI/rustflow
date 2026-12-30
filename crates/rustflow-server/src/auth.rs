@@ -1,24 +1,84 @@
-//! Optional Bearer token / API key authentication for HTTP `/api/v1/*` and gRPC services.
+//! Authentication (API keys, Basic Auth, DB-backed scoped keys), RBAC, workspace scoping,
+//! and automatic audit logging for HTTP `/api/v1/*` and gRPC services.
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Request as AxumRequest, State};
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use ring::digest::{SHA256, digest};
+use ring::rand::{SecureRandom, SystemRandom};
+use rustflow_core::{
+    AuditLogEntry, AuditLogId, BasicUserConfig, Role, ScopedApiKeyConfig, now_utc,
+};
+use rustflow_storage::StorageBackend;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tonic::service::Interceptor;
 use tonic::{Request as TonicRequest, Status};
 
-/// Shared API key verifier with constant-time byte comparison.
+/// Authenticated identity attached to HTTP request extensions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthPrincipal {
+    pub actor: String,
+    pub role: Role,
+    pub workspace: String,
+    pub is_anonymous: bool,
+}
+
+impl AuthPrincipal {
+    #[must_use]
+    pub fn anonymous_admin() -> Self {
+        Self {
+            actor: "anonymous".to_string(),
+            role: Role::Admin,
+            workspace: "*".to_string(),
+            is_anonymous: true,
+        }
+    }
+}
+
+/// Computes SHA-256 hex digest for storing and verifying dynamic API keys.
+#[must_use]
+pub fn hash_api_key(raw: &str) -> String {
+    let hashed = digest(&SHA256, raw.as_bytes());
+    hex_encode(hashed.as_ref())
+}
+
+/// Generates a new cryptographically random API key and its display prefix.
+#[must_use]
+pub fn generate_api_key() -> (String, String) {
+    let rng = SystemRandom::new();
+    let mut bytes = [0u8; 24];
+    let _ = rng.fill(&mut bytes);
+    let raw = format!("rf_{}", hex_encode(&bytes));
+    let prefix = raw.chars().take(11).collect();
+    (raw, prefix)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    s
+}
+
+/// Shared authenticator supporting static keys, scoped keys, Basic Auth, and DB-backed keys.
 #[derive(Clone, Debug, Default)]
 pub struct ApiAuth {
-    keys: Arc<Vec<String>>,
+    static_keys: Arc<Vec<String>>,
+    scoped_keys: Arc<Vec<ScopedApiKeyConfig>>,
+    basic_users: Arc<Vec<BasicUserConfig>>,
+    storage: Option<Arc<dyn StorageBackend>>,
 }
 
 impl ApiAuth {
-    /// Creates an authenticator. When `keys` is empty, authentication is disabled.
+    /// Creates an authenticator with simple admin static API keys (backward compatible).
     #[must_use]
     pub fn new(keys: Vec<String>) -> Self {
         let filtered: Vec<String> = keys
@@ -27,27 +87,146 @@ impl ApiAuth {
             .filter(|k| !k.is_empty())
             .collect();
         Self {
-            keys: Arc::new(filtered),
+            static_keys: Arc::new(filtered),
+            scoped_keys: Arc::new(Vec::new()),
+            basic_users: Arc::new(Vec::new()),
+            storage: None,
         }
     }
 
-    /// Returns `true` when at least one API key is configured.
+    #[must_use]
+    pub fn with_scoped_keys(mut self, keys: Vec<ScopedApiKeyConfig>) -> Self {
+        let filtered = keys
+            .into_iter()
+            .filter(|k| !k.key.trim().is_empty())
+            .collect();
+        self.scoped_keys = Arc::new(filtered);
+        self
+    }
+
+    #[must_use]
+    pub fn with_basic_auth(mut self, users: Vec<BasicUserConfig>) -> Self {
+        let filtered = users
+            .into_iter()
+            .filter(|u| !u.username.trim().is_empty())
+            .collect();
+        self.basic_users = Arc::new(filtered);
+        self
+    }
+
+    #[must_use]
+    pub fn with_storage(mut self, storage: Arc<dyn StorageBackend>) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    /// Returns `true` when any static credential source is configured.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
-        !self.keys.is_empty()
+        !self.static_keys.is_empty() || !self.scoped_keys.is_empty() || !self.basic_users.is_empty()
     }
 
-    /// Checks a candidate token against all configured keys in constant time per key.
-    #[must_use]
-    pub fn verify_token(&self, candidate: &str) -> bool {
-        if !self.is_enabled() {
+    async fn is_any_auth_enabled(&self) -> bool {
+        if self.is_enabled() {
             return true;
         }
-        let mut matched = 0u8;
-        for expected in self.keys.iter() {
-            matched |= u8::from(ct_eq(candidate.as_bytes(), expected.as_bytes()));
+        if let Some(ref storage) = self.storage {
+            return storage
+                .governance()
+                .has_active_api_keys()
+                .await
+                .unwrap_or(false);
         }
-        matched != 0
+        false
+    }
+
+    /// Synchronously verifies a token against static & scoped keys (used by unit tests & gRPC).
+    #[must_use]
+    pub fn verify_token(&self, candidate: &str) -> bool {
+        self.authenticate_static_token(candidate).is_some()
+    }
+
+    fn authenticate_static_token(&self, candidate: &str) -> Option<AuthPrincipal> {
+        let mut admin_matched = 0u8;
+        for expected in self.static_keys.iter() {
+            admin_matched |= u8::from(ct_eq(candidate.as_bytes(), expected.as_bytes()));
+        }
+        if admin_matched != 0 {
+            return Some(AuthPrincipal {
+                actor: "static-api-key".to_string(),
+                role: Role::Admin,
+                workspace: "*".to_string(),
+                is_anonymous: false,
+            });
+        }
+
+        let mut scoped_hit: Option<AuthPrincipal> = None;
+        for entry in self.scoped_keys.iter() {
+            if ct_eq(candidate.as_bytes(), entry.key.trim().as_bytes()) {
+                scoped_hit = Some(AuthPrincipal {
+                    actor: format!("key:{}", entry.name),
+                    role: entry.role,
+                    workspace: entry.workspace.clone(),
+                    is_anonymous: false,
+                });
+            }
+        }
+        scoped_hit
+    }
+
+    fn authenticate_basic(&self, header_val: &str) -> Option<AuthPrincipal> {
+        let encoded = header_val
+            .trim()
+            .strip_prefix("Basic ")
+            .or_else(|| header_val.trim().strip_prefix("basic "))?;
+        let decoded = base64_decode(encoded.trim())?;
+        let creds = String::from_utf8(decoded).ok()?;
+        let (user, pass) = creds.split_once(':')?;
+        let mut hit: Option<AuthPrincipal> = None;
+        for entry in self.basic_users.iter() {
+            let user_ok = ct_eq(user.as_bytes(), entry.username.as_bytes());
+            let pass_ok = ct_eq(pass.as_bytes(), entry.password.as_bytes());
+            if user_ok && pass_ok {
+                hit = Some(AuthPrincipal {
+                    actor: format!("user:{}", entry.username),
+                    role: entry.role,
+                    workspace: entry.workspace.clone(),
+                    is_anonymous: false,
+                });
+            }
+        }
+        hit
+    }
+
+    async fn authenticate_credentials(
+        &self,
+        basic_hit: Option<AuthPrincipal>,
+        token: Option<String>,
+    ) -> Option<AuthPrincipal> {
+        if let Some(principal) = basic_hit {
+            return Some(principal);
+        }
+
+        let token = token?;
+        if let Some(principal) = self.authenticate_static_token(&token) {
+            return Some(principal);
+        }
+
+        if let Some(ref storage) = self.storage {
+            let hashed = hash_api_key(&token);
+            if let Ok(Some(record)) = storage.governance().find_api_key_by_hash(&hashed).await {
+                let not_expired = record.expires_at.is_none_or(|exp| exp > now_utc());
+                if !record.revoked && not_expired {
+                    return Some(AuthPrincipal {
+                        actor: format!("key:{}", record.name),
+                        role: record.role,
+                        workspace: record.workspace,
+                        is_anonymous: false,
+                    });
+                }
+            }
+        }
+        None
     }
 }
 
@@ -127,23 +306,221 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Axum middleware enforcing [`ApiAuth`] on protected HTTP `/api/v1/*` routes.
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push(((b & 0x0f) << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push(((c & 0x03) << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn is_secret_reveal(method: &Method, path: &str) -> bool {
+    if *method != Method::GET {
+        return false;
+    }
+    if let Some(rest) = path.strip_prefix("/api/v1/variables/") {
+        return !rest.is_empty();
+    }
+    if let Some(rest) = path.strip_prefix("/api/v1/blocks/") {
+        return rest.split('/').count() == 2;
+    }
+    false
+}
+
+fn required_role(method: &Method, path: &str) -> Role {
+    if path.starts_with("/api/v1/auth/keys") || path.starts_with("/api/v1/audit-logs") {
+        return Role::Admin;
+    }
+    if path.starts_with("/api/v1/workspaces") && *method != Method::GET {
+        return Role::Admin;
+    }
+    if is_secret_reveal(method, path) {
+        return Role::Operator;
+    }
+    match *method {
+        Method::GET | Method::HEAD | Method::OPTIONS => Role::Viewer,
+        _ => Role::Operator,
+    }
+}
+
+fn should_audit(method: &Method, path: &str, status: StatusCode) -> bool {
+    status == StatusCode::UNAUTHORIZED
+        || status == StatusCode::FORBIDDEN
+        || is_secret_reveal(method, path)
+        || !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+struct AuditEvent {
+    actor: String,
+    role: String,
+    workspace: String,
+    method: String,
+    path: String,
+    status: StatusCode,
+    detail: Option<String>,
+}
+
+async fn write_audit_best_effort(storage: Option<&Arc<dyn StorageBackend>>, event: AuditEvent) {
+    let Some(storage) = storage else {
+        return;
+    };
+    let entry = AuditLogEntry {
+        id: AuditLogId::new(),
+        actor: event.actor,
+        role: event.role,
+        workspace: event.workspace,
+        method: event.method,
+        path: event.path,
+        status_code: i32::from(event.status.as_u16()),
+        resource_kind: None,
+        resource_id: None,
+        detail: event.detail,
+        occurred_at: now_utc(),
+    };
+    let _ = storage.governance().insert_audit_log(&entry).await;
+}
+
+/// Axum middleware enforcing authentication, RBAC, workspace scoping, and audit logging.
 pub async fn http_auth_middleware(
     State(auth): State<ApiAuth>,
-    req: AxumRequest,
+    mut req: AxumRequest,
     next: Next,
 ) -> Response {
-    if !auth.is_enabled() {
-        return next.run(req).await;
-    }
-    match extract_http_token(&req) {
-        Some(token) if auth.verify_token(&token) => next.run(req).await,
-        _ => (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized" })),
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let req_workspace = req
+        .headers()
+        .get("x-rustflow-workspace")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
+
+    let basic_hit = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|hdr| auth.authenticate_basic(hdr));
+    let token = extract_http_token(&req);
+
+    let principal = if auth.is_any_auth_enabled().await {
+        let Some(p) = auth.authenticate_credentials(basic_hit, token).await else {
+            write_audit_best_effort(
+                auth.storage.as_ref(),
+                AuditEvent {
+                    actor: "unauthenticated".to_string(),
+                    role: "none".to_string(),
+                    workspace: req_workspace,
+                    method: method.to_string(),
+                    path,
+                    status: StatusCode::UNAUTHORIZED,
+                    detail: Some("missing or invalid credentials".to_string()),
+                },
+            )
+            .await;
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "unauthorized" })),
+            )
+                .into_response();
+        };
+        p
+    } else {
+        AuthPrincipal::anonymous_admin()
+    };
+
+    let needed = required_role(&method, &path);
+    if !principal.role.allows(needed) {
+        let msg = format!("forbidden: requires role `{needed}`");
+        write_audit_best_effort(
+            auth.storage.as_ref(),
+            AuditEvent {
+                actor: principal.actor,
+                role: principal.role.as_str().to_string(),
+                workspace: req_workspace,
+                method: method.to_string(),
+                path,
+                status: StatusCode::FORBIDDEN,
+                detail: Some(msg.clone()),
+            },
         )
-            .into_response(),
+        .await;
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
     }
+
+    if principal.workspace != "*" && principal.workspace != req_workspace {
+        let msg = format!(
+            "forbidden: principal restricted to workspace `{}`",
+            principal.workspace
+        );
+        write_audit_best_effort(
+            auth.storage.as_ref(),
+            AuditEvent {
+                actor: principal.actor,
+                role: principal.role.as_str().to_string(),
+                workspace: req_workspace,
+                method: method.to_string(),
+                path,
+                status: StatusCode::FORBIDDEN,
+                detail: Some(msg.clone()),
+            },
+        )
+        .await;
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+    }
+
+    let actor = principal.actor.clone();
+    let role_str = principal.role.as_str().to_string();
+    let effective_ws = if req_workspace.is_empty() {
+        "default".to_string()
+    } else {
+        req_workspace
+    };
+    req.extensions_mut().insert(principal);
+
+    let resp = next.run(req).await;
+    let status = resp.status();
+    if should_audit(&method, &path, status) {
+        write_audit_best_effort(
+            auth.storage.as_ref(),
+            AuditEvent {
+                actor,
+                role: role_str,
+                workspace: effective_ws,
+                method: method.to_string(),
+                path,
+                status,
+                detail: None,
+            },
+        )
+        .await;
+    }
+    resp
 }
 
 /// Tonic gRPC interceptor enforcing [`ApiAuth`] across all RPC services.
@@ -165,19 +542,27 @@ impl Interceptor for GrpcAuthInterceptor {
             return Ok(req);
         }
         let meta = req.metadata();
-        let token = meta
+        let principal = meta
             .get("authorization")
             .and_then(|v| v.to_str().ok())
-            .and_then(extract_bearer)
+            .and_then(|raw| {
+                self.auth.authenticate_basic(raw).or_else(|| {
+                    extract_bearer(raw).and_then(|tok| self.auth.authenticate_static_token(tok))
+                })
+            })
             .or_else(|| {
                 meta.get("x-api-key")
                     .and_then(|v| v.to_str().ok())
                     .map(str::trim)
+                    .and_then(|tok| self.auth.authenticate_static_token(tok))
             });
 
-        match token {
-            Some(tok) if self.auth.verify_token(tok) => Ok(req),
-            _ => Err(Status::unauthenticated("missing or invalid API key")),
+        match principal {
+            Some(p) if p.role.allows(Role::Operator) => Ok(req),
+            Some(_) => Err(Status::permission_denied(
+                "gRPC plane requires operator or admin role",
+            )),
+            None => Err(Status::unauthenticated("missing or invalid API key")),
         }
     }
 }
@@ -190,7 +575,7 @@ mod tests {
     fn disabled_auth_allows_everything() {
         let auth = ApiAuth::new(vec![]);
         assert!(!auth.is_enabled());
-        assert!(auth.verify_token("anything"));
+        assert!(auth.authenticate_static_token("anything").is_none());
     }
 
     #[test]
@@ -204,9 +589,22 @@ mod tests {
     }
 
     #[test]
-    fn interceptor_validates_bearer_and_x_api_key() {
-        let mut interceptor =
-            GrpcAuthInterceptor::new(ApiAuth::new(vec!["top-secret".to_string()]));
+    fn interceptor_validates_bearer_basic_and_roles() {
+        let mut interceptor = GrpcAuthInterceptor::new(
+            ApiAuth::new(vec!["top-secret".to_string()])
+                .with_scoped_keys(vec![ScopedApiKeyConfig {
+                    name: "ro".to_string(),
+                    key: "viewer-key".to_string(),
+                    role: Role::Viewer,
+                    workspace: "default".to_string(),
+                }])
+                .with_basic_auth(vec![BasicUserConfig {
+                    username: "alice".to_string(),
+                    password: "pw".to_string(),
+                    role: Role::Operator,
+                    workspace: "default".to_string(),
+                }]),
+        );
         assert!(interceptor.call(TonicRequest::new(())).is_err());
 
         let mut bearer_req = TonicRequest::new(());
@@ -215,10 +613,20 @@ mod tests {
             .insert("authorization", "Bearer top-secret".parse().unwrap());
         assert!(interceptor.call(bearer_req).is_ok());
 
-        let mut key_req = TonicRequest::new(());
-        key_req
+        let mut viewer_req = TonicRequest::new(());
+        viewer_req
             .metadata_mut()
-            .insert("x-api-key", "top-secret".parse().unwrap());
-        assert!(interceptor.call(key_req).is_ok());
+            .insert("x-api-key", "viewer-key".parse().unwrap());
+        assert_eq!(
+            interceptor.call(viewer_req).unwrap_err().code(),
+            tonic::Code::PermissionDenied
+        );
+
+        // "alice:pw" -> "YWxpY2U6cHc="
+        let mut basic_req = TonicRequest::new(());
+        basic_req
+            .metadata_mut()
+            .insert("authorization", "Basic YWxpY2U6cHc=".parse().unwrap());
+        assert!(interceptor.call(basic_req).is_ok());
     }
 }

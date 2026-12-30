@@ -31,6 +31,7 @@ rustflow-server.workspace = true
 rustflow-storage.workspace = true
 rustflow-worker.workspace = true
 rustls.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
