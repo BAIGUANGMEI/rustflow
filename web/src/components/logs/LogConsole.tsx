@@ -1,0 +1,330 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDownToLine,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  Radio,
+  Trash2,
+  WrapText,
+} from 'lucide-react';
+import type { LogEntry, TaskRun } from '../../types/api';
+import { formatClock } from '../../lib/format';
+import { useI18n } from '../../i18n';
+import { useWorkbench } from '../../context/WorkbenchContext';
+
+const LEVELS = ['ALL', 'DEBUG', 'INFO', 'WARNING', 'ERROR'] as const;
+
+function levelColor(level: string): { text: string; bg: string } {
+  const up = level.toUpperCase();
+  if (up === 'ERROR' || up === 'CRITICAL') {
+    return { text: '#fb7185', bg: 'rgba(244,63,94,0.16)' };
+  }
+  if (up === 'WARNING' || up === 'WARN') {
+    return { text: '#fbbf24', bg: 'rgba(245,158,11,0.16)' };
+  }
+  if (up === 'DEBUG') {
+    return { text: '#94a3b8', bg: 'rgba(148,163,184,0.14)' };
+  }
+  return { text: '#38bdf8', bg: 'rgba(56,189,248,0.15)' };
+}
+
+function loggerColor(logger: string): string {
+  if (logger.startsWith('worker.process')) return '#fb923c';
+  if (logger.startsWith('worker.docker')) return '#38bdf8';
+  if (logger.startsWith('rustflow.runner')) return '#a78bfa';
+  if (logger.startsWith('rustflow.pull')) return '#34d399';
+  return '#94a3b8';
+}
+
+export function LogConsole({
+  logs,
+  tasks = [],
+  selectedTaskId = '',
+  onSelectTaskId,
+  levelFilter = 'ALL',
+  onLevelFilter,
+  searchValue = '',
+  onSearchChange,
+  liveActive = false,
+  onToggleLive,
+  onClear,
+  downloadName = 'rustflow.log',
+  heightClass = 'h-[440px]',
+  onOpenRun,
+  showRunId = false,
+}: {
+  logs: LogEntry[];
+  tasks?: TaskRun[];
+  selectedTaskId?: string;
+  onSelectTaskId?: (taskId: string) => void;
+  levelFilter?: string;
+  onLevelFilter?: (level: string) => void;
+  searchValue?: string;
+  onSearchChange?: (q: string) => void;
+  liveActive?: boolean;
+  onToggleLive?: () => void;
+  onClear?: () => void;
+  downloadName?: string;
+  heightClass?: string;
+  onOpenRun?: (runId: string) => void;
+  showRunId?: boolean;
+}) {
+  const { t } = useI18n();
+  const { toast } = useWorkbench();
+  const [followTail, setFollowTail] = useState(true);
+  const [wrapLines, setWrapLines] = useState(true);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const filtered = useMemo(() => {
+    const q = searchValue.trim().toLowerCase();
+    return logs.filter((l) => {
+      if (levelFilter && levelFilter !== 'ALL') {
+        const up = l.level.toUpperCase();
+        const want = levelFilter.toUpperCase();
+        if (want === 'WARNING') {
+          if (up !== 'WARNING' && up !== 'WARN') return false;
+        } else if (up !== want) {
+          return false;
+        }
+      }
+      if (selectedTaskId && l.task_run_id !== selectedTaskId) return false;
+      if (q) {
+        const hay = `${l.message} ${l.logger_name}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [levelFilter, logs, searchValue, selectedTaskId]);
+
+  useEffect(() => {
+    if (followTail && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [filtered.length, followTail]);
+
+  const toggleExpand = (id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const formatAll = () =>
+    filtered
+      .map((l) => `${l.timestamp} [${l.level.toUpperCase()}] ${l.logger_name}: ${l.message}`)
+      .join('\n');
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t('btn.copied'), 'ok');
+    } catch {
+      toast('Copy failed', 'bad');
+    }
+  };
+
+  const downloadLog = () => {
+    const blob = new Blob([formatAll()], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = downloadName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      {/* Controls bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onLevelFilter &&
+            LEVELS.map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                onClick={() => onLevelFilter(lvl)}
+                className={`rf-btn rf-btn-xs ${levelFilter === lvl ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
+              >
+                {lvl}
+              </button>
+            ))}
+
+          {tasks.length > 0 && onSelectTaskId && (
+            <select
+              aria-label="Filter by task"
+              value={selectedTaskId}
+              onChange={(e) => onSelectTaskId(e.target.value)}
+              className="rf-select h-7 py-0 text-[11.5px]"
+            >
+              <option value="">{t('drawer.filterByTask')}</option>
+              {tasks.map((task) => (
+                <option key={task.id} value={task.id}>
+                  {task.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {onSearchChange && (
+            <input
+              type="search"
+              value={searchValue}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder={t('logs.searchPlaceholder')}
+              className="rf-input h-7 w-48 py-0 text-[11.5px]"
+            />
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onToggleLive && (
+            <button
+              type="button"
+              onClick={onToggleLive}
+              className={`rf-btn rf-btn-xs ${
+                liveActive
+                  ? 'border-[var(--ok)]/40 bg-[var(--ok-soft)] text-[var(--ok)]'
+                  : 'rf-btn-ghost'
+              }`}
+            >
+              <Radio className={`h-3 w-3 ${liveActive ? 'rf-pulse' : ''}`} />
+              <span>{t('label.liveSse')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setFollowTail((f) => !f)}
+            className={`rf-btn rf-btn-xs ${followTail ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
+          >
+            <ArrowDownToLine className="h-3 w-3" />
+            <span>{t('label.liveTail')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWrapLines((w) => !w)}
+            className={`rf-btn rf-btn-xs ${wrapLines ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
+          >
+            <WrapText className="h-3 w-3" />
+            <span>{t('label.wrapLines')}</span>
+          </button>
+          <button type="button" onClick={() => void copyText(formatAll())} className="rf-btn rf-btn-ghost rf-btn-xs">
+            <Copy className="h-3 w-3" />
+            <span>{t('btn.copy')}</span>
+          </button>
+          <button type="button" onClick={downloadLog} className="rf-btn rf-btn-ghost rf-btn-xs">
+            <Download className="h-3 w-3" />
+            <span>{t('btn.downloadLog')}</span>
+          </button>
+          {onClear && (
+            <button type="button" onClick={onClear} className="rf-btn rf-btn-ghost rf-btn-xs">
+              <Trash2 className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Terminal viewport */}
+      <div
+        ref={scrollRef}
+        className={`${heightClass} overflow-auto rounded-xl border border-[var(--console-border)] bg-[var(--console-bg)] p-2 font-mono-code text-[11.5px] leading-[1.6] text-slate-200`}
+      >
+        {filtered.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-[12px] text-slate-400">
+            {liveActive ? t('logs.waitingStream') : t('logs.empty')}
+          </div>
+        ) : (
+          filtered.map((entry) => {
+            const lc = levelColor(entry.level);
+            const multiline = entry.message.includes('\n') || entry.message.length > 260;
+            const isOpen = expanded.has(entry.id);
+            return (
+              <div
+                key={entry.id}
+                className="group flex items-start gap-2 rounded px-2 py-0.5 hover:bg-slate-800/60"
+              >
+                <span className="w-[82px] shrink-0 select-none text-[10.5px] text-slate-500 tnum">
+                  {formatClock(entry.timestamp)}
+                </span>
+                <span
+                  className="w-[54px] shrink-0 rounded px-1 text-center text-[10px] font-semibold uppercase"
+                  style={{ color: lc.text, background: lc.bg }}
+                >
+                  {entry.level.slice(0, 5)}
+                </span>
+                <span
+                  className="max-w-[140px] shrink-0 truncate text-[11px]"
+                  style={{ color: loggerColor(entry.logger_name) }}
+                  title={entry.logger_name}
+                >
+                  {entry.logger_name}
+                </span>
+                {showRunId && entry.flow_run_id && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenRun?.(entry.flow_run_id!)}
+                    className="shrink-0 cursor-pointer rounded bg-slate-800 px-1.5 text-[10px] text-sky-400 hover:bg-slate-700"
+                    title={entry.flow_run_id}
+                  >
+                    {entry.flow_run_id.slice(0, 8)}
+                  </button>
+                )}
+                <div className="min-w-0 flex-1">
+                  {multiline ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand(entry.id)}
+                      className="flex w-full cursor-pointer items-start gap-1 text-left"
+                    >
+                      {isOpen ? (
+                        <ChevronDown className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+                      ) : (
+                        <ChevronRight className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+                      )}
+                      <span
+                        className={
+                          isOpen
+                            ? 'whitespace-pre-wrap break-words text-slate-100'
+                            : 'truncate text-slate-200'
+                        }
+                      >
+                        {isOpen ? entry.message : entry.message.split('\n')[0]}
+                      </span>
+                    </button>
+                  ) : (
+                    <span
+                      className={
+                        wrapLines ? 'whitespace-pre-wrap break-words text-slate-200' : 'whitespace-pre text-slate-200'
+                      }
+                    >
+                      {entry.message}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void copyText(entry.message)}
+                  className="hidden shrink-0 cursor-pointer rounded p-0.5 text-slate-500 hover:text-slate-200 group-hover:block"
+                  title="Copy line"
+                >
+                  <Copy className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+        <span className="font-mono-code tnum">
+          {filtered.length} / {logs.length} {t('label.lines')}
+        </span>
+      </div>
+    </div>
+  );
+}

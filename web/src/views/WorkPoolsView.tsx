@@ -1,0 +1,447 @@
+import { useState } from 'react';
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Pencil, Plus, Server, Trash2 } from 'lucide-react';
+import { api } from '../lib/api';
+import { formatRelTime } from '../lib/format';
+import { useI18n } from '../i18n';
+import { useWorkbench } from '../context/WorkbenchContext';
+import type { WorkPool, WorkQueue } from '../types/api';
+import { CodeBlock, EmptyState, Modal, SwitchToggle } from '../components/ui/Primitives';
+
+const POOL_PRESETS: Record<string, Record<string, unknown>> = {
+  process: {
+    command: ['python', '-m', 'rustflow', 'execute'],
+    env: { PYTHONUNBUFFERED: '1' },
+  },
+  docker: {
+    image: 'python:3.12-slim',
+    command: ['python', '-m', 'pipeline'],
+    env: { PYTHONUNBUFFERED: '1' },
+  },
+  kubernetes: {
+    namespace: 'rustflow-workers',
+    service_account: 'rustflow-worker',
+    image: 'ghcr.io/example/rustflow-worker:latest',
+  },
+};
+
+export function WorkPoolsView() {
+  const { t, lang } = useI18n();
+  const queryClient = useQueryClient();
+  const { refreshMs, navigate, toast } = useWorkbench();
+
+  const poolsQ = useQuery({
+    queryKey: ['work-pools'],
+    queryFn: () => api.listWorkPools(100),
+    placeholderData: keepPreviousData,
+  });
+
+  const pools = poolsQ.data?.work_pools ?? [];
+  const workerQueries = useQueries({
+    queries: pools.map((p) => ({
+      queryKey: ['workers', p.id],
+      queryFn: () => api.listWorkers(p.id),
+      refetchInterval: refreshMs ? Math.max(refreshMs * 2, 10_000) : false,
+    })),
+  });
+  const queueQueries = useQueries({
+    queries: pools.map((p) => ({
+      queryKey: ['work-queues', p.id],
+      queryFn: () => api.listWorkQueues(p.id),
+      refetchInterval: refreshMs ? Math.max(refreshMs * 2, 10_000) : false,
+    })),
+  });
+
+  // Pool Modal
+  const [poolModalOpen, setPoolModalOpen] = useState(false);
+  const [editingPool, setEditingPool] = useState<WorkPool | null>(null);
+  const [pName, setPName] = useState('');
+  const [pType, setPType] = useState('process');
+  const [pTemplate, setPTemplate] = useState('{}');
+  const [pPaused, setPPaused] = useState(false);
+
+  // Queue Modal
+  const [queuePool, setQueuePool] = useState<WorkPool | null>(null);
+  const [qName, setQName] = useState('');
+  const [qPriority, setQPriority] = useState(1);
+  const [qCap, setQCap] = useState('');
+  const [qDesc, setQDesc] = useState('');
+  const [qPaused, setQPaused] = useState(false);
+
+  const openPoolModal = (pool: WorkPool | null) => {
+    setEditingPool(pool);
+    setPName(pool?.name ?? '');
+    setPType(pool?.pool_type ?? 'process');
+    setPTemplate(JSON.stringify(pool?.base_job_template ?? POOL_PRESETS.process, null, 2));
+    setPPaused(pool?.paused ?? false);
+    setPoolModalOpen(true);
+  };
+
+  const savePoolMut = useMutation({
+    mutationFn: async () => {
+      const base_job_template = JSON.parse(pTemplate || '{}') as Record<string, unknown>;
+      return api.upsertWorkPool({
+        name: pName.trim(),
+        pool_type: pType,
+        base_job_template,
+        paused: pPaused,
+      });
+    },
+    onSuccess: () => {
+      toast(t('label.saved'), 'ok');
+      setPoolModalOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['work-pools'] });
+    },
+    onError: (err) => toast((err as Error).message, 'bad'),
+  });
+
+  const togglePoolMut = useMutation({
+    mutationFn: (p: WorkPool) =>
+      api.upsertWorkPool({
+        name: p.name,
+        pool_type: p.pool_type,
+        base_job_template: p.base_job_template ?? {},
+        paused: !p.paused,
+      }),
+    onSuccess: () => {
+      toast(t('label.saved'), 'ok');
+      queryClient.invalidateQueries({ queryKey: ['work-pools'] });
+    },
+    onError: (err) => toast((err as Error).message, 'bad'),
+  });
+
+  const saveQueueMut = useMutation({
+    mutationFn: () =>
+      api.upsertWorkQueue(queuePool!.id, {
+        name: qName.trim(),
+        priority: qPriority,
+        concurrency_limit: qCap.trim() === '' ? null : Number(qCap),
+        paused: qPaused,
+        description: qDesc.trim() || null,
+      }),
+    onSuccess: () => {
+      toast(t('label.saved'), 'ok');
+      queryClient.invalidateQueries({ queryKey: ['work-queues', queuePool!.id] });
+      setQueuePool(null);
+    },
+    onError: (err) => toast((err as Error).message, 'bad'),
+  });
+
+  const toggleQueueMut = useMutation({
+    mutationFn: (q: WorkQueue) =>
+      api.upsertWorkQueue(q.work_pool_id, {
+        name: q.name,
+        priority: q.priority,
+        concurrency_limit: q.concurrency_limit,
+        paused: !q.paused,
+        description: q.description,
+      }),
+    onSuccess: (_res, q) => {
+      toast(t('label.saved'), 'ok');
+      queryClient.invalidateQueries({ queryKey: ['work-queues', q.work_pool_id] });
+    },
+    onError: (err) => toast((err as Error).message, 'bad'),
+  });
+
+  const deleteQueueMut = useMutation({
+    mutationFn: (q: WorkQueue) => api.deleteWorkQueue(q.id),
+    onSuccess: (_res, q) => {
+      toast(t('label.deleted'), 'ok');
+      queryClient.invalidateQueries({ queryKey: ['work-queues', q.work_pool_id] });
+    },
+    onError: (err) => toast((err as Error).message, 'bad'),
+  });
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between">
+        <div className="text-[12.5px] text-[var(--text-muted)]">
+          {pools.length} {t('ov.poolsCount')}
+        </div>
+        <button type="button" className="rf-btn rf-btn-primary rf-btn-sm" onClick={() => openPoolModal(null)}>
+          <Plus className="h-3.5 w-3.5" />
+          <span>{t('btn.newPool')}</span>
+        </button>
+      </div>
+
+      {pools.length === 0 ? (
+        <div className="rf-card">
+          <EmptyState icon={<Server className="h-5 w-5" />} message={t('pools.empty')} />
+        </div>
+      ) : (
+        pools.map((pool, idx) => {
+          const workers = workerQueries[idx]?.data?.workers ?? [];
+          const queues = queueQueries[idx]?.data?.work_queues ?? [];
+          return (
+            <div key={pool.id} className="rf-card overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-2)] px-4 py-3">
+                <div className="flex items-center gap-2.5">
+                  <Server className="h-4 w-4 text-[var(--accent)]" />
+                  <span className="text-[14px] font-semibold text-[var(--text)]">{pool.name}</span>
+                  <span className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold text-[var(--info)]">
+                    {pool.pool_type}
+                  </span>
+                  {pool.paused && (
+                    <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--warn)]">
+                      {t('label.paused')}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="rf-btn rf-btn-ghost rf-btn-xs"
+                    onClick={() => navigate('runs', { runsPreset: { work_pool_id: pool.id } })}
+                  >
+                    {t('nav.runs')} →
+                  </button>
+                  <button
+                    type="button"
+                    className="rf-btn rf-btn-ghost rf-btn-xs"
+                    onClick={() => {
+                      setQueuePool(pool);
+                      setQName('');
+                      setQPriority(1);
+                      setQCap('');
+                      setQDesc('');
+                      setQPaused(false);
+                    }}
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{t('btn.newQueue')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="rf-btn rf-btn-ghost rf-btn-xs"
+                    onClick={() => openPoolModal(pool)}
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <SwitchToggle
+                    checked={!pool.paused}
+                    label={`Toggle ${pool.name}`}
+                    onChange={() => togglePoolMut.mutate(pool)}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-12">
+                {/* Queues */}
+                <div className="flex flex-col gap-2 lg:col-span-5">
+                  <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {t('pools.queues')} ({queues.length})
+                  </div>
+                  {queues.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
+                      {t('pools.noQueues')}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {queues.map((q) => (
+                        <div
+                          key={q.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono-code text-[12px] font-semibold text-[var(--text)]">
+                                {q.name}
+                              </span>
+                              <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-secondary)]">
+                                P{q.priority}
+                              </span>
+                              {q.concurrency_limit != null && (
+                                <span className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                                  cap:{q.concurrency_limit}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <SwitchToggle
+                              checked={!q.paused}
+                              label={`Toggle ${q.name}`}
+                              onChange={() => toggleQueueMut.mutate(q)}
+                            />
+                            <button
+                              type="button"
+                              className="rf-btn rf-btn-danger rf-btn-xs"
+                              onClick={() => deleteQueueMut.mutate(q)}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Workers */}
+                <div className="flex flex-col gap-2 lg:col-span-4">
+                  <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {t('pools.workers')} ({workers.length})
+                  </div>
+                  {workers.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
+                      {t('pools.noWorkers')}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {workers.map((w) => {
+                        const fresh = Date.now() - Date.parse(w.last_heartbeat_at) < 120_000;
+                        return (
+                          <div
+                            key={w.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${fresh ? 'bg-[var(--ok)] rf-pulse' : 'bg-[var(--text-muted)]'}`}
+                              />
+                              <span className="truncate font-mono-code text-[12px] text-[var(--text)]">
+                                {w.name}
+                              </span>
+                            </div>
+                            <span className="shrink-0 font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                              {formatRelTime(w.last_heartbeat_at, lang)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Template */}
+                <div className="flex flex-col gap-2 lg:col-span-3">
+                  <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {t('pools.template')}
+                  </div>
+                  <CodeBlock value={pool.base_job_template ?? {}} maxHeight="140px" />
+                </div>
+              </div>
+            </div>
+          );
+        })
+      )}
+
+      {/* Pool Modal */}
+      <Modal
+        open={poolModalOpen}
+        title={`${t('pools.modalPool')}${editingPool ? `: ${editingPool.name}` : ''}`}
+        wide
+        onClose={() => setPoolModalOpen(false)}
+        footer={
+          <>
+            <button type="button" className="rf-btn rf-btn-ghost" onClick={() => setPoolModalOpen(false)}>
+              {t('btn.close')}
+            </button>
+            <button
+              type="button"
+              className="rf-btn rf-btn-primary"
+              disabled={savePoolMut.isPending || !pName.trim()}
+              onClick={() => savePoolMut.mutate()}
+            >
+              {t('btn.save')}
+            </button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+            <input className="rf-input font-mono-code" value={pName} onChange={(e) => setPName(e.target.value)} />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.poolType')}</label>
+            <select
+              className="rf-select w-full"
+              value={pType}
+              onChange={(e) => {
+                setPType(e.target.value);
+                if (!editingPool) setPTemplate(JSON.stringify(POOL_PRESETS[e.target.value] ?? {}, null, 2));
+              }}
+            >
+              <option value="process">process</option>
+              <option value="docker">docker</option>
+              <option value="kubernetes">kubernetes</option>
+            </select>
+          </div>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.template')} (JSON)</label>
+            <textarea
+              rows={8}
+              className="rf-input font-mono-code text-[12px]"
+              value={pTemplate}
+              onChange={(e) => setPTemplate(e.target.value)}
+            />
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+            <SwitchToggle checked={pPaused} onChange={setPPaused} label={t('label.paused')} />
+            <span>{t('label.paused')}</span>
+          </label>
+        </div>
+      </Modal>
+
+      {/* Queue Modal */}
+      <Modal
+        open={Boolean(queuePool)}
+        title={`${t('pools.modalQueue')} — ${queuePool?.name ?? ''}`}
+        onClose={() => setQueuePool(null)}
+        footer={
+          <>
+            <button type="button" className="rf-btn rf-btn-ghost" onClick={() => setQueuePool(null)}>
+              {t('btn.close')}
+            </button>
+            <button
+              type="button"
+              className="rf-btn rf-btn-primary"
+              disabled={saveQueueMut.isPending || !qName.trim()}
+              onClick={() => saveQueueMut.mutate()}
+            >
+              {t('btn.save')}
+            </button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+            <input className="rf-input font-mono-code" value={qName} onChange={(e) => setQName(e.target.value)} />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.priority')}</label>
+            <input
+              type="number"
+              min={1}
+              className="rf-input font-mono-code"
+              value={qPriority}
+              onChange={(e) => setQPriority(Number(e.target.value || 1))}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.cap')}</label>
+            <input
+              type="number"
+              min={0}
+              className="rf-input font-mono-code"
+              value={qCap}
+              placeholder={t('label.unlimited')}
+              onChange={(e) => setQCap(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.description')}</label>
+            <input className="rf-input" value={qDesc} onChange={(e) => setQDesc(e.target.value)} />
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+            <SwitchToggle checked={qPaused} onChange={setQPaused} label={t('label.paused')} />
+            <span>{t('label.paused')}</span>
+          </label>
+        </div>
+      </Modal>
+    </div>
+  );
+}

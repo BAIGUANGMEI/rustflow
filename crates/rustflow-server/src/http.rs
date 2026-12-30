@@ -171,6 +171,20 @@ struct BackfillDeploymentRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct UpcomingDeploymentsQuery {
+    limit: Option<usize>,
+    horizon_hours: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PreviewSchedulesRequest {
+    #[serde(default)]
+    schedules: Vec<Schedule>,
+    count: Option<usize>,
+    horizon_hours: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
 struct UpsertVariableRequest {
     key: String,
     value: serde_json::Value,
@@ -272,6 +286,10 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
             get(list_deployments).post(upsert_deployment),
         )
         .route(
+            "/api/v1/deployments/upcoming",
+            get(list_upcoming_deployments),
+        )
+        .route(
             "/api/v1/deployments/{id}",
             axum::routing::delete(delete_deployment),
         )
@@ -280,6 +298,7 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
             "/api/v1/deployments/{id}/backfill",
             post(backfill_deployment),
         )
+        .route("/api/v1/schedules/preview", post(preview_schedules))
         .route("/api/v1/events", get(list_events))
         .route("/api/v1/events/stream", get(stream_events))
         .route(
@@ -1281,6 +1300,91 @@ async fn backfill_deployment(
         Json(json!({ "flow_runs": created_runs, "count": created_runs.len() })),
     )
         .into_response()
+}
+
+async fn list_upcoming_deployments(
+    State(state): State<HttpState>,
+    Query(q): Query<UpcomingDeploymentsQuery>,
+) -> Response {
+    let limit = q.limit.unwrap_or(20).clamp(1, 100);
+    let horizon_hours = q.horizon_hours.unwrap_or(168).clamp(1, 720);
+    let now = now_utc();
+    let end = now + chrono::Duration::hours(horizon_hours as i64);
+
+    let deployments = match state
+        .coordinator
+        .storage()
+        .deployments()
+        .list_deployments(Pagination::new(500, 0))
+        .await
+    {
+        Ok(list) => list,
+        Err(err) => return error_response(err),
+    };
+
+    let mut items: Vec<(DateTime<Utc>, serde_json::Value)> = Vec::new();
+    for dep in deployments {
+        if dep.paused {
+            continue;
+        }
+        let schedules = dep.effective_schedules();
+        if schedules.is_empty() {
+            continue;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for schedule in schedules {
+            let Ok(occ) =
+                upcoming_occurrences_anchored(&schedule, now, end, limit, Some(dep.created_at))
+            else {
+                continue;
+            };
+            for ts in occ {
+                if seen.insert(ts) {
+                    items.push((
+                        ts,
+                        json!({
+                            "deployment_id": dep.id,
+                            "deployment_name": dep.name,
+                            "flow_id": dep.flow_id,
+                            "work_pool_id": dep.work_pool_id,
+                            "work_queue_id": dep.work_queue_id,
+                            "scheduled_time": ts,
+                            "schedule": schedule,
+                        }),
+                    ));
+                }
+            }
+        }
+    }
+
+    items.sort_by_key(|(ts, _)| *ts);
+    let upcoming: Vec<serde_json::Value> = items.into_iter().take(limit).map(|(_, v)| v).collect();
+    (StatusCode::OK, Json(json!({ "upcoming": upcoming }))).into_response()
+}
+
+async fn preview_schedules(Json(req): Json<PreviewSchedulesRequest>) -> Response {
+    let count = req.count.unwrap_or(5).clamp(1, 25);
+    let horizon_hours = req.horizon_hours.unwrap_or(720).clamp(1, 8_760);
+    if req.schedules.is_empty() {
+        return (StatusCode::OK, Json(json!({ "occurrences": [] }))).into_response();
+    }
+
+    let now = now_utc();
+    let end = now + chrono::Duration::hours(horizon_hours as i64);
+    let mut merged = std::collections::BTreeSet::new();
+    for schedule in &req.schedules {
+        match upcoming_occurrences_anchored(schedule, now, end, count, Some(now)) {
+            Ok(occ) => {
+                for ts in occ {
+                    merged.insert(ts);
+                }
+            }
+            Err(err) => return error_response(err),
+        }
+    }
+
+    let occurrences: Vec<DateTime<Utc>> = merged.into_iter().take(count).collect();
+    (StatusCode::OK, Json(json!({ "occurrences": occurrences }))).into_response()
 }
 
 fn mask_if_secret(mut var: Variable) -> Variable {

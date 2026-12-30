@@ -1,0 +1,437 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+:root,
+[data-theme="dark"] {
+  --bg: #070b14;
+  --bg-subtle: #0a101d;
+  --bg-sidebar: #0b1120;
+  --bg-topbar: rgba(11, 17, 32, 0.82);
+  --surface: #0f172a;
+  --surface-2: #141f35;
+  --surface-3: #1b2842;
+  --surface-hover: #19253e;
+  --console-bg: #060a12;
+  --console-border: #1e293b;
+  --border: rgba(148, 163, 184, 0.16);
+  --border-subtle: rgba(148, 163, 184, 0.09);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --text: #f1f5f9;
+  --text-secondary: #9fb2cc;
+  --text-muted: #6c809e;
+  --accent: #f97316;
+  --accent-hover: #fb923c;
+  --accent-soft: rgba(249, 115, 22, 0.14);
+  --accent-ring: rgba(249, 115, 22, 0.35);
+  --ok: #10b981;
+  --ok-soft: rgba(16, 185, 129, 0.14);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.14);
+  --bad: #f43f5e;
+  --bad-soft: rgba(244, 63, 94, 0.15);
+  --info: #38bdf8;
+  --info-soft: rgba(56, 189, 248, 0.14);
+  --violet: #a78bfa;
+  --violet-soft: rgba(167, 139, 250, 0.14);
+  --neutral-soft: rgba(148, 163, 184, 0.14);
+  --grid-line: rgba(148, 163, 184, 0.11);
+  --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.62);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.25);
+  --backdrop: rgba(2, 6, 23, 0.68);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg: #f4f6fa;
+  --bg-subtle: #edf1f7;
+  --bg-sidebar: #ffffff;
+  --bg-topbar: rgba(255, 255, 255, 0.88);
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-3: #eef2f7;
+  --surface-hover: #f1f5f9;
+  --console-bg: #0b1120;
+  --console-border: #1e293b;
+  --border: #d8e0ec;
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --border-strong: #b6c4d8;
+  --text: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #ea580c;
+  --accent-hover: #c2410c;
+  --accent-soft: rgba(234, 88, 12, 0.1);
+  --accent-ring: rgba(234, 88, 12, 0.28);
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.11);
+  --warn: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.11);
+  --bad: #e11d48;
+  --bad-soft: rgba(225, 29, 72, 0.11);
+  --info: #0284c7;
+  --info-soft: rgba(2, 132, 199, 0.11);
+  --violet: #7c3aed;
+  --violet-soft: rgba(124, 58, 237, 0.11);
+  --neutral-soft: rgba(100, 116, 139, 0.11);
+  --grid-line: rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 28px 68px rgba(15, 23, 42, 0.2);
+  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.1);
+  --shadow-sm: 0 1px 4px rgba(15, 23, 42, 0.06);
+  --backdrop: rgba(15, 23, 42, 0.42);
+  color-scheme: light;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family:
+      "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+}
+
+.font-mono-code {
+  font-family:
+    "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular,
+    Menlo, Consolas, monospace;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.36);
+}
+
+@keyframes rf-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+.rf-pulse {
+  animation: rf-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes rf-slide-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.rf-drawer-enter {
+  animation: rf-slide-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Reusable semantic UI primitives inside @layer components so Tailwind utilities can override cleanly */
+@layer components {
+  .rf-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .rf-input {
+    width: 100%;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: var(--text);
+    font-size: 12.5px;
+    line-height: 1.35;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .rf-input::placeholder {
+    color: var(--text-muted);
+  }
+
+  .rf-input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-ring);
+  }
+
+  .rf-select {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 10px;
+    color: var(--text);
+    font-size: 12.5px;
+    line-height: 1.35;
+    cursor: pointer;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .rf-select:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-ring);
+  }
+
+  .rf-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 1px solid transparent;
+    white-space: nowrap;
+    transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease, color 0.14s ease;
+  }
+
+  .rf-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .rf-btn-sm {
+    padding: 4px 9px;
+    font-size: 11.5px;
+    border-radius: 7px;
+  }
+
+  .rf-btn-xs {
+    padding: 2px 7px;
+    font-size: 11px;
+    border-radius: 6px;
+  }
+
+  .rf-btn-primary {
+    background: var(--accent);
+    color: #ffffff;
+  }
+  .rf-btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .rf-btn-ghost {
+    background: transparent;
+    border-color: var(--border);
+    color: var(--text-secondary);
+  }
+  .rf-btn-ghost:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+
+  .rf-btn-danger {
+    background: var(--bad-soft);
+    border-color: rgba(244, 63, 94, 0.35);
+    color: var(--bad);
+  }
+  .rf-btn-danger:hover:not(:disabled) {
+    background: var(--bad);
+    color: #ffffff;
+  }
+
+  .rf-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+
+  .rf-table thead th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+    white-space: nowrap;
+  }
+
+  .rf-table tbody td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    vertical-align: middle;
+  }
+
+  .rf-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .rf-table tbody tr.rf-row-click {
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+  }
+
+  .rf-table tbody tr.rf-row-click:hover {
+    background: var(--surface-hover);
+  }
+}
+
+/* React Flow theme integration */
+.react-flow {
+  background: var(--bg-subtle);
+  --xy-edge-stroke-default: var(--border-strong);
+  --xy-node-color-default: var(--text);
+  --xy-background-pattern-dots-color-default: var(--grid-line);
+}
+.react-flow__controls {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-md);
+}
+.react-flow__controls-button {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  fill: currentColor;
+}
+.react-flow__controls-button:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.react-flow__minimap {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+/* Safe GFM Markdown styling */
+.rf-markdown {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.rf-markdown h1,
+.rf-markdown h2,
+.rf-markdown h3,
+.rf-markdown h4 {
+  font-weight: 650;
+  margin: 0.75em 0 0.35em;
+  color: var(--text);
+}
+.rf-markdown h1 {
+  font-size: 1.25em;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 0.25em;
+}
+.rf-markdown h2 {
+  font-size: 1.1em;
+}
+.rf-markdown h3 {
+  font-size: 1em;
+}
+.rf-markdown > :first-child {
+  margin-top: 0;
+}
+.rf-markdown p {
+  margin: 0.45em 0;
+  color: var(--text-secondary);
+}
+.rf-markdown ul,
+.rf-markdown ol {
+  margin: 0.4em 0;
+  padding-left: 1.4em;
+  color: var(--text-secondary);
+}
+.rf-markdown li {
+  margin: 0.2em 0;
+}
+.rf-markdown a {
+  color: var(--info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rf-markdown code {
+  font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--accent-hover);
+}
+.rf-markdown pre {
+  background: var(--console-bg);
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  margin: 0.6em 0;
+}
+.rf-markdown pre code {
+  background: transparent;
+  padding: 0;
+  color: #e2e8f0;
+  font-size: 12px;
+}
+.rf-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.6em 0;
+  font-size: 12px;
+}
+.rf-markdown th,
+.rf-markdown td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+}
+.rf-markdown th {
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+.rf-markdown blockquote {
+  margin: 0.5em 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  border-radius: 0 6px 6px 0;
+}

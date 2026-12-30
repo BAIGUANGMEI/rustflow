@@ -4,149 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>rustflow — Orchestration Workbench</title>
-  <link rel="stylesheet" href="/assets/app.css" />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='7' fill='%23f97316'/%3E%3Cpath d='M8 9.5h7.2a3.3 3.3 0 0 1 0 6.6H11v3.4M14.6 16.1 19 20.5' stroke='%23fff' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3Ccircle cx='20' cy='9.5' r='2.1' fill='%23fff'/%3E%3C/svg%3E"
+  />
+  <script type="module" crossorigin src="/assets/app.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/app.css">
 </head>
 <body>
-  <div class="app-shell">
-    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
-      <div class="sidebar-brand">
-        <a href="#overview" class="brand-link" data-nav="overview">
-          <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
-              <rect width="28" height="28" rx="7" fill="url(#rfGrad)" />
-              <path d="M8 9.5h7.2a3.3 3.3 0 0 1 0 6.6H11v3.4" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M14.6 16.1 19 20.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round" />
-              <circle cx="20" cy="9.5" r="2.1" fill="#fff" />
-              <defs>
-                <linearGradient id="rfGrad" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
-                  <stop stop-color="#f97316" />
-                  <stop offset="1" stop-color="#ea580c" />
-                </linearGradient>
-              </defs>
-            </svg>
-          </span>
-          <span class="brand-copy">
-            <span class="brand-title">rustflow</span>
-            <span class="brand-subtitle" data-i18n="brand.subtitle">Orchestration Workbench</span>
-          </span>
-        </a>
-      </div>
-
-      <nav class="sidebar-nav" id="sidebarNav"></nav>
-
-      <div class="sidebar-footer">
-        <div class="runtime-card">
-          <div class="runtime-header">
-            <span class="runtime-label" data-i18n="sidebar.runtime">Runtime</span>
-            <span class="sse-pill" id="sseStatusPill" data-status="connecting">
-              <span class="pulse-dot"></span>
-              <span id="sseStatusText">SSE</span>
-            </span>
-          </div>
-          <div class="runtime-row">
-            <span class="runtime-key" data-i18n="sidebar.storage">Storage</span>
-            <span class="runtime-val mono" id="statStorage">—</span>
-          </div>
-          <div class="runtime-row">
-            <span class="runtime-key" data-i18n="sidebar.broker">Broker</span>
-            <span class="runtime-val mono" id="statBroker">—</span>
-          </div>
-          <button type="button" class="btn btn-ghost btn-sm runtime-metrics-btn" data-action="open-metrics">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2 12.5V8M6 12.5V4M10 12.5V6.5M14 12.5V2.5" />
-            </svg>
-            <span data-i18n="sidebar.metrics">Prometheus /metrics</span>
-          </button>
-          <a href="/docs" class="btn btn-ghost btn-sm runtime-metrics-btn">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 2.5h7l3 3V13.5H3V2.5Z" />
-              <path d="M10 2.5v3h3M5.5 8.2h5M5.5 10.8h3.5" />
-            </svg>
-            <span data-i18n="sidebar.apiDocs">API Docs (/docs)</span>
-          </a>
-        </div>
-      </div>
-    </aside>
-
-    <div class="main-column">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button type="button" class="icon-btn mobile-menu-btn" data-action="toggle-sidebar" aria-label="Toggle navigation">
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-              <path d="M2 4h12M2 8h12M2 12h12" />
-            </svg>
-          </button>
-          <div class="topbar-heading">
-            <h1 id="pageTitle">Overview</h1>
-            <span class="topbar-sub" id="pageSubtitle"></span>
-          </div>
-        </div>
-
-        <div class="topbar-right">
-          <label class="search-box topbar-search" aria-label="Global search">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-              <circle cx="7" cy="7" r="4.5" />
-              <path d="m10.5 10.5 3 3" />
-            </svg>
-            <input type="search" id="globalSearch" placeholder="Search runs, flows..." autocomplete="off" />
-            <kbd>/</kbd>
-          </label>
-
-          <select id="autoRefreshSelect" class="select-control topbar-select" aria-label="Auto refresh interval">
-            <option value="0">Off</option>
-            <option value="3000">3s</option>
-            <option value="5000" selected>5s</option>
-            <option value="15000">15s</option>
-          </select>
-
-          <button type="button" class="icon-btn" id="refreshBtn" data-action="refresh" title="Refresh (r)" aria-label="Refresh">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5" />
-              <path d="M13.5 2.5v3h-3" />
-            </svg>
-          </button>
-
-          <button type="button" class="btn btn-ghost btn-sm lang-btn" id="apiKeyBtn" data-action="open-auth-modal" title="API Key">
-            Key
-          </button>
-
-          <button type="button" class="btn btn-ghost btn-sm lang-btn" id="langToggle" data-action="toggle-lang" title="Switch language">
-            中文
-          </button>
-
-          <button type="button" class="icon-btn" id="themeToggle" data-action="toggle-theme" title="Toggle theme" aria-label="Toggle theme">
-            <span id="themeIcon"></span>
-          </button>
-        </div>
-      </header>
-
-      <main class="content-area" id="mainContent">
-        <div class="loading-state">
-          <div class="skeleton-grid">
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-          </div>
-        </div>
-      </main>
-    </div>
-  </div>
-
-  <!-- Slide-Over Run Inspector Drawer -->
-  <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
-  <aside class="drawer" id="runDrawer" aria-label="Flow run inspector" aria-hidden="true" hidden></aside>
-
-  <!-- Modal Host -->
-  <div class="modal-backdrop" id="modalBackdrop" hidden></div>
-  <div class="modal-host" id="modalHost" role="dialog" aria-modal="true" hidden></div>
-
-  <!-- Floating Chart Tooltip -->
-  <div class="chart-tooltip" id="chartTooltip" hidden></div>
-
-  <!-- Toast Stack -->
-  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
-
-  <script src="/assets/app.js"></script>
+  <div id="root"></div>
 </body>
 </html>

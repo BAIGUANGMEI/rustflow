@@ -597,6 +597,98 @@ fn build_paths(
         }),
     );
     map.insert(
+        "/api/v1/deployments/upcoming".to_string(),
+        json!({
+            "get": {
+                "operationId": "listUpcomingDeployments",
+                "tags": ["Deployments"],
+                "summary": "List upcoming scheduled runs across active deployments",
+                "parameters": [
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "required": false,
+                        "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                    },
+                    {
+                        "name": "horizon_hours",
+                        "in": "query",
+                        "required": false,
+                        "schema": { "type": "integer", "minimum": 1, "maximum": 720, "default": 168 }
+                    }
+                ],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Upcoming scheduled occurrences sorted ascending", json!({
+                            "type": "object",
+                            "required": ["upcoming"],
+                            "properties": {
+                                "upcoming": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["deployment_id", "deployment_name", "flow_id", "scheduled_time", "schedule"],
+                                        "properties": {
+                                            "deployment_id": { "type": "string", "format": "uuid" },
+                                            "deployment_name": { "type": "string" },
+                                            "flow_id": { "type": "string", "format": "uuid" },
+                                            "work_pool_id": { "type": ["string", "null"], "format": "uuid" },
+                                            "work_queue_id": { "type": ["string", "null"], "format": "uuid" },
+                                            "scheduled_time": { "type": "string", "format": "date-time" },
+                                            "schedule": { "type": "object" }
+                                        }
+                                    }
+                                }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/schedules/preview".to_string(),
+        json!({
+            "post": {
+                "operationId": "previewSchedules",
+                "tags": ["Deployments"],
+                "summary": "Validate schedules and preview upcoming run timestamps",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": ["schedules"],
+                                "properties": {
+                                    "schedules": { "type": "array", "items": { "type": "object" } },
+                                    "count": { "type": "integer", "minimum": 1, "maximum": 25, "default": 5 },
+                                    "horizon_hours": { "type": "integer", "minimum": 1, "maximum": 8760, "default": 720 }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Merged deduplicated upcoming occurrences", json!({
+                            "type": "object",
+                            "required": ["occurrences"],
+                            "properties": {
+                                "occurrences": {
+                                    "type": "array",
+                                    "items": { "type": "string", "format": "date-time" }
+                                }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
         "/api/v1/deployments/{id}".to_string(),
         json!({
             "delete": {
@@ -1981,9 +2073,11 @@ mod tests {
         ("/api/v1/flow-runs/{id}/logs", &["get"]),
         ("/api/v1/flow-runs/{id}/cancel", &["post"]),
         ("/api/v1/deployments", &["get", "post"]),
+        ("/api/v1/deployments/upcoming", &["get"]),
         ("/api/v1/deployments/{id}", &["delete"]),
         ("/api/v1/deployments/{id}/run", &["post"]),
         ("/api/v1/deployments/{id}/backfill", &["post"]),
+        ("/api/v1/schedules/preview", &["post"]),
         ("/api/v1/work-pools", &["get", "post"]),
         ("/api/v1/work-pools/{id}/workers", &["get"]),
         ("/api/v1/work-pools/{id}/queues", &["get", "post"]),

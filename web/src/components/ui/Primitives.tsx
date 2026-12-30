@@ -1,0 +1,270 @@
+import React, { useEffect } from 'react';
+import { Check, Copy, X } from 'lucide-react';
+import { shortId, stateMeta } from '../../lib/format';
+import { useI18n } from '../../i18n';
+import { useWorkbench } from '../../context/WorkbenchContext';
+
+export function StateBadge({ state }: { state: string | null | undefined }) {
+  const m = stateMeta(state);
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap"
+      style={{ background: m.softBg, color: m.textColor }}
+    >
+      <span
+        className={`h-1.5 w-1.5 rounded-full ${m.pulse ? 'rf-pulse' : ''}`}
+        style={{ background: m.color }}
+      />
+      {m.label}
+    </span>
+  );
+}
+
+export function IdChip({ id, label }: { id: string | null | undefined; label?: string }) {
+  const { toast } = useWorkbench();
+  const { t } = useI18n();
+  const [copied, setCopied] = React.useState(false);
+
+  if (!id) return <span className="text-[var(--text-muted)]">—</span>;
+
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(id);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = id;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    setCopied(true);
+    toast(t('btn.copied'), 'ok');
+    window.setTimeout(() => setCopied(false), 1200);
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      title={id}
+      className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text)] cursor-pointer transition-colors"
+    >
+      <span>{label ?? shortId(id)}</span>
+      {copied ? <Check className="h-3 w-3 text-[var(--ok)]" /> : <Copy className="h-3 w-3 opacity-70" />}
+    </button>
+  );
+}
+
+export function CopyButton({ text, label }: { text: string; label?: string }) {
+  const { toast } = useWorkbench();
+  const { t } = useI18n();
+  const [copied, setCopied] = React.useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    setCopied(true);
+    toast(t('btn.copied'), 'ok');
+    window.setTimeout(() => setCopied(false), 1200);
+  };
+
+  return (
+    <button type="button" className="rf-btn rf-btn-ghost rf-btn-xs" onClick={handleCopy}>
+      {copied ? <Check className="h-3 w-3 text-[var(--ok)]" /> : <Copy className="h-3 w-3" />}
+      <span>{label ?? (copied ? t('btn.copied') : t('btn.copy'))}</span>
+    </button>
+  );
+}
+
+export function CodeBlock({
+  value,
+  maxHeight = '280px',
+  showCopy = true,
+}: {
+  value: unknown;
+  maxHeight?: string;
+  showCopy?: boolean;
+}) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value ?? {}, null, 2);
+  return (
+    <div className="relative rounded-lg border border-[var(--console-border)] bg-[var(--console-bg)]">
+      {showCopy && (
+        <div className="absolute right-2 top-2 z-10">
+          <CopyButton text={text} />
+        </div>
+      )}
+      <pre
+        className="m-0 overflow-auto p-3 pr-16 font-mono-code text-[11.5px] leading-relaxed text-slate-200"
+        style={{ maxHeight }}
+      >
+        {text}
+      </pre>
+    </div>
+  );
+}
+
+export function Modal({
+  open,
+  title,
+  onClose,
+  wide = false,
+  xl = false,
+  footer,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  wide?: boolean;
+  xl?: boolean;
+  footer?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const widthClass = xl ? 'max-w-5xl' : wide ? 'max-w-3xl' : 'max-w-lg';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
+      <div
+        className="absolute inset-0 backdrop-blur-[2px]"
+        style={{ background: 'var(--backdrop)' }}
+        onClick={onClose}
+      />
+      <div
+        className={`relative z-10 flex max-h-[90vh] w-full flex-col rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-[var(--shadow-lg)] ${widthClass}`}
+      >
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
+          <h2 className="text-[14px] font-semibold text-[var(--text)]">{title}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        {footer && (
+          <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] px-5 py-3">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function EmptyState({
+  icon,
+  message,
+  action,
+}: {
+  icon?: React.ReactNode;
+  message: string;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-2.5 px-6 py-10 text-center">
+      {icon && (
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)]">
+          {icon}
+        </div>
+      )}
+      <p className="max-w-md text-[12.5px] text-[var(--text-muted)]">{message}</p>
+      {action}
+    </div>
+  );
+}
+
+export function SwitchToggle({
+  checked,
+  onChange,
+  label,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={(e) => {
+        e.stopPropagation();
+        onChange(!checked);
+      }}
+      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:opacity-40 ${
+        checked
+          ? 'border-[var(--accent)] bg-[var(--accent)]'
+          : 'border-[var(--border-strong)] bg-[var(--surface-3)]'
+      }`}
+    >
+      <span
+        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-[18px]' : 'translate-x-0.5'
+        }`}
+      />
+    </button>
+  );
+}
+
+export function ToastStack() {
+  const { toasts, dismissToast } = useWorkbench();
+  if (!toasts.length) return null;
+
+  const colors = {
+    ok: 'border-[var(--ok)]/40 text-[var(--ok)]',
+    bad: 'border-[var(--bad)]/40 text-[var(--bad)]',
+    warn: 'border-[var(--warn)]/40 text-[var(--warn)]',
+    info: 'border-[var(--info)]/40 text-[var(--info)]',
+  };
+
+  return (
+    <div className="pointer-events-none fixed bottom-4 right-4 z-[80] flex flex-col gap-2">
+      {toasts.map((item) => (
+        <div
+          key={item.id}
+          onClick={() => dismissToast(item.id)}
+          className={`pointer-events-auto flex max-w-sm cursor-pointer items-center gap-2 rounded-xl border bg-[var(--surface)] px-3.5 py-2.5 text-[12.5px] font-medium shadow-[var(--shadow-lg)] ${colors[item.kind]}`}
+        >
+          <span className="h-2 w-2 shrink-0 rounded-full bg-current" />
+          <span className="text-[var(--text)]">{item.message}</span>
+        </div>
+      ))}
+    </div>
+  );
+}

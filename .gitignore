@@ -29,3 +29,7 @@ Thumbs.db
 .pytest_cache/
 *.egg-info/
 target/wheels/
+
+# Frontend build artifacts (embedded UI outputs in crates/rustflow-server/src/ui stay tracked)
+node_modules/
+web/dist/

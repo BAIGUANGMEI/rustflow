@@ -1,0 +1,315 @@
+import { useMemo, useState } from 'react';
+import {
+  Background,
+  Controls,
+  Handle,
+  MarkerType,
+  MiniMap,
+  Position,
+  ReactFlow,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from '@xyflow/react';
+import { ArrowDown, ArrowRight, Maximize2, Minimize2, ScrollText } from 'lucide-react';
+import type { TaskRun } from '../../types/api';
+import {
+  computeDagLayout,
+  DAG_NODE_HEIGHT,
+  DAG_NODE_WIDTH,
+  traceLineage,
+  type DagDirection,
+} from '../../lib/dagLayout';
+import { formatDurationMs, runDurationMs, stateMeta } from '../../lib/format';
+import { useI18n } from '../../i18n';
+import { useWorkbench } from '../../context/WorkbenchContext';
+
+interface TaskNodeData extends Record<string, unknown> {
+  task: TaskRun;
+  direction: DagDirection;
+  dimmed: boolean;
+  highlighted: boolean;
+  onOpenLogs: (taskId: string) => void;
+}
+
+type TaskFlowNode = Node<TaskNodeData, 'taskNode'>;
+
+function TaskNodeCard({ data }: NodeProps<TaskFlowNode>) {
+  const { task, direction, dimmed, highlighted, onOpenLogs } = data;
+  const m = stateMeta(task.state_type);
+  const dur = runDurationMs(task);
+  const durLabel =
+    dur != null ? formatDurationMs(dur) : task.cache_key && task.state_type === 'completed' ? 'cached' : '—';
+
+  const sourcePos = direction === 'LR' ? Position.Right : Position.Bottom;
+  const targetPos = direction === 'LR' ? Position.Left : Position.Top;
+
+  return (
+    <div
+      className="group relative flex flex-col justify-between rounded-xl border bg-[var(--surface)] px-3 py-2.5 shadow-[var(--shadow-sm)] transition-all"
+      style={{
+        width: DAG_NODE_WIDTH,
+        height: DAG_NODE_HEIGHT,
+        borderColor: highlighted ? m.color : 'var(--border-strong)',
+        boxShadow: highlighted ? `0 0 0 2px ${m.softBg}, var(--shadow-md)` : undefined,
+        opacity: dimmed ? 0.3 : 1,
+      }}
+    >
+      <Handle
+        type="target"
+        position={targetPos}
+        className="!h-2 !w-2 !border-[var(--surface)] !bg-[var(--border-strong)]"
+      />
+
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={`mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full ${m.pulse ? 'rf-pulse' : ''}`}
+            style={{ background: m.color }}
+          />
+          <span className="truncate text-[12px] font-semibold text-[var(--text)]" title={task.name}>
+            {task.name}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenLogs(task.id);
+          }}
+          title="Logs"
+          className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] opacity-60 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--text)] group-hover:opacity-100"
+        >
+          <ScrollText className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div className="flex items-center justify-between text-[10.5px]">
+        <span className="font-medium" style={{ color: m.textColor }}>
+          {m.label}
+        </span>
+        <span className="flex items-center gap-1.5 font-mono-code tnum text-[var(--text-muted)]">
+          {task.attempt > 1 && (
+            <span className="rounded bg-[var(--surface-3)] px-1 text-[10px]">×{task.attempt}</span>
+          )}
+          <span>{durLabel}</span>
+        </span>
+      </div>
+
+      <Handle
+        type="source"
+        position={sourcePos}
+        className="!h-2 !w-2 !border-[var(--surface)] !bg-[var(--border-strong)]"
+      />
+    </div>
+  );
+}
+
+const NODE_TYPES = { taskNode: TaskNodeCard };
+
+function DagInner({
+  taskRuns,
+  direction,
+  onOpenTaskLogs,
+  heightClass,
+}: {
+  taskRuns: TaskRun[];
+  direction: DagDirection;
+  onOpenTaskLogs: (taskId: string) => void;
+  heightClass: string;
+}) {
+  const { theme } = useWorkbench();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const focusId = hoveredId ?? selectedId;
+  const layout = useMemo(() => computeDagLayout(taskRuns, direction), [taskRuns, direction]);
+  const lineage = useMemo(
+    () => (focusId ? traceLineage(taskRuns, focusId) : null),
+    [taskRuns, focusId]
+  );
+
+  const nodes = useMemo<TaskFlowNode[]>(() => {
+    return taskRuns.map((task) => {
+      const pos = layout.positions.get(task.id) ?? { x: 0, y: 0 };
+      const highlighted = Boolean(lineage && lineage.nodes.has(task.id));
+      const dimmed = Boolean(lineage && !lineage.nodes.has(task.id));
+      return {
+        id: task.id,
+        type: 'taskNode',
+        position: pos,
+        draggable: false,
+        selectable: true,
+        data: {
+          task,
+          direction,
+          highlighted,
+          dimmed,
+          onOpenLogs: onOpenTaskLogs,
+        },
+      };
+    });
+  }, [direction, layout.positions, lineage, onOpenTaskLogs, taskRuns]);
+
+  const edges = useMemo<Edge[]>(() => {
+    const byId = new Map(taskRuns.map((t) => [t.id, t]));
+    return layout.edges.map((e) => {
+      const targetTask = byId.get(e.target);
+      const isLineage = Boolean(lineage && lineage.edges.has(e.id));
+      const isDim = Boolean(lineage && !lineage.edges.has(e.id));
+      const running = targetTask?.state_type === 'running';
+      const stroke = isLineage
+        ? '#f97316'
+        : running
+          ? '#f97316'
+          : theme === 'dark'
+            ? '#475569'
+            : '#94a3b8';
+
+      return {
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        type: 'smoothstep',
+        animated: running || isLineage,
+        style: {
+          stroke,
+          strokeWidth: isLineage ? 2.4 : 1.6,
+          opacity: isDim ? 0.18 : 1,
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: stroke,
+          width: 14,
+          height: 14,
+        },
+      };
+    });
+  }, [layout.edges, lineage, taskRuns, theme]);
+
+  return (
+    <div className={`${heightClass} w-full overflow-hidden rounded-xl border border-[var(--border)]`}>
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={NODE_TYPES}
+        fitView
+        fitViewOptions={{ padding: 0.2 }}
+        minZoom={0.25}
+        maxZoom={2}
+        colorMode={theme}
+        onNodeMouseEnter={(_, node) => setHoveredId(node.id)}
+        onNodeMouseLeave={() => setHoveredId(null)}
+        onNodeClick={(_, node) => setSelectedId((prev) => (prev === node.id ? null : node.id))}
+        onNodeDoubleClick={(_, node) => onOpenTaskLogs(node.id)}
+        onPaneClick={() => setSelectedId(null)}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background gap={22} size={1} />
+        <Controls showInteractive={false} />
+        {taskRuns.length >= 8 && (
+          <MiniMap
+            pannable
+            zoomable
+            style={{ width: 130, height: 80 }}
+            nodeColor={(n) => stateMeta((n.data as TaskNodeData)?.task?.state_type).color}
+            maskColor={theme === 'dark' ? 'rgba(7,11,20,0.65)' : 'rgba(241,245,249,0.65)'}
+          />
+        )}
+      </ReactFlow>
+    </div>
+  );
+}
+
+export function TaskDagCanvas({
+  taskRuns,
+  onOpenTaskLogs,
+}: {
+  taskRuns: TaskRun[];
+  onOpenTaskLogs: (taskId: string) => void;
+}) {
+  const { t } = useI18n();
+  const [direction, setDirection] = useState<DagDirection>('LR');
+  const [fullscreen, setFullscreen] = useState(false);
+
+  const hasEdges = useMemo(
+    () => taskRuns.some((tr) => Array.isArray(tr.upstream_task_run_ids) && tr.upstream_task_run_ids.length > 0),
+    [taskRuns]
+  );
+
+  if (!taskRuns.length) {
+    return (
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+        {t('drawer.noTasks')}
+      </div>
+    );
+  }
+
+  const toolbar = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="m-0 text-[11.5px] text-[var(--text-muted)]">{t('drawer.dagHint')}</p>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setDirection('LR')}
+          className={`rf-btn rf-btn-xs ${direction === 'LR' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
+        >
+          <ArrowRight className="h-3 w-3" />
+          <span>{t('drawer.layoutLR')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setDirection('TB')}
+          className={`rf-btn rf-btn-xs ${direction === 'TB' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
+        >
+          <ArrowDown className="h-3 w-3" />
+          <span>{t('drawer.layoutTB')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setFullscreen((f) => !f)}
+          className="rf-btn rf-btn-ghost rf-btn-xs"
+        >
+          {fullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+          <span>{fullscreen ? t('btn.exitFullscreen') : t('btn.fullscreen')}</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  if (fullscreen) {
+    return (
+      <div className="fixed inset-0 z-[75] flex flex-col gap-3 bg-[var(--bg)] p-4">
+        {toolbar}
+        <div className="min-h-0 flex-1">
+          <DagInner
+            taskRuns={taskRuns}
+            direction={direction}
+            onOpenTaskLogs={(id) => {
+              setFullscreen(false);
+              onOpenTaskLogs(id);
+            }}
+            heightClass="h-full"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      {toolbar}
+      <DagInner
+        taskRuns={taskRuns}
+        direction={direction}
+        onOpenTaskLogs={onOpenTaskLogs}
+        heightClass="h-[380px]"
+      />
+      {!hasEdges && (
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2 text-[11.5px] text-[var(--text-muted)]">
+          {t('drawer.noEdges')}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,489 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  api,
+  buildAuthHeaders,
+  loadStoredAuth,
+  saveStoredAuth,
+  setApiClientAuth,
+  setOnUnauthorized,
+} from '../lib/api';
+import { streamSse } from '../lib/sse';
+import type { AuthConfig, EventRecord, RouteId, StateType } from '../types/api';
+
+export type Theme = 'dark' | 'light';
+export type SseStatus = 'connecting' | 'live' | 'reconnecting' | 'paused' | 'error';
+
+export interface ToastItem {
+  id: number;
+  message: string;
+  kind: 'ok' | 'bad' | 'warn' | 'info';
+}
+
+export interface RunsNavPreset {
+  state_type?: StateType | '';
+  flow_id?: string;
+  deployment_id?: string;
+  work_pool_id?: string;
+  work_queue_id?: string;
+}
+
+const VALID_ROUTES = new Set<RouteId>([
+  'overview',
+  'runs',
+  'artifacts',
+  'logs',
+  'events',
+  'deployments',
+  'pools',
+  'concurrency',
+  'automations',
+  'blocks',
+  'variables',
+  'access',
+]);
+
+function parseHashRoute(): { route: RouteId; runId: string | null } {
+  const raw = (window.location.hash || '').replace(/^#/, '').trim();
+  if (!raw) return { route: 'overview', runId: null };
+  if (raw.startsWith('runs/')) {
+    const id = raw.slice(5).trim();
+    return { route: 'runs', runId: id || null };
+  }
+  if (VALID_ROUTES.has(raw as RouteId)) {
+    return { route: raw as RouteId, runId: null };
+  }
+  return { route: 'overview', runId: null };
+}
+
+function loadTheme(): Theme {
+  try {
+    const saved = localStorage.getItem('rf_theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore
+  }
+  return 'dark';
+}
+
+function loadRefreshMs(): number {
+  try {
+    const raw = localStorage.getItem('rf_refresh_ms');
+    const n = raw != null ? Number(raw) : 5000;
+    if ([0, 3000, 5000, 15000, 30000].includes(n)) return n;
+  } catch {
+    // ignore
+  }
+  return 5000;
+}
+
+interface WorkbenchContextValue {
+  theme: Theme;
+  toggleTheme: () => void;
+  auth: AuthConfig;
+  setAuth: (next: AuthConfig) => void;
+  refreshMs: number;
+  setRefreshMs: (ms: number) => void;
+  route: RouteId;
+  navigate: (route: RouteId, opts?: { runId?: string | null; runsPreset?: RunsNavPreset }) => void;
+  runsPreset: RunsNavPreset | null;
+  clearRunsPreset: () => void;
+  drawerRunId: string | null;
+  openRunDrawer: (runId: string) => void;
+  closeRunDrawer: () => void;
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
+  authModalOpen: boolean;
+  setAuthModalOpen: (open: boolean) => void;
+  metricsModalOpen: boolean;
+  setMetricsModalOpen: (open: boolean) => void;
+  webhookModalOpen: boolean;
+  setWebhookModalOpen: (open: boolean) => void;
+  selectedEventId: string | null;
+  setSelectedEventId: (id: string | null) => void;
+  liveEvents: EventRecord[];
+  clearLiveEvents: () => void;
+  eventsPaused: boolean;
+  toggleEventsPaused: () => void;
+  sseStatus: SseStatus;
+  toasts: ToastItem[];
+  toast: (message: string, kind?: ToastItem['kind']) => void;
+  dismissToast: (id: number) => void;
+  manualRefreshAll: () => void;
+}
+
+const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
+
+const SSE_URL =
+  document.documentElement.dataset.sseUrl || '/api/v1/events/stream';
+
+export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
+  const [theme, setTheme] = useState<Theme>(loadTheme);
+  const [auth, setAuthState] = useState<AuthConfig>(() => {
+    const loaded = loadStoredAuth();
+    setApiClientAuth(loaded);
+    return loaded;
+  });
+  const [refreshMs, setRefreshMsState] = useState<number>(loadRefreshMs);
+  const [route, setRoute] = useState<RouteId>(() => parseHashRoute().route);
+  const [drawerRunId, setDrawerRunId] = useState<string | null>(() => parseHashRoute().runId);
+  const [runsPreset, setRunsPreset] = useState<RunsNavPreset | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [metricsModalOpen, setMetricsModalOpen] = useState(false);
+  const [webhookModalOpen, setWebhookModalOpen] = useState(false);
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [liveEvents, setLiveEvents] = useState<EventRecord[]>([]);
+  const [eventsPaused, setEventsPaused] = useState(false);
+  const [sseStatus, setSseStatus] = useState<SseStatus>('connecting');
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [authVersion, setAuthVersion] = useState(0);
+
+  const toastSeqRef = useRef(1);
+  const authPromptedRef = useRef(false);
+  const drawerRunIdRef = useRef<string | null>(drawerRunId);
+  const eventsPausedRef = useRef(eventsPaused);
+  drawerRunIdRef.current = drawerRunId;
+  eventsPausedRef.current = eventsPaused;
+
+  const toast = useCallback((message: string, kind: ToastItem['kind'] = 'ok') => {
+    const id = toastSeqRef.current++;
+    setToasts((prev) => [...prev.slice(-4), { id, message, kind }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3400);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('rf_theme', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const setRefreshMs = useCallback((ms: number) => {
+    setRefreshMsState(ms);
+    try {
+      localStorage.setItem('rf_refresh_ms', String(ms));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setAuth = useCallback(
+    (next: AuthConfig) => {
+      setAuthState(next);
+      setApiClientAuth(next);
+      saveStoredAuth(next);
+      authPromptedRef.current = false;
+      setAuthVersion((v) => v + 1);
+      queryClient.invalidateQueries();
+    },
+    [queryClient]
+  );
+
+  useEffect(() => {
+    setOnUnauthorized(() => {
+      if (!authPromptedRef.current) {
+        authPromptedRef.current = true;
+        setAuthModalOpen(true);
+      }
+    });
+    return () => setOnUnauthorized(null);
+  }, []);
+
+  const navigate = useCallback(
+    (nextRoute: RouteId, opts?: { runId?: string | null; runsPreset?: RunsNavPreset }) => {
+      setRoute(nextRoute);
+      if (opts?.runsPreset) {
+        setRunsPreset(opts.runsPreset);
+      }
+      if (opts?.runId !== undefined) {
+        setDrawerRunId(opts.runId);
+      }
+      const nextHash = opts?.runId ? `#runs/${opts.runId}` : `#${nextRoute}`;
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, '', nextHash);
+      }
+    },
+    []
+  );
+
+  const openRunDrawer = useCallback((runId: string) => {
+    setDrawerRunId(runId);
+    const nextHash = `#runs/${runId}`;
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, []);
+
+  const closeRunDrawer = useCallback(() => {
+    setDrawerRunId(null);
+    const nextHash = `#${route}`;
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, [route]);
+
+  const clearRunsPreset = useCallback(() => setRunsPreset(null), []);
+  const clearLiveEvents = useCallback(() => {
+    setLiveEvents([]);
+    setSelectedEventId(null);
+  }, []);
+  const toggleEventsPaused = useCallback(() => setEventsPaused((p) => !p), []);
+
+  const manualRefreshAll = useCallback(() => {
+    queryClient.invalidateQueries();
+  }, [queryClient]);
+
+  useEffect(() => {
+    const onHash = () => {
+      const parsed = parseHashRoute();
+      setRoute(parsed.route);
+      if (parsed.runId) setDrawerRunId(parsed.runId);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // Global keyboard shortcuts: Ctrl/Cmd+K, /, r, Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = (target?.tagName || '').toLowerCase();
+      const typing =
+        tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(target?.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+        return;
+      }
+      if (!typing && e.key === '/') {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+        return;
+      }
+      if (!typing && e.key === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        manualRefreshAll();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (commandPaletteOpen) setCommandPaletteOpen(false);
+        else if (authModalOpen) setAuthModalOpen(false);
+        else if (metricsModalOpen) setMetricsModalOpen(false);
+        else if (webhookModalOpen) setWebhookModalOpen(false);
+        else if (drawerRunId) closeRunDrawer();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    authModalOpen,
+    closeRunDrawer,
+    commandPaletteOpen,
+    drawerRunId,
+    manualRefreshAll,
+    metricsModalOpen,
+    webhookModalOpen,
+  ]);
+
+  // Seed recent persisted events once per auth context so Overview & Events show data immediately
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listEvents({ limit: 50 })
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.events) || res.events.length === 0) return;
+        setLiveEvents((prev) => {
+          const seen = new Set(prev.map((e) => e.id));
+          const merged = [...prev];
+          for (const ev of res.events) {
+            if (!seen.has(ev.id)) {
+              seen.add(ev.id);
+              merged.push(ev);
+            }
+          }
+          return merged.slice(0, 300);
+        });
+      })
+      .catch(() => {
+        // ignore initial seed failures (e.g. unauthenticated before login)
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [auth, authVersion]);
+
+  // Global fetch-based SSE stream + debounced selective query invalidation
+  useEffect(() => {
+    const controller = new AbortController();
+    const pendingKeys = new Set<string>();
+    const pendingRunIds = new Set<string>();
+    let debounceTimer: number | null = null;
+
+    const flushInvalidations = () => {
+      debounceTimer = null;
+      for (const k of pendingKeys) {
+        queryClient.invalidateQueries({ queryKey: [k] });
+      }
+      for (const id of pendingRunIds) {
+        queryClient.invalidateQueries({ queryKey: ['flow-run', id] });
+        queryClient.invalidateQueries({ queryKey: ['flow-run-transitions', id] });
+      }
+      pendingKeys.clear();
+      pendingRunIds.clear();
+    };
+
+    const scheduleInvalidation = (ev: EventRecord) => {
+      if (ev.name.startsWith('rustflow.flow-run.')) {
+        pendingKeys.add('stats');
+        pendingKeys.add('flow-runs');
+        if (drawerRunIdRef.current && ev.resource_id === drawerRunIdRef.current) {
+          pendingRunIds.add(ev.resource_id);
+        }
+      } else if (ev.name.startsWith('rustflow.task-run.')) {
+        pendingKeys.add('stats');
+        if (drawerRunIdRef.current) {
+          pendingRunIds.add(drawerRunIdRef.current);
+        }
+      } else if (ev.name.startsWith('rustflow.worker.')) {
+        pendingKeys.add('workers');
+      } else if (ev.name.startsWith('rustflow.automation.')) {
+        pendingKeys.add('stats');
+        pendingKeys.add('automations');
+      } else if (ev.name.startsWith('rustflow.webhook.')) {
+        pendingKeys.add('stats');
+      }
+      if (pendingKeys.size > 0 || pendingRunIds.size > 0) {
+        if (debounceTimer == null) {
+          debounceTimer = window.setTimeout(flushInvalidations, 450);
+        }
+      }
+    };
+
+    setSseStatus('connecting');
+    void streamSse(SSE_URL, {
+      headers: buildAuthHeaders(auth),
+      signal: controller.signal,
+      onOpen: () => setSseStatus('live'),
+      onError: (_err, fatal) => {
+        if (fatal) {
+          setSseStatus('error');
+          if (!authPromptedRef.current) {
+            authPromptedRef.current = true;
+            setAuthModalOpen(true);
+          }
+        } else {
+          setSseStatus('reconnecting');
+        }
+      },
+      onMessage: (frame) => {
+        if (eventsPausedRef.current) return;
+        try {
+          const ev = JSON.parse(frame.data) as EventRecord;
+          if (!ev || !ev.id) return;
+          setLiveEvents((prev) => {
+            if (prev.some((x) => x.id === ev.id)) return prev;
+            return [ev, ...prev].slice(0, 300);
+          });
+          scheduleInvalidation(ev);
+        } catch {
+          // ignore malformed frames
+        }
+      },
+    });
+
+    return () => {
+      controller.abort();
+      if (debounceTimer != null) window.clearTimeout(debounceTimer);
+    };
+  }, [auth, authVersion, queryClient]);
+
+  const effectiveSseStatus: SseStatus = eventsPaused ? 'paused' : sseStatus;
+
+  const value = useMemo<WorkbenchContextValue>(
+    () => ({
+      theme,
+      toggleTheme,
+      auth,
+      setAuth,
+      refreshMs,
+      setRefreshMs,
+      route,
+      navigate,
+      runsPreset,
+      clearRunsPreset,
+      drawerRunId,
+      openRunDrawer,
+      closeRunDrawer,
+      commandPaletteOpen,
+      setCommandPaletteOpen,
+      authModalOpen,
+      setAuthModalOpen,
+      metricsModalOpen,
+      setMetricsModalOpen,
+      webhookModalOpen,
+      setWebhookModalOpen,
+      selectedEventId,
+      setSelectedEventId,
+      liveEvents,
+      clearLiveEvents,
+      eventsPaused,
+      toggleEventsPaused,
+      sseStatus: effectiveSseStatus,
+      toasts,
+      toast,
+      dismissToast,
+      manualRefreshAll,
+    }),
+    [
+      auth,
+      authModalOpen,
+      clearLiveEvents,
+      clearRunsPreset,
+      closeRunDrawer,
+      commandPaletteOpen,
+      dismissToast,
+      drawerRunId,
+      effectiveSseStatus,
+      eventsPaused,
+      liveEvents,
+      manualRefreshAll,
+      metricsModalOpen,
+      navigate,
+      openRunDrawer,
+      refreshMs,
+      route,
+      runsPreset,
+      selectedEventId,
+      setAuth,
+      setRefreshMs,
+      theme,
+      toast,
+      toasts,
+      toggleEventsPaused,
+      toggleTheme,
+      webhookModalOpen,
+    ]
+  );
+
+  return <WorkbenchContext.Provider value={value}>{children}</WorkbenchContext.Provider>;
+}
+
+export function useWorkbench(): WorkbenchContextValue {
+  const ctx = useContext(WorkbenchContext);
+  if (!ctx) throw new Error('useWorkbench must be used within WorkbenchProvider');
+  return ctx;
+}

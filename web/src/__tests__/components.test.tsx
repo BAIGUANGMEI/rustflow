@@ -1,0 +1,240 @@
+import React from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { I18nProvider } from '../i18n';
+import { WorkbenchProvider, useWorkbench } from '../context/WorkbenchContext';
+import { PullStepsBuilder } from '../components/forms/PullStepsBuilder';
+import { AutomationBuilder, AUTOMATION_PRESETS } from '../components/forms/AutomationBuilder';
+import { AuthModal } from '../components/GlobalModals';
+import { CommandPalette } from '../components/CommandPalette';
+import { ArtifactCard } from '../components/artifacts/ArtifactCard';
+import { FlowRunsView } from '../views/FlowRunsView';
+import type { ActionSpec, Artifact, PullStep, TriggerSpec } from '../types/api';
+
+function withProviders(ui: React.ReactNode) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <I18nProvider>
+        <WorkbenchProvider>{ui}</WorkbenchProvider>
+      </I18nProvider>
+    </QueryClientProvider>
+  );
+}
+
+function mockJsonFetch(routes: Record<string, unknown>) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/events/stream')) {
+      return new Response(new ReadableStream({ start() {} }), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }
+    for (const [pattern, body] of Object.entries(routes)) {
+      if (url.includes(pattern)) {
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+}
+
+describe('WebUI interactive components', () => {
+  it('PullStepsBuilder adds steps, reorders them, and syncs Raw JSON', () => {
+    const fetchSpy = mockJsonFetch({});
+    function Harness() {
+      const [steps, setSteps] = React.useState<PullStep[]>([]);
+      return <PullStepsBuilder steps={steps} onChange={setSteps} />;
+    }
+    withProviders(<Harness />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Git Clone/i }));
+    fireEvent.click(screen.getByRole('button', { name: /S3 Pull/i }));
+
+    const repoInput = screen.getByPlaceholderText('https://github.com/org/repo.git');
+    fireEvent.change(repoInput, { target: { value: 'https://github.com/acme/flows.git' } });
+
+    const moveUpButtons = screen.getAllByRole('button', { name: 'Move up' });
+    fireEvent.click(moveUpButtons[1]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Raw JSON' }));
+    const textarea = screen.getByLabelText('Pull steps JSON') as HTMLTextAreaElement;
+    const parsed = JSON.parse(textarea.value) as PullStep[];
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].kind).toBe('s3_pull');
+    expect(parsed[1].kind).toBe('git_clone');
+    expect((parsed[1] as { repository: string }).repository).toBe('https://github.com/acme/flows.git');
+    fetchSpy.mockRestore();
+  });
+
+  it('AutomationBuilder switches reactive/proactive trigger and adds actions', () => {
+    const fetchSpy = mockJsonFetch({});
+    function Harness() {
+      const [trigger, setTrigger] = React.useState<TriggerSpec>(AUTOMATION_PRESETS.reactive_failure.trigger);
+      const [actions, setActions] = React.useState<ActionSpec[]>(AUTOMATION_PRESETS.reactive_failure.actions);
+      return (
+        <AutomationBuilder
+          trigger={trigger}
+          actions={actions}
+          deployments={[]}
+          onChangeTrigger={setTrigger}
+          onChangeActions={setActions}
+        />
+      );
+    }
+    withProviders(<Harness />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Proactive/i }));
+    expect(screen.getByText('After Event Prefix')).toBeInTheDocument();
+    expect(screen.getByText('Expect Event Prefix')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Action/i }));
+    expect(screen.getByText(/DO \(2\)/)).toBeInTheDocument();
+    fetchSpy.mockRestore();
+  });
+
+  it('AuthModal saves Basic Auth credentials and workspace into localStorage', () => {
+    const fetchSpy = mockJsonFetch({});
+    function Opener() {
+      const { setAuthModalOpen, auth } = useWorkbench();
+      return (
+        <>
+          <button type="button" onClick={() => setAuthModalOpen(true)}>open-auth</button>
+          <span data-testid="auth-mode">{auth.mode}</span>
+          <AuthModal />
+        </>
+      );
+    }
+    localStorage.clear();
+    withProviders(<Opener />);
+
+    fireEvent.click(screen.getByText('open-auth'));
+    fireEvent.click(screen.getByRole('button', { name: 'Basic Auth' }));
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'alice' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 's3cr3t' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /Workspace/i }), { target: { value: 'prod' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Reconnect' }));
+
+    expect(screen.getByTestId('auth-mode')).toHaveTextContent('basic');
+    const saved = JSON.parse(localStorage.getItem('rf_auth_config') || '{}');
+    expect(saved).toMatchObject({ mode: 'basic', username: 'alice', password: 's3cr3t', workspace: 'prod' });
+    fetchSpy.mockRestore();
+  });
+
+  it('CommandPalette filters navigation items and executes selection with Enter', async () => {
+    const fetchSpy = mockJsonFetch({
+      '/api/v1/flows': { flows: [] },
+      '/api/v1/deployments': { deployments: [] },
+      '/api/v1/flow-runs': { flow_runs: [] },
+      '/api/v1/work-pools': { work_pools: [] },
+      '/api/v1/blocks': { blocks: [] },
+    });
+    function Harness() {
+      const { setCommandPaletteOpen, route } = useWorkbench();
+      return (
+        <>
+          <button type="button" onClick={() => setCommandPaletteOpen(true)}>open-cmd</button>
+          <span data-testid="route">{route}</span>
+          <CommandPalette />
+        </>
+      );
+    }
+    withProviders(<Harness />);
+    fireEvent.click(screen.getByText('open-cmd'));
+    const input = await screen.findByPlaceholderText(/Type a command/);
+    fireEvent.change(input, { target: { value: 'artifacts' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('artifacts'));
+    fetchSpy.mockRestore();
+  });
+
+  it('ArtifactCard renders markdown, table, progress, link, and json kinds cleanly', () => {
+    const fetchSpy = mockJsonFetch({});
+    const base = {
+      flow_run_id: 'fr-123',
+      task_run_id: null,
+      description: 'desc',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    const arts: Artifact[] = [
+      { ...base, id: '1', key: 'md', kind: 'markdown', data: { markdown: '## Hello\n\n`code`' } },
+      { ...base, id: '2', key: 'tbl', kind: 'table', data: [{ colA: 'v1', colB: 99 }] },
+      { ...base, id: '3', key: 'prog', kind: 'progress', data: { progress: 72.5, description: 'loading' } },
+      { ...base, id: '4', key: 'lnk', kind: 'link', data: { link: 'https://example.com', link_text: 'Report' } },
+      { ...base, id: '5', key: 'jsn', kind: 'json', data: { ok: true } },
+    ];
+    withProviders(
+      <div>
+        {arts.map((a) => (
+          <ArtifactCard key={a.id} artifact={a} />
+        ))}
+      </div>
+    );
+    expect(screen.getByText('Hello')).toBeInTheDocument();
+    expect(screen.getByText('v1')).toBeInTheDocument();
+    expect(screen.getByText('72.5%')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Report/ })).toHaveAttribute('href', 'https://example.com');
+    expect(screen.getByText(/"ok": true/)).toBeInTheDocument();
+    fetchSpy.mockRestore();
+  });
+
+  it('FlowRunsView sends deployment/pool filters and executes bulk cancel on selected active runs', async () => {
+    const run1 = {
+      id: 'run-1',
+      flow_id: 'f-1',
+      deployment_id: 'd-1',
+      work_pool_id: 'p-1',
+      work_queue_id: null,
+      parent_task_run_id: null,
+      root_flow_run_id: null,
+      name: 'active-etl',
+      state_type: 'running',
+      state_name: 'Running',
+      state_message: null,
+      state_data_ref: null,
+      state_details: {},
+      parameters: {},
+      idempotency_key: null,
+      scheduled_start_time: null,
+      start_time: '2026-01-01T00:00:00Z',
+      end_time: null,
+      version: 1,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    const fetchSpy = mockJsonFetch({
+      '/api/v1/flows': { flows: [{ id: 'f-1', namespace: 'core', name: 'etl', labels: {}, created_at: '', updated_at: '' }] },
+      '/api/v1/deployments': { deployments: [{ id: 'd-1', name: 'daily-etl', flow_id: 'f-1', work_pool_id: 'p-1', work_queue_id: null, schedule: null, schedules: [], parameters: {}, parameter_schema: {}, concurrency_limit: null, collision_strategy: 'enqueue', entrypoint: null, working_dir: null, pull_steps: [], paused: false, version: 1, created_at: '', updated_at: '' }] },
+      '/api/v1/work-pools': { work_pools: [{ id: 'p-1', name: 'default-pool', pool_type: 'process', base_job_template: {}, paused: false, created_at: '', updated_at: '' }] },
+      '/api/v1/flow-runs/run-1/cancel': { flow_run: { ...run1, state_type: 'cancelling' } },
+      '/api/v1/flow-runs': { flow_runs: [run1] },
+    });
+
+    withProviders(<FlowRunsView />);
+    await screen.findByText('active-etl');
+
+    fireEvent.change(screen.getByLabelText('Deployment'), { target: { value: 'd-1' } });
+    await waitFor(() => {
+      const calls = fetchSpy.mock.calls.map((c) => String(c[0]));
+      expect(calls.some((u) => u.includes('deployment_id=d-1'))).toBe(true);
+    });
+
+    fireEvent.click(screen.getByLabelText('Select run active-etl'));
+    fireEvent.click(screen.getByRole('button', { name: /Cancel Selected/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Cancel Selected \(1\)/i }));
+
+    await waitFor(() => {
+      const calls = fetchSpy.mock.calls.map((c) => String(c[0]));
+      expect(calls.some((u) => u.includes('/api/v1/flow-runs/run-1/cancel'))).toBe(true);
+    });
+
+    fetchSpy.mockRestore();
+  });
+});
