@@ -14,14 +14,16 @@ import functools
 import inspect
 import json
 import os
+import sys
 import threading
 import time
 import types
 import typing
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, TypeVar
 
 from . import _native
@@ -30,12 +32,14 @@ from .context import (
     FlowRunContext,
     TaskFuture,
     TaskRunContext,
+    _attach_flow_override,
     _current_flow,
     _current_task,
     _pending_task_meta,
 )
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
 from .results import LocalResultStore, ResultStore, default_result_store
+from .runner import attach_logging_bridge, coerce_flow_parameters
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -251,33 +255,210 @@ def _http_json(
         raise RustflowError(f"HTTP {method} {url} failed ({exc.code}): {raw}") from exc
 
 
+def _infer_entrypoint(fn: Any) -> tuple[Optional[str], Optional[str]]:
+    unwrapped = inspect.unwrap(fn)
+    qualname = getattr(unwrapped, "__qualname__", "")
+    if not qualname or "<locals>" in qualname:
+        return None, None
+    try:
+        source_file = inspect.getsourcefile(unwrapped)
+    except (TypeError, OSError):
+        return None, None
+    if not source_file:
+        return None, None
+    path = Path(source_file).resolve()
+    return f"{path}:{qualname}", str(path.parent)
+
+
+def _normalize_schedules(
+    *,
+    cron: Optional[str],
+    interval: Optional[int],
+    rrule: Optional[str],
+    schedules: Optional[list[dict[str, Any]]],
+    timezone_name: str,
+) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+    schedule_list: list[dict[str, Any]] = list(schedules) if schedules else []
+    schedule: Optional[dict[str, Any]] = None
+    if not schedule_list:
+        if cron:
+            schedule = {"kind": "cron", "expression": cron, "timezone": timezone_name}
+        elif interval is not None:
+            schedule = {"kind": "interval", "seconds": int(interval), "anchor_time": None}
+        elif rrule:
+            schedule = {"kind": "rrule", "rrule": rrule, "timezone": timezone_name}
+        if schedule is not None:
+            schedule_list = [schedule]
+    else:
+        schedule = schedule_list[0]
+    return schedule, schedule_list
+
+
+def _register_deployment(
+    *,
+    endpoint: str,
+    token: Optional[str],
+    namespace: str,
+    flow_name: str,
+    deployment_name: str,
+    param_schema: dict[str, Any],
+    cron: Optional[str],
+    interval: Optional[int],
+    rrule: Optional[str],
+    schedules: Optional[list[dict[str, Any]]],
+    timezone_name: str,
+    parameters: Optional[dict[str, Any]],
+    work_pool: Optional[str],
+    work_pool_type: Optional[str],
+    image: Optional[str],
+    work_queue: Optional[str],
+    concurrency_limit: Optional[int],
+    collision_strategy: str,
+    entrypoint: Optional[str],
+    working_dir: Optional[str],
+    paused: bool,
+) -> tuple[dict[str, Any], Optional[str], Optional[str]]:
+    _, flow_resp = _http_json(
+        "POST",
+        f"{endpoint}/api/v1/flows",
+        token,
+        body={"namespace": namespace, "name": flow_name, "labels": {}},
+    )
+    flow_id = flow_resp["flow"]["id"]
+
+    work_pool_id: Optional[str] = None
+    work_queue_id: Optional[str] = None
+    if work_pool:
+        _, pools_resp = _http_json("GET", f"{endpoint}/api/v1/work-pools?limit=200", token)
+        existing_pool = next(
+            (p for p in pools_resp.get("work_pools", []) if p["name"] == work_pool),
+            None,
+        )
+        if existing_pool is not None:
+            work_pool_id = existing_pool["id"]
+        else:
+            resolved_type = work_pool_type or ("docker" if image else "process")
+            if resolved_type == "process":
+                tpl: dict[str, Any] = {
+                    "command": [sys.executable, "-m", "rustflow", "execute"],
+                }
+            else:
+                tpl = {
+                    "command": ["python", "-m", "rustflow", "execute"],
+                }
+                if image:
+                    tpl["image"] = image
+            _, pool_resp = _http_json(
+                "POST",
+                f"{endpoint}/api/v1/work-pools",
+                token,
+                body={
+                    "name": work_pool,
+                    "pool_type": resolved_type,
+                    "base_job_template": tpl,
+                    "paused": False,
+                },
+            )
+            work_pool_id = pool_resp["work_pool"]["id"]
+
+        if work_queue:
+            _, q_resp = _http_json(
+                "POST",
+                f"{endpoint}/api/v1/work-pools/{work_pool_id}/queues",
+                token,
+                body={"name": work_queue, "priority": 1, "paused": False},
+            )
+            work_queue_id = q_resp["work_queue"]["id"]
+
+    schedule, schedule_list = _normalize_schedules(
+        cron=cron,
+        interval=interval,
+        rrule=rrule,
+        schedules=schedules,
+        timezone_name=timezone_name,
+    )
+    _, dep_resp = _http_json(
+        "POST",
+        f"{endpoint}/api/v1/deployments",
+        token,
+        body={
+            "flow_id": flow_id,
+            "work_pool_id": work_pool_id,
+            "work_queue_id": work_queue_id,
+            "name": deployment_name,
+            "schedule": schedule,
+            "schedules": schedule_list,
+            "parameters": parameters or {},
+            "parameter_schema": param_schema,
+            "concurrency_limit": concurrency_limit,
+            "collision_strategy": collision_strategy,
+            "entrypoint": entrypoint,
+            "working_dir": working_dir,
+            "paused": paused,
+        },
+    )
+    return dep_resp["deployment"], work_pool_id, work_queue_id
+
+
 def _start_session(
+    fn: Callable[..., Any],
     flow_name: str,
     namespace: str,
     api_url: Optional[str],
     api_key: Optional[str],
+    args: tuple[Any, ...],
     kwargs: dict[str, Any],
     result_store: Optional[ResultStore],
     max_workers: int,
-) -> tuple[Any, FlowRunContext, contextvars.Token[Optional[FlowRunContext]], ThreadPoolExecutor]:
-    endpoint = api_url or os.environ.get("RUSTFLOW_API_URL") or DEFAULT_API_URL
-    token = api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
+) -> tuple[
+    Any,
+    FlowRunContext,
+    contextvars.Token[Optional[FlowRunContext]],
+    contextvars.Token[Optional[tuple[str, str, Optional[str], Optional[str]]]],
+    ThreadPoolExecutor,
+    dict[str, Any],
+]:
     parent_flow = _current_flow.get()
     parent_task = _current_task.get()
+    override = _attach_flow_override.get()
 
     if parent_flow is not None:
+        endpoint = api_url or parent_flow.api_url or os.environ.get("RUSTFLOW_API_URL") or DEFAULT_API_URL
+        token = api_key if api_key is not None else parent_flow.api_key
         attach_id = None
         parent_task_run_id = parent_task.task_run_id if parent_task is not None else None
         root_flow_run_id = parent_flow.root_flow_run_id
         parameters_json = json.dumps(kwargs, default=str)
+        effective_kwargs = kwargs
     else:
-        attach_id = os.environ.get("RUSTFLOW_FLOW_RUN_ID")
+        if override is not None:
+            attach_id, endpoint, token_ov, params_ov = override
+            endpoint = endpoint or api_url or os.environ.get("RUSTFLOW_API_URL") or DEFAULT_API_URL
+            token = token_ov if token_ov is not None else (
+                api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
+            )
+            parameters_json = params_ov if params_ov is not None else (
+                os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or json.dumps(kwargs, default=str)
+            )
+        else:
+            endpoint = api_url or os.environ.get("RUSTFLOW_API_URL") or DEFAULT_API_URL
+            token = api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
+            attach_id = os.environ.get("RUSTFLOW_FLOW_RUN_ID")
+            parameters_json = os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or json.dumps(
+                kwargs, default=str
+            )
         parent_task_run_id = None
         root_flow_run_id = None
-        parameters_json = os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or json.dumps(
-            kwargs, default=str
-        )
+        effective_kwargs = kwargs
+        if attach_id and not args and not kwargs:
+            try:
+                parsed = json.loads(parameters_json) if parameters_json else {}
+            except json.JSONDecodeError:
+                parsed = {}
+            if isinstance(parsed, dict):
+                effective_kwargs = coerce_flow_parameters(fn, parsed)
 
+    clean_token = token.strip() if token and token.strip() else None
     session = _native.NativeFlowSession.start(
         endpoint=endpoint,
         namespace=namespace,
@@ -287,7 +468,7 @@ def _start_session(
         attach_flow_run_id=attach_id,
         parent_task_run_id=parent_task_run_id,
         root_flow_run_id=root_flow_run_id,
-        api_key=(token.strip() if token and token.strip() else None),
+        api_key=clean_token,
     )
 
     resolved_store = (
@@ -301,12 +482,14 @@ def _start_session(
         flow_run_id=session.flow_run_id,
         root_flow_run_id=root_flow_run_id or session.flow_run_id,
         api_url=endpoint,
-        api_key=(token.strip() if token and token.strip() else None),
+        api_key=clean_token,
         result_store=resolved_store,
         executor=executor,
     )
     ctx_token = _current_flow.set(flow_ctx)
-    return session, flow_ctx, ctx_token, executor
+    # Clear override while executing the flow body so nested subflows create their own child runs.
+    override_token = _attach_flow_override.set(None)
+    return session, flow_ctx, ctx_token, override_token, executor, effective_kwargs
 
 
 def flow(
@@ -327,11 +510,12 @@ def flow(
 
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                session, _ctx, ctx_token, executor = _start_session(
-                    flow_name, namespace, api_url, api_key, kwargs, result_store, max_workers
+                session, _ctx, ctx_token, ov_token, executor, call_kwargs = _start_session(
+                    fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers
                 )
                 try:
-                    result = await fn(*args, **kwargs)
+                    with attach_logging_bridge():
+                        result = await fn(*args, **call_kwargs)
                 except FlowCancelledError as exc:
                     session.finish("cancelled", str(exc))
                     raise
@@ -349,6 +533,7 @@ def flow(
                     return result
                 finally:
                     executor.shutdown(wait=True)
+                    _attach_flow_override.reset(ov_token)
                     _current_flow.reset(ctx_token)
 
             wrapper: Any = async_wrapper
@@ -356,11 +541,12 @@ def flow(
 
             @functools.wraps(fn)
             def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-                session, _ctx, ctx_token, executor = _start_session(
-                    flow_name, namespace, api_url, api_key, kwargs, result_store, max_workers
+                session, _ctx, ctx_token, ov_token, executor, call_kwargs = _start_session(
+                    fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers
                 )
                 try:
-                    result = fn(*args, **kwargs)
+                    with attach_logging_bridge():
+                        result = fn(*args, **call_kwargs)
                 except FlowCancelledError as exc:
                     session.finish("cancelled", str(exc))
                     raise
@@ -378,9 +564,78 @@ def flow(
                     return result
                 finally:
                     executor.shutdown(wait=True)
+                    _attach_flow_override.reset(ov_token)
                     _current_flow.reset(ctx_token)
 
             wrapper = sync_wrapper
+
+        def deploy(
+            deployment_name: str,
+            *,
+            work_pool: str,
+            work_pool_type: Optional[str] = None,
+            image: Optional[str] = None,
+            work_queue: Optional[str] = None,
+            cron: Optional[str] = None,
+            interval: Optional[int] = None,
+            rrule: Optional[str] = None,
+            schedules: Optional[list[dict[str, Any]]] = None,
+            timezone_name: str = "UTC",
+            parameters: Optional[dict[str, Any]] = None,
+            concurrency_limit: Optional[int] = None,
+            collision_strategy: str = "enqueue",
+            entrypoint: Optional[str] = None,
+            working_dir: Optional[str] = None,
+            paused: bool = False,
+            deploy_api_url: Optional[str] = None,
+            deploy_api_key: Optional[str] = None,
+        ) -> dict[str, Any]:
+            """Registers this flow as a worker-managed deployment and exits immediately."""
+            endpoint = (
+                deploy_api_url
+                or api_url
+                or os.environ.get("RUSTFLOW_API_URL")
+                or DEFAULT_API_URL
+            ).rstrip("/")
+            token = (
+                deploy_api_key
+                if deploy_api_key is not None
+                else (api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY"))
+            )
+            token = token.strip() if token and token.strip() else None
+
+            inferred_ep, inferred_wd = _infer_entrypoint(fn)
+            resolved_ep = entrypoint or inferred_ep
+            resolved_wd = working_dir or inferred_wd
+            if not resolved_ep:
+                raise RustflowError(
+                    "cannot infer entrypoint for local/closure flow; pass entrypoint='path/to/file.py:flow_fn'"
+                )
+
+            dep, _pool_id, _queue_id = _register_deployment(
+                endpoint=endpoint,
+                token=token,
+                namespace=namespace,
+                flow_name=flow_name,
+                deployment_name=deployment_name,
+                param_schema=param_schema,
+                cron=cron,
+                interval=interval,
+                rrule=rrule,
+                schedules=schedules,
+                timezone_name=timezone_name,
+                parameters=parameters,
+                work_pool=work_pool,
+                work_pool_type=work_pool_type,
+                image=image,
+                work_queue=work_queue,
+                concurrency_limit=concurrency_limit,
+                collision_strategy=collision_strategy,
+                entrypoint=resolved_ep,
+                working_dir=resolved_wd,
+                paused=paused,
+            )
+            return dep
 
         def serve(
             deployment_name: str,
@@ -396,12 +651,16 @@ def flow(
             concurrency_limit: Optional[int] = None,
             collision_strategy: str = "enqueue",
             poll_interval: float = 0.5,
+            max_concurrent: int = 4,
+            worker_name: Optional[str] = None,
+            entrypoint: Optional[str] = None,
+            working_dir: Optional[str] = None,
             serve_api_url: Optional[str] = None,
             serve_api_key: Optional[str] = None,
             stop_event: Optional[threading.Event] = None,
             max_runs: Optional[int] = None,
         ) -> int:
-            """Registers this flow as a deployment (with parameter_schema) and executes runs in-process."""
+            """Registers this flow (no bootstrap run) and atomically claims/executes runs via WorkerService."""
             endpoint = (
                 serve_api_url
                 or api_url
@@ -415,160 +674,120 @@ def flow(
             )
             token = token.strip() if token and token.strip() else None
 
-            # Ensure flow exists by finding/upserting via HTTP or native client.
-            tmp_session = _native.NativeFlowSession.start(
+            pool_name = work_pool or f"serve-{namespace}-{flow_name}-{deployment_name}"
+            inferred_ep, inferred_wd = _infer_entrypoint(fn)
+            resolved_ep = entrypoint or inferred_ep
+            resolved_wd = working_dir or inferred_wd
+
+            _register_deployment(
                 endpoint=endpoint,
+                token=token,
                 namespace=namespace,
                 flow_name=flow_name,
-                run_name=f"{flow_name}-serve-bootstrap",
-                parameters_json="{}",
+                deployment_name=deployment_name,
+                param_schema=param_schema,
+                cron=cron,
+                interval=interval,
+                rrule=rrule,
+                schedules=schedules,
+                timezone_name=timezone_name,
+                parameters=parameters,
+                work_pool=pool_name,
+                work_pool_type="process",
+                image=None,
+                work_queue=work_queue,
+                concurrency_limit=concurrency_limit,
+                collision_strategy=collision_strategy,
+                entrypoint=resolved_ep,
+                working_dir=resolved_wd,
+                paused=False,
+            )
+
+            resolved_worker_name = worker_name or f"serve-{os.getpid()}-{threading.get_ident()}"
+            worker = _native.NativeWorkerClient.connect_and_register(
+                endpoint=endpoint,
+                work_pool_name=pool_name,
+                worker_name=resolved_worker_name,
+                metadata_json=json.dumps({"mode": "serve", "max_concurrent": max_concurrent}),
                 api_key=token,
             )
-            # Immediately mark bootstrap run completed or fetch flow_id via /api/v1/flows.
-            tmp_session.finish("completed", "serve bootstrap")
+            hb_interval = max(0.5, worker.heartbeat_interval_ms / 1000.0)
+            last_hb = 0.0
+            concurrency = max(1, max_concurrent)
+            submitted = 0
+            in_flight: list[Future[None]] = []
 
-            _, flows_resp = _http_json("GET", f"{endpoint}/api/v1/flows?limit=200", token)
-            matched_flow = next(
-                (
-                    item
-                    for item in flows_resp.get("flows", [])
-                    if item["namespace"] == namespace and item["name"] == flow_name
-                ),
-                None,
-            )
-            if matched_flow is None:
-                raise RustflowError(f"failed to locate registered flow {namespace}/{flow_name}")
-            flow_id = matched_flow["id"]
+            def _run_assignment(item: dict[str, Any]) -> None:
+                run_id = item["flow_run_id"]
+                params_json = item.get("parameters_json") or "{}"
+                try:
+                    raw_params = json.loads(params_json)
+                except json.JSONDecodeError:
+                    raw_params = {}
+                call_kwargs = coerce_flow_parameters(fn, raw_params)
+                ov_tok = _attach_flow_override.set((run_id, endpoint, token, params_json))
+                try:
+                    if inspect.iscoroutinefunction(fn):
+                        asyncio.run(wrapper(**call_kwargs))
+                    else:
+                        wrapper(**call_kwargs)
+                except BaseException as exc:
+                    try:
+                        worker.report_infra_event(run_id, "process_failed", str(exc))
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        worker.report_infra_event(run_id, "process_exited", "serve completed")
+                    except Exception:
+                        pass
+                finally:
+                    _attach_flow_override.reset(ov_tok)
 
-            work_pool_id = None
-            work_queue_id = None
-            if work_pool:
-                _, pool_resp = _http_json(
-                    "POST",
-                    f"{endpoint}/api/v1/work-pools",
-                    token,
-                    body={
-                        "name": work_pool,
-                        "pool_type": "process",
-                        "base_job_template": {"command": ["python", "-m", "rustflow"]},
-                        "paused": False,
-                    },
-                )
-                work_pool_id = pool_resp["work_pool"]["id"]
-                if work_queue:
-                    _, q_resp = _http_json(
-                        "POST",
-                        f"{endpoint}/api/v1/work-pools/{work_pool_id}/queues",
-                        token,
-                        body={"name": work_queue, "priority": 1, "paused": False},
-                    )
-                    work_queue_id = q_resp["work_queue"]["id"]
-
-            schedule_list: list[dict[str, Any]] = list(schedules) if schedules else []
-            schedule: Optional[dict[str, Any]] = None
-            if not schedule_list:
-                if cron:
-                    schedule = {"kind": "cron", "expression": cron, "timezone": timezone_name}
-                elif interval is not None:
-                    schedule = {"kind": "interval", "seconds": int(interval), "anchor_time": None}
-                elif rrule:
-                    schedule = {"kind": "rrule", "rrule": rrule, "timezone": timezone_name}
-                if schedule is not None:
-                    schedule_list = [schedule]
-            else:
-                schedule = schedule_list[0]
-
-            _, dep_resp = _http_json(
-                "POST",
-                f"{endpoint}/api/v1/deployments",
-                token,
-                body={
-                    "flow_id": flow_id,
-                    "work_pool_id": work_pool_id,
-                    "work_queue_id": work_queue_id,
-                    "name": deployment_name,
-                    "schedule": schedule,
-                    "schedules": schedule_list,
-                    "parameters": parameters or {},
-                    "parameter_schema": param_schema,
-                    "concurrency_limit": concurrency_limit,
-                    "collision_strategy": collision_strategy,
-                    "paused": False,
-                },
-            )
-            deployment_id = dep_resp["deployment"]["id"]
-
-            executed = 0
-            seen_ids: set[str] = set()
-            try:
-                while True:
-                    if stop_event is not None and stop_event.is_set():
-                        break
-                    if max_runs is not None and executed >= max_runs:
-                        break
-
-                    _, runs_resp = _http_json(
-                        "GET",
-                        f"{endpoint}/api/v1/flow-runs?flow_id={flow_id}&state_type=scheduled&limit=50",
-                        token,
-                    )
-                    now_utc = datetime.now(timezone.utc)
-                    due_runs = []
-                    for item in runs_resp.get("flow_runs", []):
-                        if item.get("deployment_id") != deployment_id or item["id"] in seen_ids:
-                            continue
-                        sched_raw = item.get("scheduled_start_time")
-                        if sched_raw:
-                            dt = datetime.fromisoformat(sched_raw.replace("Z", "+00:00"))
-                            if dt.tzinfo is None:
-                                dt = dt.replace(tzinfo=timezone.utc)
-                            if dt > now_utc:
-                                continue
-                        due_runs.append(item)
-
-                    for run_item in due_runs:
-                        run_id = run_item["id"]
-                        seen_ids.add(run_id)
-                        run_params = run_item.get("parameters") or {}
-                        prev_api = os.environ.get("RUSTFLOW_API_URL")
-                        prev_run = os.environ.get("RUSTFLOW_FLOW_RUN_ID")
-                        prev_params = os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS")
-                        os.environ["RUSTFLOW_API_URL"] = endpoint
-                        os.environ["RUSTFLOW_FLOW_RUN_ID"] = run_id
-                        os.environ["RUSTFLOW_FLOW_RUN_PARAMETERS"] = json.dumps(run_params)
-                        try:
-                            if inspect.iscoroutinefunction(fn):
-                                asyncio.run(wrapper(**run_params))
-                            else:
-                                wrapper(**run_params)
-                        except BaseException:
-                            pass
-                        finally:
-                            if prev_api is None:
-                                os.environ.pop("RUSTFLOW_API_URL", None)
-                            else:
-                                os.environ["RUSTFLOW_API_URL"] = prev_api
-                            if prev_run is None:
-                                os.environ.pop("RUSTFLOW_FLOW_RUN_ID", None)
-                            else:
-                                os.environ["RUSTFLOW_FLOW_RUN_ID"] = prev_run
-                            if prev_params is None:
-                                os.environ.pop("RUSTFLOW_FLOW_RUN_PARAMETERS", None)
-                            else:
-                                os.environ["RUSTFLOW_FLOW_RUN_PARAMETERS"] = prev_params
-                        executed += 1
-                        if max_runs is not None and executed >= max_runs:
+            with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                try:
+                    while True:
+                        in_flight = [f for f in in_flight if not f.done()]
+                        if stop_event is not None and stop_event.is_set():
+                            break
+                        if max_runs is not None and submitted >= max_runs:
                             break
 
-                    if stop_event is not None:
-                        stop_event.wait(timeout=poll_interval)
-                    else:
-                        time.sleep(poll_interval)
-            except KeyboardInterrupt:
-                pass
-            return executed
+                        now_mono = time.monotonic()
+                        if now_mono - last_hb >= hb_interval:
+                            try:
+                                worker.heartbeat("online", len(in_flight))
+                            except Exception:
+                                pass
+                            last_hb = now_mono
+
+                        available = concurrency - len(in_flight)
+                        if max_runs is not None:
+                            available = min(available, max_runs - submitted)
+
+                        if available > 0:
+                            raw_assignments = worker.poll_work(limit=available)
+                            for raw in raw_assignments:
+                                item = json.loads(raw)
+                                in_flight.append(pool.submit(_run_assignment, item))
+                                submitted += 1
+                                if max_runs is not None and submitted >= max_runs:
+                                    break
+                            if raw_assignments:
+                                continue
+
+                        if stop_event is not None:
+                            stop_event.wait(timeout=poll_interval)
+                        else:
+                            time.sleep(poll_interval)
+                except KeyboardInterrupt:
+                    pass
+                for fut in in_flight:
+                    fut.result()
+            return submitted
 
         wrapper.parameter_schema = param_schema
+        wrapper.deploy = deploy
         wrapper.serve = serve
         return wrapper  # type: ignore[return-value]
 

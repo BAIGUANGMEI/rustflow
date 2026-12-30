@@ -1,0 +1,215 @@
+"""Entrypoint loader, parameter coercion, stdlib logging bridge, and execution runner."""
+
+from __future__ import annotations
+
+import asyncio
+import enum
+import importlib
+import importlib.util
+import inspect
+import json
+import logging
+import os
+import sys
+import typing
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+from .context import _attach_flow_override, _current_flow, _current_task
+from .exceptions import RustflowError
+
+
+class RustflowLogHandler(logging.Handler):
+    """Forwards standard Python `logging` records to the active rustflow run log stream."""
+
+    _LEVEL_MAP = {
+        "WARNING": "WARN",
+        "CRITICAL": "ERROR",
+        "FATAL": "ERROR",
+    }
+
+    def emit(self, record: logging.LogRecord) -> None:
+        task_ctx = _current_task.get()
+        flow_ctx = _current_flow.get()
+        if task_ctx is not None:
+            session = task_ctx.session
+            task_run_id: Optional[str] = task_ctx.task_run_id
+        elif flow_ctx is not None:
+            session = flow_ctx.session
+            task_run_id = None
+        else:
+            return
+        try:
+            level = self._LEVEL_MAP.get(record.levelname.upper(), record.levelname.upper())
+            message = self.format(record)
+            session.emit_log(level, record.name, message, task_run_id)
+        except Exception:
+            # Never break flow execution because of logging handler failures.
+            pass
+
+
+@contextmanager
+def attach_logging_bridge(level: int = logging.INFO) -> Iterator[Optional[RustflowLogHandler]]:
+    """Temporarily attaches a `RustflowLogHandler` to the root Python logger (idempotent)."""
+    root = logging.getLogger()
+    if any(isinstance(h, RustflowLogHandler) for h in root.handlers):
+        yield None
+        return
+    handler = RustflowLogHandler()
+    handler.setLevel(level)
+    prev_level = root.level
+    if root.level == logging.NOTSET or root.level > level:
+        root.setLevel(level)
+    root.addHandler(handler)
+    try:
+        yield handler
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(prev_level)
+
+
+def parse_entrypoint(entrypoint: str) -> tuple[str, str]:
+    """Splits `<path-or-module>:<attr>` on the LAST colon so Windows drive letters work."""
+    raw = entrypoint.strip()
+    if ":" not in raw:
+        raise RustflowError(
+            f"invalid entrypoint `{entrypoint}` (expected `path/to/file.py:flow_fn` or `pkg.mod:flow_fn`)"
+        )
+    target, attr = raw.rsplit(":", 1)
+    target = target.strip()
+    attr = attr.strip()
+    if not target or not attr:
+        raise RustflowError(
+            f"invalid entrypoint `{entrypoint}` (target and attribute must not be empty)"
+        )
+    return target, attr
+
+
+def load_flow_from_entrypoint(entrypoint: str, working_dir: Optional[str] = None) -> Any:
+    """Loads a `@flow` callable from a file path or dotted Python module entrypoint."""
+    target, attr = parse_entrypoint(entrypoint)
+    base_dir = Path(working_dir).resolve() if working_dir else Path.cwd().resolve()
+
+    if str(base_dir) not in sys.path:
+        sys.path.insert(0, str(base_dir))
+
+    is_file = target.endswith(".py") or "/" in target or "\\" in target
+    if is_file:
+        path = Path(target)
+        if not path.is_absolute():
+            path = (base_dir / path).resolve()
+        if not path.exists():
+            raise RustflowError(f"entrypoint file not found: {path}")
+        parent = str(path.parent)
+        if parent not in sys.path:
+            sys.path.insert(0, parent)
+        module_name = f"_rustflow_ep_{abs(hash(str(path)))}"
+        spec = importlib.util.spec_from_file_location(module_name, path)
+        if spec is None or spec.loader is None:
+            raise RustflowError(f"failed to load Python module spec from {path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        spec.loader.exec_module(module)
+    else:
+        module = importlib.import_module(target)
+
+    if not hasattr(module, attr):
+        raise RustflowError(f"entrypoint attribute `{attr}` not found in `{target}`")
+    return getattr(module, attr)
+
+
+def _coerce_value(value: Any, annotation: Any) -> Any:
+    if value is None or annotation is inspect.Parameter.empty:
+        return value
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    if origin is typing.Union:
+        non_none = [a for a in args if a is not type(None)]
+        if len(non_none) == 1:
+            return _coerce_value(value, non_none[0])
+        return value
+    if inspect.isclass(annotation):
+        if issubclass(annotation, enum.Enum) and not isinstance(value, annotation):
+            try:
+                return annotation(value)
+            except Exception:
+                return value
+        if hasattr(annotation, "model_validate") and isinstance(value, dict):
+            try:
+                return annotation.model_validate(value)
+            except Exception:
+                return value
+    return value
+
+
+def coerce_flow_parameters(fn: Any, raw_params: Any) -> dict[str, Any]:
+    """Filters and lightly coerces JSON parameters to match `fn`'s signature."""
+    if not isinstance(raw_params, dict):
+        return {}
+    unwrapped = inspect.unwrap(fn)
+    try:
+        sig = inspect.signature(unwrapped)
+    except (TypeError, ValueError):
+        return dict(raw_params)
+    try:
+        hints = typing.get_type_hints(unwrapped)
+    except Exception:
+        hints = {}
+
+    accepts_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    bound: dict[str, Any] = {}
+    for key, val in raw_params.items():
+        param = sig.parameters.get(key)
+        if param is None:
+            if accepts_var_kw:
+                bound[key] = val
+            continue
+        if param.kind == inspect.Parameter.POSITIONAL_ONLY:
+            continue
+        ann = hints.get(key, param.annotation)
+        bound[key] = _coerce_value(val, ann)
+    return bound
+
+
+def execute_entrypoint(
+    entrypoint: str,
+    parameters: Optional[dict[str, Any]] = None,
+    *,
+    working_dir: Optional[str] = None,
+    flow_run_id: Optional[str] = None,
+    api_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Any:
+    """Loads `entrypoint`, attaches logging bridge & run override, and runs the flow."""
+    resolved_url = api_url or os.environ.get("RUSTFLOW_API_URL") or "http://127.0.0.1:4200"
+    resolved_key = (
+        api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
+    )
+    resolved_key = resolved_key.strip() if resolved_key and resolved_key.strip() else None
+    resolved_run_id = flow_run_id or os.environ.get("RUSTFLOW_FLOW_RUN_ID")
+    params = parameters
+    if params is None:
+        raw_env = os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or "{}"
+        parsed = json.loads(raw_env)
+        params = parsed if isinstance(parsed, dict) else {}
+
+    target_flow = load_flow_from_entrypoint(entrypoint, working_dir=working_dir)
+    kwargs = coerce_flow_parameters(target_flow, params)
+
+    params_json = json.dumps(params, default=str)
+    override_tok = None
+    if resolved_run_id:
+        override_tok = _attach_flow_override.set(
+            (resolved_run_id, resolved_url, resolved_key, params_json)
+        )
+    try:
+        with attach_logging_bridge():
+            if inspect.iscoroutinefunction(target_flow):
+                return asyncio.run(target_flow(**kwargs))
+            return target_flow(**kwargs)
+    finally:
+        if override_tok is not None:
+            _attach_flow_override.reset(override_tok)

@@ -50,6 +50,7 @@ Source of truth: [`crates/rustflow-server/src/http.rs`](../crates/rustflow-serve
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
+| `POST /api/v1/flows` | `{ namespace?, name, labels? }` | `200 { "flow": Flow }` (upsert by `(namespace, name)`) |
 | `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
 | `GET /api/v1/flow-runs/{id}` | Path `id` (UUID) | `200 { "flow_run": FlowRun, "task_runs": TaskRun[], "artifacts": Artifact[] }` |
 | `GET /api/v1/flow-runs/{id}/transitions` | Path `id` (UUID) | `200 { "transitions": StateTransition[] }` |
@@ -75,7 +76,7 @@ curl -X POST "http://127.0.0.1:4200/api/v1/flow-runs/<RUN_ID>/cancel" \
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
-| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, paused? }` | `200 { "deployment": Deployment }` (upsert by `(flow_id, name)`) |
+| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, entrypoint?, working_dir?, paused? }` | `200 { "deployment": Deployment }` (upsert by `(flow_id, name)`) |
 | `DELETE /api/v1/deployments/{id}` | Path `id` (UUID) | `200 { "deleted": boolean }` |
 | `POST /api/v1/deployments/{id}/run` | Optional `{ parameters?, name? }` (merged & validated against `parameter_schema`; enforces `concurrency_limit` + `collision_strategy`) | `201 { "flow_run": FlowRun }` |
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` (evaluates all `schedules` deduplicated; validates merged parameters) | `201 { "flow_runs": FlowRun[], "count": number }` |

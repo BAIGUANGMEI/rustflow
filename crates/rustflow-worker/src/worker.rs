@@ -2,12 +2,13 @@
 //! heartbeating, and executing workloads via an [`InfraDriver`].
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use rustflow_core::{Result, RustflowError, now_utc};
 use rustflow_proto::convert::datetime_to_proto;
 use rustflow_proto::v1;
+use rustflow_proto::v1::orchestration_service_client::OrchestrationServiceClient;
 use rustflow_proto::v1::worker_service_client::WorkerServiceClient;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -15,7 +16,7 @@ use tonic::Request;
 use tonic::transport::{Channel, Endpoint};
 
 use crate::driver::InfraDriver;
-use crate::template::render_job_template;
+use crate::template::render_job_template_with_deployment;
 
 /// Configuration for a [`RustflowWorker`] instance.
 #[derive(Clone, Debug)]
@@ -253,15 +254,20 @@ async fn execute_assignment(
     assignment: v1::WorkAssignment,
     cancel: CancellationToken,
 ) {
-    let mut client = WorkerServiceClient::new(channel);
+    let mut client = WorkerServiceClient::new(channel.clone());
     let Some(flow_run) = assignment.flow_run else {
         tracing::warn!("received WorkAssignment without flow_run payload");
         return;
     };
     let flow_run_id = flow_run.id.clone();
 
-    let mut rendered = match render_job_template(&assignment.job_template_json, &flow_run, &api_url)
-    {
+    let mut rendered = match render_job_template_with_deployment(
+        &assignment.job_template_json,
+        &flow_run,
+        &api_url,
+        assignment.entrypoint.as_deref(),
+        assignment.working_dir.as_deref(),
+    ) {
         Ok(job) => job,
         Err(err) => {
             report_event(
@@ -293,7 +299,78 @@ async fn execute_assignment(
     )
     .await;
 
-    match driver.execute(rendered, cancel).await {
+    let cancelled_by_signal = Arc::new(AtomicBool::new(false));
+    let mut orch_client = OrchestrationServiceClient::new(channel);
+    let signal_req = auth_req(
+        v1::SubscribeSignalsRequest {
+            flow_run_id: flow_run_id.clone(),
+        },
+        api_key.as_deref(),
+    );
+    let signal_stream = orch_client
+        .subscribe_signals(signal_req)
+        .await
+        .ok()
+        .map(tonic::Response::into_inner);
+
+    // Check run state AFTER subscribing so a cancel issued right before spawn is never missed.
+    if let Ok(resp) = orch_client
+        .get_flow_run(auth_req(
+            v1::GetFlowRunRequest {
+                flow_run_id: flow_run_id.clone(),
+            },
+            api_key.as_deref(),
+        ))
+        .await
+        && let Some(state) = resp.into_inner().state
+        && matches!(
+            v1::StateType::try_from(state.state_type).ok(),
+            Some(v1::StateType::Cancelling | v1::StateType::Cancelled)
+        )
+    {
+        report_event(
+            &mut client,
+            &worker_id,
+            &flow_run_id,
+            "process_cancelled",
+            "cancelled before process spawn".to_string(),
+            api_key.as_deref(),
+        )
+        .await;
+        return;
+    }
+
+    let signal_flag = cancelled_by_signal.clone();
+    let signal_cancel = cancel.clone();
+    let signal_handle = tokio::spawn(async move {
+        if let Some(mut stream) = signal_stream {
+            while let Ok(Some(signal)) = stream.message().await {
+                if signal.signal_type == "cancel" {
+                    signal_flag.store(true, Ordering::SeqCst);
+                    signal_cancel.cancel();
+                    break;
+                }
+            }
+        }
+    });
+
+    let exec_result = driver.execute(rendered, cancel).await;
+    signal_handle.abort();
+
+    if cancelled_by_signal.load(Ordering::SeqCst) {
+        report_event(
+            &mut client,
+            &worker_id,
+            &flow_run_id,
+            "process_cancelled",
+            "terminated due to cancel signal".to_string(),
+            api_key.as_deref(),
+        )
+        .await;
+        return;
+    }
+
+    match exec_result {
         Ok(report) if report.success => {
             report_event(
                 &mut client,

@@ -52,6 +52,8 @@ message WorkAssignment {
   FlowRunMessage flow_run = 1;
   string job_template_json = 2;
   google.protobuf.Timestamp assigned_at = 3;
+  optional string entrypoint = 4;
+  optional string working_dir = 5;
 }
 
 message PollWorkResponse {

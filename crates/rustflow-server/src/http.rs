@@ -17,7 +17,7 @@ use futures_util::StreamExt;
 use rustflow_core::{
     ActionSpec, CollisionStrategy, CreateFlowRun, DeploymentId, Event, EventFilter, EventId,
     FlowId, FlowRunFilter, FlowRunId, Pagination, RunKind, RunState, RustflowError, Schedule,
-    StateType, TriggerSpec, UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment,
+    StateType, TriggerSpec, UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow,
     UpsertVariable, UpsertWorkPool, UpsertWorkQueue, Variable, WorkPoolId, WorkQueueId,
     merge_parameters, now_utc, validate_parameters,
 };
@@ -119,6 +119,19 @@ const fn default_priority() -> i32 {
 }
 
 #[derive(Debug, Deserialize)]
+struct UpsertFlowRequest {
+    #[serde(default = "default_namespace")]
+    namespace: String,
+    name: String,
+    #[serde(default = "default_empty_obj")]
+    labels: serde_json::Value,
+}
+
+fn default_namespace() -> String {
+    "default".to_string()
+}
+
+#[derive(Debug, Deserialize)]
 struct UpsertDeploymentRequest {
     flow_id: String,
     work_pool_id: Option<String>,
@@ -134,6 +147,8 @@ struct UpsertDeploymentRequest {
     concurrency_limit: Option<i64>,
     #[serde(default)]
     collision_strategy: CollisionStrategy,
+    entrypoint: Option<String>,
+    working_dir: Option<String>,
     #[serde(default)]
     paused: bool,
 }
@@ -224,7 +239,7 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
 
     let protected_routes = Router::new()
         .route("/api/v1/stats", get(get_stats))
-        .route("/api/v1/flows", get(list_flows))
+        .route("/api/v1/flows", get(list_flows).post(upsert_flow))
         .route("/api/v1/flow-runs", get(list_flow_runs))
         .route("/api/v1/flow-runs/{id}", get(get_flow_run))
         .route(
@@ -420,6 +435,43 @@ async fn list_flows(State(state): State<HttpState>, Query(q): Query<PaginationQu
     let pagination = Pagination::new(q.limit.unwrap_or(50), q.offset.unwrap_or(0));
     match coord.storage().flows().list_flows(pagination).await {
         Ok(flows) => (StatusCode::OK, Json(json!({ "flows": flows }))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn upsert_flow(
+    State(state): State<HttpState>,
+    Json(req): Json<UpsertFlowRequest>,
+) -> Response {
+    let namespace = req.namespace.trim().to_string();
+    let name = req.name.trim().to_string();
+    if namespace.is_empty() || name.is_empty() {
+        return error_response(RustflowError::InvalidInput(
+            "flow namespace and name must not be empty".to_string(),
+        ));
+    }
+    if !req.labels.is_null() && !req.labels.is_object() {
+        return error_response(RustflowError::InvalidInput(
+            "flow labels must be a JSON object".to_string(),
+        ));
+    }
+    let labels = if req.labels.is_null() {
+        default_empty_obj()
+    } else {
+        req.labels
+    };
+    match state
+        .coordinator
+        .storage()
+        .flows()
+        .upsert_flow(UpsertFlow {
+            namespace,
+            name,
+            labels,
+        })
+        .await
+    {
+        Ok(flow) => (StatusCode::OK, Json(json!({ "flow": flow }))).into_response(),
         Err(err) => error_response(err),
     }
 }
@@ -953,6 +1005,14 @@ async fn upsert_deployment(
             parameter_schema: req.parameter_schema,
             concurrency_limit: req.concurrency_limit,
             collision_strategy: req.collision_strategy,
+            entrypoint: req.entrypoint.and_then(|s| {
+                let t = s.trim().to_string();
+                (!t.is_empty()).then_some(t)
+            }),
+            working_dir: req.working_dir.and_then(|s| {
+                let t = s.trim().to_string();
+                (!t.is_empty()).then_some(t)
+            }),
             paused: req.paused,
         })
         .await

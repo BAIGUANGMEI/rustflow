@@ -230,6 +230,10 @@ pub struct Deployment {
     pub concurrency_limit: Option<i64>,
     #[serde(default)]
     pub collision_strategy: CollisionStrategy,
+    #[serde(default)]
+    pub entrypoint: Option<String>,
+    #[serde(default)]
+    pub working_dir: Option<String>,
     pub paused: bool,
     pub version: i64,
     pub created_at: DateTime<Utc>,
@@ -266,6 +270,10 @@ pub struct UpsertDeployment {
     pub concurrency_limit: Option<i64>,
     #[serde(default)]
     pub collision_strategy: CollisionStrategy,
+    #[serde(default)]
+    pub entrypoint: Option<String>,
+    #[serde(default)]
+    pub working_dir: Option<String>,
     pub paused: bool,
 }
 
@@ -283,6 +291,8 @@ impl UpsertDeployment {
             parameter_schema: serde_json::Value::Object(serde_json::Map::new()),
             concurrency_limit: None,
             collision_strategy: CollisionStrategy::Enqueue,
+            entrypoint: None,
+            working_dir: None,
             paused: false,
         }
     }

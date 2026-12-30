@@ -76,11 +76,16 @@ class RunLogger:
         self._logger_name = logger_name
         self._task_run_id = task_run_id
 
+    def debug(self, message: str) -> None:
+        self._session.emit_log("DEBUG", self._logger_name, str(message), self._task_run_id)
+
     def info(self, message: str) -> None:
         self._session.emit_log("INFO", self._logger_name, str(message), self._task_run_id)
 
     def warning(self, message: str) -> None:
         self._session.emit_log("WARN", self._logger_name, str(message), self._task_run_id)
+
+    warn = warning
 
     def error(self, message: str) -> None:
         self._session.emit_log("ERROR", self._logger_name, str(message), self._task_run_id)
@@ -90,6 +95,10 @@ _current_flow: ContextVar[Optional[FlowRunContext]] = ContextVar("rustflow_curre
 _current_task: ContextVar[Optional[TaskRunContext]] = ContextVar("rustflow_current_task", default=None)
 _pending_task_meta: ContextVar[Optional[tuple[list[str], Optional[TaskFuture]]]] = ContextVar(
     "rustflow_pending_task_meta", default=None
+)
+# Tuple: (attach_flow_run_id, api_url, api_key, parameters_json)
+_attach_flow_override: ContextVar[Optional[tuple[str, str, Optional[str], Optional[str]]]] = (
+    ContextVar("rustflow_attach_flow_override", default=None)
 )
 
 

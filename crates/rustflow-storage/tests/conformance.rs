@@ -942,6 +942,8 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
                 "type": "object",
                 "properties": { "mode": { "type": "string", "default": "full" } }
             }),
+            entrypoint: Some("flows/etl.py:hourly_etl".to_string()),
+            working_dir: Some("/srv/pipelines".to_string()),
             paused: false,
             ..UpsertDeployment::new(flow.id, "hourly")
         })
@@ -949,6 +951,8 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
         .expect("insert deployment");
     assert_eq!(dep1.version, 1);
     assert_eq!(dep1.schedule, Some(cron_schedule));
+    assert_eq!(dep1.entrypoint.as_deref(), Some("flows/etl.py:hourly_etl"));
+    assert_eq!(dep1.working_dir.as_deref(), Some("/srv/pipelines"));
     assert_eq!(
         dep1.parameter_schema["properties"]["mode"]["type"],
         "string"
@@ -968,6 +972,8 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
             schedule: Some(interval_schedule.clone()),
             parameters: json!({ "mode": "delta" }),
             parameter_schema: json!({}),
+            entrypoint: Some("pkg.etl:hourly_etl".to_string()),
+            working_dir: None,
             paused: false,
             ..UpsertDeployment::new(flow.id, "hourly")
         })
@@ -977,6 +983,11 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
     assert_eq!(dep1_updated.version, 2);
     assert_eq!(dep1_updated.schedule, Some(interval_schedule));
     assert_eq!(dep1_updated.parameter_schema, json!({}));
+    assert_eq!(
+        dep1_updated.entrypoint.as_deref(),
+        Some("pkg.etl:hourly_etl")
+    );
+    assert_eq!(dep1_updated.working_dir, None);
 
     // Paused and unscheduled deployments must be excluded from active scheduled lookup.
     let paused_dep = backend
@@ -1617,6 +1628,8 @@ async fn conformance_work_queues_decay_and_deployment_limits(backend: Arc<dyn St
             parameter_schema: json!({}),
             concurrency_limit: Some(1),
             collision_strategy: rustflow_core::CollisionStrategy::CancelNew,
+            entrypoint: None,
+            working_dir: None,
             paused: false,
         })
         .await

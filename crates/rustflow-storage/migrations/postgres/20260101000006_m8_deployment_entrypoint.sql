@@ -1,0 +1,2 @@
+ALTER TABLE deployments ADD COLUMN IF NOT EXISTS entrypoint TEXT;
+ALTER TABLE deployments ADD COLUMN IF NOT EXISTS working_dir TEXT;

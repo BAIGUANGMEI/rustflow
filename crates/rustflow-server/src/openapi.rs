@@ -372,6 +372,39 @@ fn build_paths(
                     }),
                     std_errors.clone()
                 )
+            },
+            "post": {
+                "operationId": "upsertFlow",
+                "tags": ["Flows & Runs"],
+                "summary": "Register or update a flow",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": ["name"],
+                                "properties": {
+                                    "namespace": { "type": "string", "default": "default" },
+                                    "name": { "type": "string" },
+                                    "labels": { "type": "object", "additionalProperties": true }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Upserted flow", json!({
+                            "type": "object",
+                            "required": ["flow"],
+                            "properties": {
+                                "flow": schema_ref("Flow")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
             }
         }),
     );
@@ -1563,6 +1596,8 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "parameter_schema": { "type": "object", "additionalProperties": true },
                 "concurrency_limit": { "type": ["integer", "null"], "minimum": 1 },
                 "collision_strategy": { "type": "string", "enum": ["enqueue", "cancel_new", "cancel_old"] },
+                "entrypoint": { "type": ["string", "null"] },
+                "working_dir": { "type": ["string", "null"] },
                 "paused": { "type": "boolean" },
                 "version": { "type": "integer" },
                 "created_at": { "type": "string", "format": "date-time" },
@@ -1586,6 +1621,8 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "parameter_schema": { "type": "object", "additionalProperties": true },
                 "concurrency_limit": { "type": ["integer", "null"], "minimum": 1 },
                 "collision_strategy": { "type": "string", "enum": ["enqueue", "cancel_new", "cancel_old"], "default": "enqueue" },
+                "entrypoint": { "type": ["string", "null"] },
+                "working_dir": { "type": ["string", "null"] },
                 "paused": { "type": "boolean", "default": false }
             }
         }),
@@ -1886,7 +1923,7 @@ mod tests {
         ("/metrics", &["get"]),
         ("/openapi.json", &["get"]),
         ("/api/v1/stats", &["get"]),
-        ("/api/v1/flows", &["get"]),
+        ("/api/v1/flows", &["get", "post"]),
         ("/api/v1/flow-runs", &["get"]),
         ("/api/v1/flow-runs/{id}", &["get"]),
         ("/api/v1/flow-runs/{id}/transitions", &["get"]),

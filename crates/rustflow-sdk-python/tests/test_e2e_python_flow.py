@@ -585,3 +585,201 @@ def test_python_m7_dag_edges_artifacts_and_blocks(rustflow_server: str) -> None:
     loaded = PostgresConnector.load("analytics-dw", api_url=rustflow_server)
     assert loaded.data["password"] == "pg-password-m7"
     assert delete_block("postgres-connector", "analytics-dw", api_url=rustflow_server) is True
+
+
+def test_python_m8_deploy_worker_execute_params_logging_and_no_bootstrap(
+    rustflow_server: str,
+) -> None:
+    """Full Python closed loop: deploy() exits, worker spawns `python -m rustflow execute`,
+    parameters are coerced & injected, stdlib logging reaches run logs, and serve() creates
+    no bootstrap run."""
+    import importlib.util
+    import sys
+    import textwrap
+    import threading
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        flow_file = Path(tmpdir) / "closed_loop_flow.py"
+        flow_file.write_text(
+            textwrap.dedent(
+                """
+                import logging
+                import time
+                from rustflow import flow, task, create_markdown_artifact
+
+                @task(name="multiply-task")
+                def multiply_task(value: int, factor: int) -> int:
+                    logging.getLogger("biz.math").info("computing %s * %s", value, factor)
+                    return value * factor
+
+                @flow(name="m8-deployed-flow", namespace="m8")
+                def deployed_flow(value: int, factor: int = 2, tag: str = "default") -> int:
+                    logging.getLogger("biz.flow").warning("running tag=%s", tag)
+                    result = multiply_task(value, factor)
+                    create_markdown_artifact(f"result={result}, tag={tag}", key="m8-out")
+                    return result
+
+                @flow(name="m8-slow-flow", namespace="m8")
+                def slow_flow(seconds: int = 30) -> str:
+                    logging.getLogger("biz.slow").info("sleeping %ss", seconds)
+                    time.sleep(seconds)
+                    return "done"
+                """
+            ),
+            encoding="utf-8",
+        )
+
+        spec = importlib.util.spec_from_file_location("closed_loop_flow", flow_file)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["closed_loop_flow"] = mod
+        spec.loader.exec_module(mod)
+
+        # 1. deploy() registers flow + pool + deployment with inferred entrypoint and exits immediately.
+        dep = mod.deployed_flow.deploy(
+            "m8-prod",
+            work_pool="m8-exec-pool",
+            parameters={"value": 7, "factor": 3, "tag": "base"},
+            deploy_api_url=rustflow_server,
+        )
+        assert dep["entrypoint"].endswith("closed_loop_flow.py:deployed_flow")
+        assert Path(dep["working_dir"]).resolve() == Path(tmpdir).resolve()
+
+        # Verify NO serve-bootstrap fake runs were created.
+        _, runs_before = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs?limit=50")
+        assert not any("bootstrap" in r["name"] for r in runs_before["flow_runs"])
+
+        # 2. Start real Rust worker (`ProcessDriver`) consuming `m8-exec-pool`.
+        worker_env = os.environ.copy()
+        worker_env["NO_PROXY"] = "127.0.0.1,localhost"
+        worker_env["no_proxy"] = "127.0.0.1,localhost"
+        worker_proc = subprocess.Popen(
+            [
+                _cli_bin(),
+                "worker",
+                "start",
+                "--pool",
+                "m8-exec-pool",
+                "--name",
+                "m8-worker",
+                "--api-url",
+                rustflow_server,
+            ],
+            env=worker_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            # Trigger with parameter overrides (`factor=6`, `tag="override"`).
+            st, trig = _http_json(
+                "POST",
+                f"{rustflow_server}/api/v1/deployments/{dep['id']}/run",
+                {"parameters": {"factor": 6, "tag": "override"}},
+            )
+            assert st == 201, trig
+            run_id = trig["flow_run"]["id"]
+
+            deadline = time.time() + 15.0
+            detail = None
+            while time.time() < deadline:
+                _, detail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}")
+                if detail["flow_run"]["state_type"] in ("completed", "failed", "crashed", "cancelled"):
+                    break
+                time.sleep(0.1)
+
+            assert detail is not None
+            assert detail["flow_run"]["state_type"] == "completed", detail["flow_run"]
+            assert any(t["name"] == "multiply-task" for t in detail["task_runs"])
+            # Artifact verifies coerced params (`7 * 6 = 42`) and override (`tag=override`).
+            assert any(
+                a["key"] == "m8-out" and "result=42, tag=override" in a["data"]["markdown"]
+                for a in detail["artifacts"]
+            ), detail["artifacts"]
+
+            # Stdlib `logging` bridge delivered both INFO and WARNING entries.
+            _, logs_resp = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}/logs")
+            msgs = [(l["level"], l["message"]) for l in logs_resp["logs"]]
+            assert ("WARN", "running tag=override") in msgs, msgs
+            assert ("INFO", "computing 7 * 6") in msgs, msgs
+
+            # 3. Cancel linkage kills running Python child process and transitions to Cancelled.
+            slow_dep = mod.slow_flow.deploy(
+                "m8-slow",
+                work_pool="m8-exec-pool",
+                parameters={"seconds": 30},
+                deploy_api_url=rustflow_server,
+            )
+            st2, trig2 = _http_json(
+                "POST",
+                f"{rustflow_server}/api/v1/deployments/{slow_dep['id']}/run",
+                {},
+            )
+            assert st2 == 201
+            slow_run_id = trig2["flow_run"]["id"]
+
+            start_deadline = time.time() + 10.0
+            while time.time() < start_deadline:
+                _, sdetail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{slow_run_id}")
+                if sdetail["flow_run"]["state_type"] == "running":
+                    break
+                time.sleep(0.1)
+            assert sdetail["flow_run"]["state_type"] == "running", sdetail["flow_run"]
+
+            t_cancel = time.time()
+            cst, _ = _http_json(
+                "POST",
+                f"{rustflow_server}/api/v1/flow-runs/{slow_run_id}/cancel",
+                {"reason": "pytest cancel"},
+            )
+            assert cst == 200
+
+            end_deadline = time.time() + 8.0
+            while time.time() < end_deadline:
+                _, sdetail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{slow_run_id}")
+                if sdetail["flow_run"]["state_type"] in ("cancelled", "crashed", "failed", "completed"):
+                    break
+                time.sleep(0.1)
+            assert sdetail["flow_run"]["state_type"] == "cancelled", sdetail["flow_run"]
+            assert time.time() - t_cancel < 8.0
+        finally:
+            worker_proc.terminate()
+            try:
+                worker_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker_proc.kill()
+
+        # 4. Two concurrent serve() runs share atomic claiming without bootstrap runs.
+        executed_tags: list[str] = []
+        lock = threading.Lock()
+
+        @flow(name="m8-atomic-serve", namespace="m8", api_url=rustflow_server)
+        def atomic_serve_flow(tag: str = "x") -> str:
+            time.sleep(0.15)
+            with lock:
+                executed_tags.append(tag)
+            return tag
+
+        stop = threading.Event()
+        serve_thread = threading.Thread(
+            target=atomic_serve_flow.serve,
+            args=("m8-serve-dep",),
+            kwargs={"max_concurrent": 2, "poll_interval": 0.15, "stop_event": stop, "max_runs": 2},
+            daemon=True,
+        )
+        serve_thread.start()
+
+        sdep = None
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            _, dresp = _http_json("GET", f"{rustflow_server}/api/v1/deployments")
+            sdep = next((d for d in dresp["deployments"] if d["name"] == "m8-serve-dep"), None)
+            if sdep is not None:
+                break
+            time.sleep(0.1)
+        assert sdep is not None
+
+        _http_json("POST", f"{rustflow_server}/api/v1/deployments/{sdep['id']}/run", {"parameters": {"tag": "A"}})
+        _http_json("POST", f"{rustflow_server}/api/v1/deployments/{sdep['id']}/run", {"parameters": {"tag": "B"}})
+        serve_thread.join(timeout=10.0)
+        assert sorted(executed_tags) == ["A", "B"], executed_tags
+

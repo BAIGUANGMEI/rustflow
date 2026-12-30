@@ -62,6 +62,8 @@ fn row_to_deployment(row: &SqliteRow) -> Result<Deployment> {
         )?,
         concurrency_limit: row.get("concurrency_limit"),
         collision_strategy,
+        entrypoint: row.get("entrypoint"),
+        working_dir: row.get("working_dir"),
         paused: row.get::<i64, _>("paused") != 0,
         version: row.get("version"),
         created_at: decode_ts(row.get("created_at"), "deployments.created_at")?,
@@ -69,7 +71,7 @@ fn row_to_deployment(row: &SqliteRow) -> Result<Deployment> {
     })
 }
 
-const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule_json, schedules_json, parameters_json, parameter_schema_json, concurrency_limit, collision_strategy, paused, version, created_at, updated_at";
+const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule_json, schedules_json, parameters_json, parameter_schema_json, concurrency_limit, collision_strategy, entrypoint, working_dir, paused, version, created_at, updated_at";
 
 #[async_trait]
 impl DeploymentRepo for SqliteStorage {
@@ -126,9 +128,9 @@ impl DeploymentRepo for SqliteStorage {
             INSERT INTO deployments (
                 id, flow_id, work_pool_id, work_queue_id, name, schedule_json, schedules_json,
                 parameters_json, parameter_schema_json, concurrency_limit, collision_strategy,
-                paused, version, created_at, updated_at
+                entrypoint, working_dir, paused, version, created_at, updated_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, ?15, ?15)
             ON CONFLICT (flow_id, name) DO UPDATE SET
                 work_pool_id = excluded.work_pool_id,
                 work_queue_id = excluded.work_queue_id,
@@ -138,6 +140,8 @@ impl DeploymentRepo for SqliteStorage {
                 parameter_schema_json = excluded.parameter_schema_json,
                 concurrency_limit = excluded.concurrency_limit,
                 collision_strategy = excluded.collision_strategy,
+                entrypoint = excluded.entrypoint,
+                working_dir = excluded.working_dir,
                 paused = excluded.paused,
                 version = deployments.version + 1,
                 updated_at = excluded.updated_at
@@ -157,6 +161,8 @@ impl DeploymentRepo for SqliteStorage {
             .bind(parameter_schema_json)
             .bind(cmd.concurrency_limit)
             .bind(cmd.collision_strategy.as_str())
+            .bind(cmd.entrypoint)
+            .bind(cmd.working_dir)
             .bind(i64::from(cmd.paused))
             .bind(now)
             .fetch_one(self.write_pool())

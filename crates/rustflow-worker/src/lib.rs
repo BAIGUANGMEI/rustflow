@@ -17,5 +17,5 @@ pub use kubernetes::{
     KubernetesDriver, KubernetesDriverConfig, build_job_manifest, evaluate_job_status,
 };
 pub use process::ProcessDriver;
-pub use template::render_job_template;
+pub use template::{render_job_template, render_job_template_with_deployment};
 pub use worker::{RustflowWorker, WorkerConfig};

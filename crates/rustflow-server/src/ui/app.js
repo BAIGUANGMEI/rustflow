@@ -1907,11 +1907,15 @@
                 const schedHtml = scheds.length > 1
                   ? `${formatSchedule(scheds[0])}<div class="cell-secondary"><span class="badge badge-info">+${scheds.length - 1} more (${scheds.length} total)</span></div>`
                   : formatSchedule(scheds[0] || null);
+                const epBadge = d.entrypoint
+                  ? `<div class="cell-secondary mono truncate" style="max-width:260px" title="${escHtml(d.entrypoint)}">${escHtml(d.entrypoint)}</div>`
+                  : '';
                 return `
                 <tr>
                   <td>
                     <div class="cell-primary">${escHtml(d.name)}</div>
                     <div class="cell-secondary">${idChip(d.id)}</div>
+                    ${epBadge}
                     ${capBadge}
                   </td>
                   <td class="mono">${escHtml(flowLabel(d.flow_id))}</td>
@@ -3544,6 +3548,14 @@
               <option value="cancel_old" ${dep?.collision_strategy === 'cancel_old' ? 'selected' : ''}>cancel_old (supersede)</option>
             </select>
           </div>
+          <div class="field">
+            <label for="depEntrypoint">Entrypoint (optional)</label>
+            <input type="text" id="depEntrypoint" class="input-control mono" value="${escHtml(dep?.entrypoint || '')}" placeholder="flows/etl.py:daily_etl" />
+          </div>
+          <div class="field">
+            <label for="depWorkingDir">Working Dir (optional)</label>
+            <input type="text" id="depWorkingDir" class="input-control mono" value="${escHtml(dep?.working_dir || '')}" placeholder="/opt/flows" />
+          </div>
           <div class="field full">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
               <label style="margin:0">Schedules (multiple allowed, merged &amp; deduplicated)</label>
@@ -3614,6 +3626,8 @@
                 parameter_schema: dep?.parameter_schema ?? {},
                 concurrency_limit,
                 collision_strategy: $('#depCollision').value,
+                entrypoint: $('#depEntrypoint').value.trim() || null,
+                working_dir: $('#depWorkingDir').value.trim() || null,
                 paused: $('#depPaused').checked,
               }),
             });
@@ -4061,6 +4075,8 @@
             parameter_schema: dep.parameter_schema ?? {},
             concurrency_limit: dep.concurrency_limit ?? null,
             collision_strategy: dep.collision_strategy ?? 'enqueue',
+            entrypoint: dep.entrypoint ?? null,
+            working_dir: dep.working_dir ?? null,
             paused: !dep.paused,
           }),
         });

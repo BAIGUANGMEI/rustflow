@@ -313,6 +313,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M5** — Python `async`/`submit`/`map`/subflows/`ResultStore`/`flow.serve()`, API Key auth, AES-256-GCM secrets & Variables, `parameter_schema` forms, Backfill, multi-active `--role`/cancel relay/atomic buckets, paused work pools, and full management CLI
 - [x] **M6** — P1 Work Queues (priority + queue cap), token-bucket `slot_decay_per_second` decay, JSON Schema validator + dynamic forms, deployment `concurrency_limit` / `collision_strategy`, and multi-schedules
 - [x] **M7** — P2 Artifacts, Task DAG topology view, global & live SSE log streaming, typed encrypted Blocks, RBAC / Basic Auth / DB API Keys / Workspaces / Audit Logs, and CLI profiles + full subcommands
+- [x] **M8** — Python closed loop: `POST /api/v1/flows`, Deployment `entrypoint`/`working_dir`, `python -m rustflow execute` with stdlib `logging` bridge & parameter coercion, `flow.deploy(...)`, atomic concurrent `flow.serve(...)`, and live Worker cancel-signal termination
 
 ## Documentation
 

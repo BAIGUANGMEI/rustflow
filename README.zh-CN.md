@@ -313,6 +313,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M5** — Python `async`/`submit`/`map`/子流谱系/`ResultStore`/`flow.serve()`、API Key 鉴权、AES-256-GCM 密钥与 Variables、`parameter_schema` 动态表单、Backfill 补数、多活 `--role`/跨节点取消中继/原子桶计数、WorkPool 暂停生效与完整管理 CLI
 - [x] **M6** — P1 Work Queues（优先级 + 队列级并发上限）、令牌桶 `slot_decay_per_second` 速率衰减、JSON Schema 校验与动态表单、Deployment 并发上限 / 冲突策略与多 Schedule 绑定
 - [x] **M7** — P2 Artifacts 产出物、Task DAG 拓扑视图、全局与实时 SSE 日志流、强类型加密 Blocks、RBAC / Basic Auth / DB API Keys / Workspaces / 审计日志与 CLI Profiles 全套运维命令
+- [x] **M8** — Python 闭环：`POST /api/v1/flows`、Deployment `entrypoint`/`working_dir`、`python -m rustflow execute`（含标准库 `logging` 桥接与参数反序列化）、免常驻 `flow.deploy(...)`、原子并发 `flow.serve(...)` 与 Worker 取消信号强杀联动
 
 ## 文档导航
 

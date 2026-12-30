@@ -566,6 +566,8 @@ async fn deployment_collision_strategies_and_multi_schedule_dedup() {
             parameter_schema: json!({}),
             concurrency_limit: None,
             collision_strategy: CollisionStrategy::Enqueue,
+            entrypoint: None,
+            working_dir: None,
             paused: false,
         })
         .await

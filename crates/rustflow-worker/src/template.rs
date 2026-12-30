@@ -35,6 +35,17 @@ pub fn render_job_template(
     flow_run: &v1::FlowRunMessage,
     api_url: &str,
 ) -> Result<RenderedJob> {
+    render_job_template_with_deployment(template_json, flow_run, api_url, None, None)
+}
+
+/// Renders a work pool's JSON `base_job_template` with optional deployment `entrypoint` and `working_dir`.
+pub fn render_job_template_with_deployment(
+    template_json: &str,
+    flow_run: &v1::FlowRunMessage,
+    api_url: &str,
+    entrypoint: Option<&str>,
+    deployment_working_dir: Option<&str>,
+) -> Result<RenderedJob> {
     let raw_template: JobTemplate = serde_json::from_str(template_json).map_err(|err| {
         RustflowError::InvalidInput(format!("invalid base_job_template JSON: {err}"))
     })?;
@@ -61,6 +72,10 @@ pub fn render_job_template(
             "deployment_id": flow_run.deployment_id,
             "name": flow_run.name,
             "parameters": parameters,
+        },
+        "deployment": {
+            "entrypoint": entrypoint,
+            "working_dir": deployment_working_dir,
         }
     });
 
@@ -91,9 +106,15 @@ pub fn render_job_template(
         .map(|tpl| render_field(tpl, "working_dir"))
         .transpose()?
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            deployment_working_dir
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
         .map(PathBuf::from);
 
-    let mut env = HashMap::with_capacity(raw_template.env.len() + 4);
+    let mut env = HashMap::with_capacity(raw_template.env.len() + 6);
     for (k, v) in raw_template.env {
         env.insert(k.clone(), render_field(&v, &format!("env.{k}"))?);
     }
@@ -108,6 +129,17 @@ pub fn render_job_template(
     if let Some(ref dep_id) = flow_run.deployment_id {
         env.entry("RUSTFLOW_DEPLOYMENT_ID".to_string())
             .or_insert_with(|| dep_id.clone());
+    }
+    if let Some(ep) = entrypoint.map(str::trim).filter(|s| !s.is_empty()) {
+        env.entry("RUSTFLOW_ENTRYPOINT".to_string())
+            .or_insert_with(|| ep.to_string());
+    }
+    if let Some(wd) = deployment_working_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        env.entry("RUSTFLOW_WORKING_DIR".to_string())
+            .or_insert_with(|| wd.to_string());
     }
 
     let image = raw_template
@@ -256,5 +288,36 @@ mod tests {
         assert_eq!(job.service_account.as_deref(), Some("rustflow-runner"));
         assert_eq!(job.command, vec!["python", "pipeline.py"]);
         assert_eq!(job.env.get("MODE").map(String::as_str), Some("k8s"));
+    }
+
+    #[test]
+    fn renders_deployment_entrypoint_and_working_dir_fallback() {
+        let tpl = r#"{
+            "command": ["python", "-m", "rustflow", "execute"],
+            "env": {
+                "EXPLICIT_EP": "{{ deployment.entrypoint }}"
+            }
+        }"#;
+        let job = render_job_template_with_deployment(
+            tpl,
+            &sample_flow_run(),
+            "http://127.0.0.1:4200",
+            Some("flows/etl.py:daily_etl"),
+            Some("/opt/flows"),
+        )
+        .expect("render with deployment");
+        assert_eq!(job.working_dir, Some(PathBuf::from("/opt/flows")));
+        assert_eq!(
+            job.env.get("RUSTFLOW_ENTRYPOINT").map(String::as_str),
+            Some("flows/etl.py:daily_etl")
+        );
+        assert_eq!(
+            job.env.get("RUSTFLOW_WORKING_DIR").map(String::as_str),
+            Some("/opt/flows")
+        );
+        assert_eq!(
+            job.env.get("EXPLICIT_EP").map(String::as_str),
+            Some("flows/etl.py:daily_etl")
+        );
     }
 }

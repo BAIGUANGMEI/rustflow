@@ -367,9 +367,140 @@ impl NativeFlowSession {
     }
 }
 
+/// GIL-releasing gRPC worker client powering atomic `flow.serve()` claiming and heartbeats.
+#[pyclass]
+struct NativeWorkerClient {
+    client: RustflowClient,
+    worker_id: String,
+    work_pool_id: String,
+    heartbeat_interval_ms: u64,
+}
+
+#[pymethods]
+impl NativeWorkerClient {
+    #[staticmethod]
+    #[pyo3(signature = (endpoint, work_pool_name, worker_name, metadata_json="{}", api_key=None))]
+    fn connect_and_register(
+        py: Python<'_>,
+        endpoint: String,
+        work_pool_name: String,
+        worker_name: String,
+        metadata_json: &str,
+        api_key: Option<String>,
+    ) -> PyResult<Self> {
+        let metadata: serde_json::Value = if metadata_json.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(metadata_json).map_err(to_py_err)?
+        };
+        let rt = runtime()?;
+        let (client, reg) = py
+            .detach(move || {
+                rt.block_on(async move {
+                    let mut cfg = ClientConfig::new(endpoint);
+                    if let Some(key) = api_key {
+                        cfg = cfg.with_api_key(Some(key));
+                    }
+                    let client = RustflowClient::connect(cfg).await?;
+                    let reg = client
+                        .register_worker(work_pool_name, worker_name, metadata)
+                        .await?;
+                    Ok::<_, rustflow_core::RustflowError>((client, reg))
+                })
+            })
+            .map_err(to_py_err)?;
+
+        Ok(Self {
+            client,
+            worker_id: reg.worker_id,
+            work_pool_id: reg.work_pool_id,
+            heartbeat_interval_ms: reg.heartbeat_interval_ms,
+        })
+    }
+
+    #[getter]
+    fn worker_id(&self) -> String {
+        self.worker_id.clone()
+    }
+
+    #[getter]
+    fn work_pool_id(&self) -> String {
+        self.work_pool_id.clone()
+    }
+
+    #[getter]
+    fn heartbeat_interval_ms(&self) -> u64 {
+        self.heartbeat_interval_ms
+    }
+
+    #[pyo3(signature = (status="online", active_runs=0))]
+    fn heartbeat(&self, py: Python<'_>, status: &str, active_runs: u32) -> PyResult<()> {
+        let rt = runtime()?;
+        let client = self.client.clone();
+        let worker_id = self.worker_id.clone();
+        let status = status.to_string();
+        py.detach(move || {
+            rt.block_on(async move {
+                let _ = client
+                    .heartbeat_worker(worker_id, status, active_runs)
+                    .await?;
+                Ok::<_, rustflow_core::RustflowError>(())
+            })
+        })
+        .map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (limit=1))]
+    fn poll_work(&self, py: Python<'_>, limit: u32) -> PyResult<Vec<String>> {
+        let rt = runtime()?;
+        let client = self.client.clone();
+        let worker_id = self.worker_id.clone();
+        let work_pool_id = self.work_pool_id.clone();
+        let assignments = py
+            .detach(move || {
+                rt.block_on(client.poll_work(worker_id, work_pool_id, limit))
+            })
+            .map_err(to_py_err)?;
+
+        let mut out = Vec::with_capacity(assignments.len());
+        for a in assignments {
+            let Some(fr) = a.flow_run else {
+                continue;
+            };
+            let item = serde_json::json!({
+                "flow_run_id": fr.id,
+                "flow_id": fr.flow_id,
+                "deployment_id": fr.deployment_id,
+                "parameters_json": fr.parameters_json,
+                "entrypoint": a.entrypoint,
+                "working_dir": a.working_dir,
+            });
+            out.push(serde_json::to_string(&item).map_err(to_py_err)?);
+        }
+        Ok(out)
+    }
+
+    fn report_infra_event(
+        &self,
+        py: Python<'_>,
+        flow_run_id: String,
+        event_kind: String,
+        message: String,
+    ) -> PyResult<()> {
+        let rt = runtime()?;
+        let client = self.client.clone();
+        let worker_id = self.worker_id.clone();
+        py.detach(move || {
+            rt.block_on(client.report_infra_event(worker_id, flow_run_id, event_kind, message))
+        })
+        .map_err(to_py_err)
+    }
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeFlowSession>()?;
     m.add_class::<NativeLeaseGuard>()?;
+    m.add_class::<NativeWorkerClient>()?;
     Ok(())
 }

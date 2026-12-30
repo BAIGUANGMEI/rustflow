@@ -10,6 +10,7 @@ use rustflow_core::{
 use rustflow_proto::convert::datetime_to_proto;
 use rustflow_proto::v1;
 use rustflow_proto::v1::orchestration_service_client::OrchestrationServiceClient;
+use rustflow_proto::v1::worker_service_client::WorkerServiceClient;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Status, Streaming};
 
@@ -68,6 +69,10 @@ impl RustflowClient {
 
     fn service_client(&self) -> OrchestrationServiceClient<Channel> {
         OrchestrationServiceClient::new(self.channel.clone())
+    }
+
+    fn worker_service_client(&self) -> WorkerServiceClient<Channel> {
+        WorkerServiceClient::new(self.channel.clone())
     }
 
     fn auth_request<T>(&self, payload: T) -> Request<T> {
@@ -318,5 +323,85 @@ impl RustflowClient {
             .await
             .map_err(map_status)?;
         Ok(resp.into_inner())
+    }
+
+    pub async fn register_worker(
+        &self,
+        work_pool_name: impl Into<String>,
+        worker_name: impl Into<String>,
+        metadata: serde_json::Value,
+    ) -> Result<v1::RegisterWorkerResponse> {
+        let mut client = self.worker_service_client();
+        let req = v1::RegisterWorkerRequest {
+            work_pool_name: work_pool_name.into(),
+            worker_name: worker_name.into(),
+            metadata_json: serde_json::to_string(&metadata)
+                .map_err(|err| RustflowError::Serialization(err.to_string()))?,
+        };
+        let resp = client
+            .register_worker(self.auth_request(req))
+            .await
+            .map_err(map_status)?;
+        Ok(resp.into_inner())
+    }
+
+    pub async fn heartbeat_worker(
+        &self,
+        worker_id: impl Into<String>,
+        status: impl Into<String>,
+        active_runs: u32,
+    ) -> Result<v1::HeartbeatResponse> {
+        let mut client = self.worker_service_client();
+        let req = v1::HeartbeatRequest {
+            worker_id: worker_id.into(),
+            status: status.into(),
+            active_runs,
+        };
+        let resp = client
+            .heartbeat(self.auth_request(req))
+            .await
+            .map_err(map_status)?;
+        Ok(resp.into_inner())
+    }
+
+    pub async fn poll_work(
+        &self,
+        worker_id: impl Into<String>,
+        work_pool_id: impl Into<String>,
+        limit: u32,
+    ) -> Result<Vec<v1::WorkAssignment>> {
+        let mut client = self.worker_service_client();
+        let req = v1::PollWorkRequest {
+            worker_id: worker_id.into(),
+            work_pool_id: work_pool_id.into(),
+            limit: limit.max(1),
+        };
+        let resp = client
+            .poll_work(self.auth_request(req))
+            .await
+            .map_err(map_status)?;
+        Ok(resp.into_inner().assignments)
+    }
+
+    pub async fn report_infra_event(
+        &self,
+        worker_id: impl Into<String>,
+        flow_run_id: impl Into<String>,
+        event_kind: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Result<()> {
+        let mut client = self.worker_service_client();
+        let req = v1::ReportInfraEventRequest {
+            worker_id: worker_id.into(),
+            flow_run_id: flow_run_id.into(),
+            event_kind: event_kind.into(),
+            message: message.into(),
+            occurred_at: Some(datetime_to_proto(rustflow_core::now_utc())),
+        };
+        client
+            .report_infra_event(self.auth_request(req))
+            .await
+            .map_err(map_status)?;
+        Ok(())
     }
 }

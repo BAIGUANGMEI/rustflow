@@ -32,6 +32,7 @@ from .context import (
 from .decorators import build_parameter_schema, flow, task
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
 from .results import LocalResultStore, ResultStore, S3ResultStore
+from .runner import RustflowLogHandler, execute_entrypoint
 from .variables import delete_variable, get_variable, set_variable
 
 __all__ = [
@@ -45,6 +46,7 @@ __all__ = [
     "ResultStore",
     "RunLogger",
     "RustflowError",
+    "RustflowLogHandler",
     "S3Bucket",
     "S3ResultStore",
     "SecretCredential",
@@ -59,6 +61,7 @@ __all__ = [
     "create_table_artifact",
     "delete_block",
     "delete_variable",
+    "execute_entrypoint",
     "flow",
     "get_flow_context",
     "get_run_logger",

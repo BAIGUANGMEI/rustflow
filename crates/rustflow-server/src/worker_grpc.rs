@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustflow_core::{
-    ApplyFlowRunState, Event, EventId, FlowRunId, RegisterWorker, RunState, StateType, WorkerId,
-    now_utc,
+    ApplyFlowRunState, Event, EventId, FlowRun, FlowRunId, RegisterWorker, RunState, StateType,
+    WorkerId, now_utc,
 };
 use rustflow_events::EventIngestor;
 use rustflow_proto::convert::datetime_to_proto;
@@ -98,6 +98,28 @@ where
     T::Err: std::fmt::Display,
 {
     T::from_str(raw).map_err(|err| Status::invalid_argument(format!("invalid {field}: {err}")))
+}
+
+async fn build_work_assignment(
+    storage: &dyn StorageBackend,
+    run: FlowRun,
+    template_json: &str,
+) -> v1::WorkAssignment {
+    let (entrypoint, working_dir) = if let Some(dep_id) = run.deployment_id {
+        match storage.deployments().get_deployment(dep_id).await {
+            Ok(dep) => (dep.entrypoint, dep.working_dir),
+            Err(_) => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    v1::WorkAssignment {
+        flow_run: Some(flow_run_to_proto(run)),
+        job_template_json: template_json.to_string(),
+        assigned_at: Some(datetime_to_proto(now_utc())),
+        entrypoint,
+        working_dir,
+    }
 }
 
 #[tonic::async_trait]
@@ -199,15 +221,11 @@ impl WorkerService for WorkerGrpcService {
             .await
             .map_err(map_err_to_status)?;
 
-        let assigned_at = datetime_to_proto(now_utc());
-        let assignments = runs
-            .into_iter()
-            .map(|run| v1::WorkAssignment {
-                flow_run: Some(flow_run_to_proto(run)),
-                job_template_json: template_json.clone(),
-                assigned_at: Some(assigned_at),
-            })
-            .collect();
+        let mut assignments = Vec::with_capacity(runs.len());
+        for run in runs {
+            assignments
+                .push(build_work_assignment(self.storage.as_ref(), run, &template_json).await);
+        }
 
         Ok(Response::new(v1::PollWorkResponse { assignments }))
     }
@@ -256,13 +274,10 @@ impl WorkerService for WorkerGrpcService {
                         .await
                     {
                         Ok(runs) if !runs.is_empty() => {
-                            let assigned_at = datetime_to_proto(now_utc());
                             for run in runs {
-                                let assignment = v1::WorkAssignment {
-                                    flow_run: Some(flow_run_to_proto(run)),
-                                    job_template_json: template_json.clone(),
-                                    assigned_at: Some(assigned_at),
-                                };
+                                let assignment =
+                                    build_work_assignment(storage.as_ref(), run, &template_json)
+                                        .await;
                                 if tx.send(Ok(assignment)).await.is_err() {
                                     return;
                                 }
@@ -297,6 +312,41 @@ impl WorkerService for WorkerGrpcService {
         let flow_run_id: FlowRunId = parse_id(&req.flow_run_id, "flow_run_id")?;
 
         match req.event_kind.as_str() {
+            "process_cancelled" => {
+                let run = self
+                    .storage
+                    .flow_runs()
+                    .get_flow_run(flow_run_id)
+                    .await
+                    .map_err(map_err_to_status)?;
+                if !run.state_type.is_terminal() {
+                    let cancelled = RunState::cancelled().with_message(req.message.clone());
+                    let _ = self
+                        .storage
+                        .flow_runs()
+                        .apply_flow_run_state(ApplyFlowRunState {
+                            flow_run_id,
+                            expected_version: run.version,
+                            state: cancelled,
+                            reason: Some(req.message.clone()),
+                        })
+                        .await
+                        .map_err(map_err_to_status)?;
+                    if let Some(ref metrics) = self.metrics {
+                        metrics.inc_flow_run_state(StateType::Cancelled);
+                    }
+                    self.emit_event(
+                        "rustflow.flow-run.cancelled".to_string(),
+                        flow_run_id.to_string(),
+                        "flow_run",
+                        json!({
+                            "worker_id": req.worker_id,
+                            "message": req.message,
+                        }),
+                    )
+                    .await;
+                }
+            }
             "process_failed" | "crashed" => {
                 let run = self
                     .storage
@@ -305,24 +355,28 @@ impl WorkerService for WorkerGrpcService {
                     .await
                     .map_err(map_err_to_status)?;
                 if !run.state_type.is_terminal() {
-                    let crashed = RunState::new(rustflow_core::StateType::Crashed)
-                        .with_message(req.message.clone());
+                    let target_type = if run.state_type == StateType::Cancelling {
+                        StateType::Cancelled
+                    } else {
+                        StateType::Crashed
+                    };
+                    let target_state = RunState::new(target_type).with_message(req.message.clone());
                     let _ = self
                         .storage
                         .flow_runs()
                         .apply_flow_run_state(ApplyFlowRunState {
                             flow_run_id,
                             expected_version: run.version,
-                            state: crashed,
+                            state: target_state,
                             reason: Some(req.message.clone()),
                         })
                         .await
                         .map_err(map_err_to_status)?;
                     if let Some(ref metrics) = self.metrics {
-                        metrics.inc_flow_run_state(StateType::Crashed);
+                        metrics.inc_flow_run_state(target_type);
                     }
                     self.emit_event(
-                        "rustflow.flow-run.crashed".to_string(),
+                        format!("rustflow.flow-run.{}", target_type.as_str()),
                         flow_run_id.to_string(),
                         "flow_run",
                         json!({

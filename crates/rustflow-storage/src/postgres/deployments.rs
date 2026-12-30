@@ -48,6 +48,8 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
         parameter_schema: row.get::<serde_json::Value, _>("parameter_schema"),
         concurrency_limit: row.get("concurrency_limit"),
         collision_strategy,
+        entrypoint: row.get("entrypoint"),
+        working_dir: row.get("working_dir"),
         paused: row.get("paused"),
         version: row.get("version"),
         created_at: row.get::<DateTime<Utc>, _>("created_at"),
@@ -55,7 +57,7 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
     })
 }
 
-const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules, parameters, parameter_schema, concurrency_limit, collision_strategy, paused, version, created_at, updated_at";
+const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules, parameters, parameter_schema, concurrency_limit, collision_strategy, entrypoint, working_dir, paused, version, created_at, updated_at";
 
 #[async_trait]
 impl DeploymentRepo for PostgresStorage {
@@ -107,9 +109,9 @@ impl DeploymentRepo for PostgresStorage {
             INSERT INTO deployments (
                 id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules,
                 parameters, parameter_schema, concurrency_limit, collision_strategy,
-                paused, version, created_at, updated_at
+                entrypoint, working_dir, paused, version, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $13)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1, $15, $15)
             ON CONFLICT (flow_id, name) DO UPDATE SET
                 work_pool_id = EXCLUDED.work_pool_id,
                 work_queue_id = EXCLUDED.work_queue_id,
@@ -119,6 +121,8 @@ impl DeploymentRepo for PostgresStorage {
                 parameter_schema = EXCLUDED.parameter_schema,
                 concurrency_limit = EXCLUDED.concurrency_limit,
                 collision_strategy = EXCLUDED.collision_strategy,
+                entrypoint = EXCLUDED.entrypoint,
+                working_dir = EXCLUDED.working_dir,
                 paused = EXCLUDED.paused,
                 version = deployments.version + 1,
                 updated_at = EXCLUDED.updated_at
@@ -138,6 +142,8 @@ impl DeploymentRepo for PostgresStorage {
             .bind(&cmd.parameter_schema)
             .bind(cmd.concurrency_limit)
             .bind(cmd.collision_strategy.as_str())
+            .bind(cmd.entrypoint)
+            .bind(cmd.working_dir)
             .bind(cmd.paused)
             .bind(now)
             .fetch_one(self.pool())
