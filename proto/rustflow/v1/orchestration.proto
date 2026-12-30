@@ -1,0 +1,190 @@
+syntax = "proto3";
+
+package rustflow.v1;
+
+import "google/protobuf/timestamp.proto";
+import "rustflow/v1/common.proto";
+
+service OrchestrationService {
+  rpc UpsertFlow(UpsertFlowRequest) returns (FlowMessage);
+  rpc CreateFlowRun(CreateFlowRunRequest) returns (FlowRunMessage);
+  rpc GetFlowRun(GetFlowRunRequest) returns (FlowRunMessage);
+  rpc ListFlowRuns(ListFlowRunsRequest) returns (ListFlowRunsResponse);
+  rpc CreateTaskRun(CreateTaskRunRequest) returns (TaskRunMessage);
+  rpc ProposeFlowRunState(ProposeFlowRunStateRequest) returns (ProposeStateResponse);
+  rpc ProposeTaskRunState(ProposeTaskRunStateRequest) returns (ProposeStateResponse);
+  rpc AcquireConcurrencyLease(AcquireConcurrencyLeaseRequest) returns (AcquireConcurrencyLeaseResponse);
+  rpc RenewConcurrencyLease(RenewConcurrencyLeaseRequest) returns (ConcurrencyLeaseMessage);
+  rpc ReleaseConcurrencyLease(ReleaseConcurrencyLeaseRequest) returns (ReleaseConcurrencyLeaseResponse);
+  rpc StreamLogs(stream LogEntryMessage) returns (StreamLogsResponse);
+  rpc SubscribeSignals(SubscribeSignalsRequest) returns (stream ControlSignal);
+}
+
+message FlowMessage {
+  string id = 1;
+  string namespace = 2;
+  string name = 3;
+  string labels_json = 4;
+  google.protobuf.Timestamp created_at = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+
+message UpsertFlowRequest {
+  string namespace = 1;
+  string name = 2;
+  string labels_json = 3;
+}
+
+message FlowRunMessage {
+  string id = 1;
+  string flow_id = 2;
+  optional string deployment_id = 3;
+  optional string work_pool_id = 4;
+  optional string parent_task_run_id = 5;
+  optional string root_flow_run_id = 6;
+  string name = 7;
+  RunState state = 8;
+  string parameters_json = 9;
+  optional string idempotency_key = 10;
+  google.protobuf.Timestamp scheduled_start_time = 11;
+  google.protobuf.Timestamp start_time = 12;
+  google.protobuf.Timestamp end_time = 13;
+  int64 version = 14;
+  google.protobuf.Timestamp created_at = 15;
+  google.protobuf.Timestamp updated_at = 16;
+}
+
+message CreateFlowRunRequest {
+  string flow_id = 1;
+  optional string deployment_id = 2;
+  optional string work_pool_id = 3;
+  optional string parent_task_run_id = 4;
+  optional string root_flow_run_id = 5;
+  string name = 6;
+  RunState initial_state = 7;
+  string parameters_json = 8;
+  optional string idempotency_key = 9;
+}
+
+message GetFlowRunRequest {
+  string flow_run_id = 1;
+}
+
+message ListFlowRunsRequest {
+  optional string flow_id = 1;
+  optional string work_pool_id = 2;
+  optional string root_flow_run_id = 3;
+  repeated StateType state_types = 4;
+  google.protobuf.Timestamp scheduled_before = 5;
+  Pagination pagination = 6;
+}
+
+message ListFlowRunsResponse {
+  repeated FlowRunMessage flow_runs = 1;
+}
+
+message TaskRunMessage {
+  string id = 1;
+  string flow_run_id = 2;
+  string task_key = 3;
+  string name = 4;
+  optional string cache_key = 5;
+  RunState state = 6;
+  int32 attempt = 7;
+  google.protobuf.Timestamp start_time = 8;
+  google.protobuf.Timestamp end_time = 9;
+  int64 version = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message CreateTaskRunRequest {
+  string flow_run_id = 1;
+  string task_key = 2;
+  string name = 3;
+  optional string cache_key = 4;
+  RunState initial_state = 5;
+  int32 attempt = 6;
+}
+
+message ProposeFlowRunStateRequest {
+  string flow_run_id = 1;
+  int64 expected_version = 2;
+  RunState state = 3;
+  optional string reason = 4;
+}
+
+message ProposeTaskRunStateRequest {
+  string task_run_id = 1;
+  int64 expected_version = 2;
+  RunState state = 3;
+  optional string reason = 4;
+}
+
+message ProposeStateResponse {
+  TransitionDecision decision = 1;
+  int64 new_version = 2;
+}
+
+message ConcurrencyLeaseMessage {
+  string id = 1;
+  string limit_id = 2;
+  string holder_id = 3;
+  int64 slots = 4;
+  google.protobuf.Timestamp acquired_at = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message AcquireConcurrencyLeaseRequest {
+  string tag = 1;
+  string holder_id = 2;
+  int64 slots = 3;
+  int64 ttl_ms = 4;
+}
+
+message AcquireConcurrencyLeaseResponse {
+  bool acquired = 1;
+  ConcurrencyLeaseMessage lease = 2;
+  int64 active_slots = 3;
+  int64 max_slots = 4;
+  string status = 5;
+}
+
+message RenewConcurrencyLeaseRequest {
+  string lease_id = 1;
+  int64 extend_ttl_ms = 2;
+}
+
+message ReleaseConcurrencyLeaseRequest {
+  string lease_id = 1;
+}
+
+message ReleaseConcurrencyLeaseResponse {
+  bool released = 1;
+}
+
+message LogEntryMessage {
+  string id = 1;
+  optional string flow_run_id = 2;
+  optional string task_run_id = 3;
+  string level = 4;
+  string message = 5;
+  string logger_name = 6;
+  google.protobuf.Timestamp timestamp = 7;
+}
+
+message StreamLogsResponse {
+  uint64 accepted = 1;
+}
+
+message SubscribeSignalsRequest {
+  string flow_run_id = 1;
+}
+
+message ControlSignal {
+  string signal_id = 1;
+  string flow_run_id = 2;
+  string signal_type = 3;
+  string reason = 4;
+  google.protobuf.Timestamp emitted_at = 5;
+}

@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test-sqlite:
+    name: Unit & SQLite Conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
+  test-postgres:
+    name: PostgreSQL 17 Conformance
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rustflow
+          POSTGRES_PASSWORD: rustflow
+          POSTGRES_DB: rustflow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U rustflow -d rustflow_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      RUSTFLOW_TEST_POSTGRES_URL: postgres://rustflow:rustflow@127.0.0.1:5432/rustflow_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p rustflow-storage --test conformance postgres_conformance -- --ignored --nocapture

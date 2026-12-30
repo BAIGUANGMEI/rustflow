@@ -1,0 +1,180 @@
+//! `rustflow` single-binary CLI entrypoint (M0 scope: config bootstrap & database lifecycle).
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use rustflow_core::{LogFormat, ObservabilityConfig, Result, RustflowConfig, RustflowError};
+use rustflow_storage::open_storage;
+use tracing_subscriber::EnvFilter;
+
+const DEFAULT_CONFIG_TEMPLATE: &str = r#"# rustflow configuration
+[server]
+host = "127.0.0.1"
+port = 4200
+graceful_shutdown_secs = 30
+
+[storage]
+backend = "sqlite"
+path = "./rustflow.db"
+max_read_connections = 4
+busy_timeout_ms = 5000
+
+# [storage]
+# backend = "postgres"
+# url = "postgres://rustflow:rustflow@127.0.0.1:5432/rustflow_test"
+# max_connections = 20
+# min_connections = 2
+# acquire_timeout_secs = 10
+
+[messaging]
+backend = "in_memory"
+channel_capacity = 4096
+
+[observability]
+log_level = "info"
+log_format = "pretty"
+"#;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "rustflow",
+    about = "Dynamic code-first workflow orchestration engine"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Writes a default annotated TOML configuration file (or prints to stdout).
+    InitConfig {
+        /// Output file path. Prints to stdout if omitted.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// Overwrite existing file if it already exists.
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Database schema migration and connectivity diagnostics.
+    Db {
+        #[command(subcommand)]
+        command: DbCommands,
+    },
+
+    /// Prints build version and supported storage backends.
+    Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum DbCommands {
+    /// Runs pending schema migrations and verifies connectivity.
+    Migrate {
+        /// Optional path to a TOML configuration file.
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+    },
+
+    /// Verifies database connectivity without running migrations.
+    Status {
+        /// Optional path to a TOML configuration file.
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+    },
+}
+
+fn init_tracing(obs: &ObservabilityConfig) {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&obs.log_level));
+    match obs.log_format {
+        LogFormat::Pretty => {
+            let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+        }
+        LogFormat::Json => {
+            let _ = tracing_subscriber::fmt()
+                .json()
+                .with_env_filter(filter)
+                .try_init();
+        }
+    }
+}
+
+async fn run() -> Result<()> {
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::InitConfig { output, force } => {
+            if let Some(path) = output {
+                if path.exists() && !force {
+                    return Err(RustflowError::Conflict(format!(
+                        "file already exists: {} (pass --force to overwrite)",
+                        path.display()
+                    )));
+                }
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|err| {
+                        RustflowError::Config(format!(
+                            "failed to create directory {}: {err}",
+                            parent.display()
+                        ))
+                    })?;
+                }
+                std::fs::write(&path, DEFAULT_CONFIG_TEMPLATE).map_err(|err| {
+                    RustflowError::Config(format!("failed to write {}: {err}", path.display()))
+                })?;
+                println!("wrote default configuration to {}", path.display());
+            } else {
+                print!("{DEFAULT_CONFIG_TEMPLATE}");
+            }
+            Ok(())
+        }
+        Commands::Db { command } => match command {
+            DbCommands::Migrate { config } => {
+                let cfg = RustflowConfig::load(config.as_deref())?;
+                init_tracing(&cfg.observability);
+                let storage = open_storage(&cfg.storage, true).await?;
+                storage.health_check().await?;
+                tracing::info!(
+                    backend = storage.backend_name(),
+                    "database migrations applied"
+                );
+                println!(
+                    "migrations applied successfully (backend={})",
+                    storage.backend_name()
+                );
+                Ok(())
+            }
+            DbCommands::Status { config } => {
+                let cfg = RustflowConfig::load(config.as_deref())?;
+                init_tracing(&cfg.observability);
+                let storage = open_storage(&cfg.storage, false).await?;
+                storage.health_check().await?;
+                println!("database reachable (backend={})", storage.backend_name());
+                Ok(())
+            }
+        },
+        Commands::Version => {
+            println!(
+                "rustflow {} (backends: sqlite, postgres)",
+                env!("CARGO_PKG_VERSION")
+            );
+            Ok(())
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

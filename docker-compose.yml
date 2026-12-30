@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: rustflow-postgres
+    environment:
+      POSTGRES_USER: ${RUSTFLOW_PG_USER:-rustflow}
+      POSTGRES_PASSWORD: ${RUSTFLOW_PG_PASSWORD:-rustflow}
+      POSTGRES_DB: ${RUSTFLOW_PG_DB:-rustflow_test}
+    ports:
+      - "${RUSTFLOW_PG_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${RUSTFLOW_PG_USER:-rustflow} -d ${RUSTFLOW_PG_DB:-rustflow_test}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - rustflow_pg_data:/var/lib/postgresql/data
+
+volumes:
+  rustflow_pg_data:

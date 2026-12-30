@@ -1,0 +1,325 @@
+//! Layered configuration loading via `figment` with explicit validation.
+//!
+//! Precedence (lowest -> highest):
+//! 1. Built-in defaults (`RustflowConfig::default()`)
+//! 2. Optional TOML configuration file
+//! 3. Environment variables prefixed with `RUSTFLOW_` using `__` as nested delimiter
+
+use std::path::{Path, PathBuf};
+
+use figment::Figment;
+use figment::providers::{Env, Format, Serialized, Toml};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Result, RustflowError};
+
+/// Root configuration for `rustflow`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RustflowConfig {
+    pub server: ServerConfig,
+    pub storage: StorageConfig,
+    pub messaging: MessagingConfig,
+    pub observability: ObservabilityConfig,
+}
+
+/// Network server listener configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+    pub graceful_shutdown_secs: u64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 4200,
+            graceful_shutdown_secs: 30,
+        }
+    }
+}
+
+/// Storage backend configuration (`sqlite` single-binary or `postgres` cluster).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "backend", rename_all = "snake_case")]
+pub enum StorageConfig {
+    Sqlite {
+        path: PathBuf,
+        max_read_connections: u32,
+        busy_timeout_ms: u64,
+    },
+    Postgres {
+        url: String,
+        max_connections: u32,
+        min_connections: u32,
+        acquire_timeout_secs: u64,
+    },
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self::Sqlite {
+            path: PathBuf::from("./rustflow.db"),
+            max_read_connections: 4,
+            busy_timeout_ms: 5_000,
+        }
+    }
+}
+
+/// Event broker configuration (adapter implementations land in M3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "backend", rename_all = "snake_case")]
+pub enum MessagingConfig {
+    InMemory { channel_capacity: usize },
+    Nats { url: String, stream_name: String },
+    Redis { url: String, stream_prefix: String },
+}
+
+impl Default for MessagingConfig {
+    fn default() -> Self {
+        Self::InMemory {
+            channel_capacity: 4_096,
+        }
+    }
+}
+
+/// Log output format.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFormat {
+    #[default]
+    Pretty,
+    Json,
+}
+
+/// Structured logging and telemetry configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservabilityConfig {
+    pub log_level: String,
+    pub log_format: LogFormat,
+    pub otlp_endpoint: Option<String>,
+}
+
+impl Default for ObservabilityConfig {
+    fn default() -> Self {
+        Self {
+            log_level: "info".to_string(),
+            log_format: LogFormat::Pretty,
+            otlp_endpoint: None,
+        }
+    }
+}
+
+impl RustflowConfig {
+    /// Loads configuration from defaults, optional TOML file, and `RUSTFLOW_*` env vars.
+    pub fn load(config_path: Option<&Path>) -> Result<Self> {
+        let mut figment = Figment::from(Serialized::defaults(Self::default()));
+        if let Some(path) = config_path {
+            if !path.exists() {
+                return Err(RustflowError::Config(format!(
+                    "configuration file not found: {}",
+                    path.display()
+                )));
+            }
+            figment = figment.merge(Toml::file(path));
+        }
+        figment = figment.merge(Env::prefixed("RUSTFLOW_").split("__"));
+        Self::load_from_figment(figment)
+    }
+
+    /// Extracts and validates configuration from an arbitrary [`Figment`] pipeline.
+    pub fn load_from_figment(figment: Figment) -> Result<Self> {
+        let cfg: Self = figment
+            .extract()
+            .map_err(|err| RustflowError::Config(err.to_string()))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validates cross-field and boundary invariants before starting subsystems.
+    pub fn validate(&self) -> Result<()> {
+        if self.server.host.trim().is_empty() {
+            return Err(RustflowError::Config(
+                "server.host must not be empty".to_string(),
+            ));
+        }
+        if self.server.port == 0 {
+            return Err(RustflowError::Config(
+                "server.port must be greater than 0".to_string(),
+            ));
+        }
+
+        match &self.storage {
+            StorageConfig::Sqlite {
+                path,
+                max_read_connections,
+                busy_timeout_ms,
+            } => {
+                if path.as_os_str().is_empty() {
+                    return Err(RustflowError::Config(
+                        "storage.path must not be empty for sqlite backend".to_string(),
+                    ));
+                }
+                if *max_read_connections == 0 {
+                    return Err(RustflowError::Config(
+                        "storage.max_read_connections must be >= 1".to_string(),
+                    ));
+                }
+                if *busy_timeout_ms == 0 {
+                    return Err(RustflowError::Config(
+                        "storage.busy_timeout_ms must be >= 1".to_string(),
+                    ));
+                }
+            }
+            StorageConfig::Postgres {
+                url,
+                max_connections,
+                min_connections,
+                acquire_timeout_secs,
+            } => {
+                if url.trim().is_empty() {
+                    return Err(RustflowError::Config(
+                        "storage.url must not be empty for postgres backend".to_string(),
+                    ));
+                }
+                if *max_connections == 0 {
+                    return Err(RustflowError::Config(
+                        "storage.max_connections must be >= 1".to_string(),
+                    ));
+                }
+                if min_connections > max_connections {
+                    return Err(RustflowError::Config(format!(
+                        "storage.min_connections ({min_connections}) cannot exceed max_connections ({max_connections})"
+                    )));
+                }
+                if *acquire_timeout_secs == 0 {
+                    return Err(RustflowError::Config(
+                        "storage.acquire_timeout_secs must be >= 1".to_string(),
+                    ));
+                }
+            }
+        }
+
+        match &self.messaging {
+            MessagingConfig::InMemory { channel_capacity } => {
+                if *channel_capacity == 0 {
+                    return Err(RustflowError::Config(
+                        "messaging.channel_capacity must be >= 1".to_string(),
+                    ));
+                }
+            }
+            MessagingConfig::Nats { url, stream_name } => {
+                if url.trim().is_empty() || stream_name.trim().is_empty() {
+                    return Err(RustflowError::Config(
+                        "messaging.url and messaging.stream_name must not be empty for nats"
+                            .to_string(),
+                    ));
+                }
+            }
+            MessagingConfig::Redis { url, stream_prefix } => {
+                if url.trim().is_empty() || stream_prefix.trim().is_empty() {
+                    return Err(RustflowError::Config(
+                        "messaging.url and messaging.stream_prefix must not be empty for redis"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+
+        if self.observability.log_level.trim().is_empty() {
+            return Err(RustflowError::Config(
+                "observability.log_level must not be empty".to_string(),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_valid_sqlite() {
+        let cfg = RustflowConfig::default();
+        assert!(cfg.validate().is_ok());
+        assert!(matches!(cfg.storage, StorageConfig::Sqlite { .. }));
+    }
+
+    #[test]
+    fn figment_layers_toml_and_overrides() {
+        let toml_str = r#"
+[server]
+host = "0.0.0.0"
+port = 5200
+
+[storage]
+backend = "postgres"
+url = "postgres://u:p@localhost:5432/db"
+max_connections = 16
+min_connections = 2
+acquire_timeout_secs = 8
+
+[observability]
+log_level = "debug"
+log_format = "json"
+"#;
+
+        let figment = Figment::from(Serialized::defaults(RustflowConfig::default()))
+            .merge(Toml::string(toml_str))
+            .merge(Serialized::default("server.port", 6200u16));
+
+        let cfg = RustflowConfig::load_from_figment(figment).expect("valid layered config");
+        assert_eq!(cfg.server.host, "0.0.0.0");
+        assert_eq!(cfg.server.port, 6200);
+        assert_eq!(cfg.observability.log_level, "debug");
+        assert_eq!(cfg.observability.log_format, LogFormat::Json);
+        assert_eq!(
+            cfg.storage,
+            StorageConfig::Postgres {
+                url: "postgres://u:p@localhost:5432/db".to_string(),
+                max_connections: 16,
+                min_connections: 2,
+                acquire_timeout_secs: 8,
+            }
+        );
+    }
+
+    #[test]
+    fn validation_rejects_invalid_boundaries() {
+        let mut cfg = RustflowConfig::default();
+        cfg.server.port = 0;
+        assert!(cfg.validate().is_err());
+
+        let cfg = RustflowConfig {
+            storage: StorageConfig::Sqlite {
+                path: PathBuf::from("./test.db"),
+                max_read_connections: 0,
+                busy_timeout_ms: 1000,
+            },
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err());
+
+        let cfg = RustflowConfig {
+            storage: StorageConfig::Postgres {
+                url: "postgres://localhost/db".to_string(),
+                max_connections: 4,
+                min_connections: 8,
+                acquire_timeout_secs: 5,
+            },
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err());
+
+        let cfg = RustflowConfig {
+            messaging: MessagingConfig::InMemory {
+                channel_capacity: 0,
+            },
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+}

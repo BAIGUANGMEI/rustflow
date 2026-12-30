@@ -1,0 +1,48 @@
+# rustflow configuration example
+#
+# Layering precedence (lowest -> highest):
+#   1. Built-in defaults
+#   2. TOML file passed via `--config`
+#   3. Environment variables prefixed with `RUSTFLOW_` and `__` as nested separator
+#      e.g. RUSTFLOW_STORAGE__BACKEND=postgres
+#           RUSTFLOW_STORAGE__URL=postgres://rustflow:rustflow@127.0.0.1:5432/rustflow
+
+[server]
+host = "127.0.0.1"
+port = 4200
+graceful_shutdown_secs = 30
+
+# Default single-binary mode: SQLite with WAL + physical read/write pool split.
+[storage]
+backend = "sqlite"
+path = "./rustflow.db"
+max_read_connections = 4
+busy_timeout_ms = 5000
+
+# Production cluster mode: PostgreSQL (uncomment to switch without changing binaries).
+# [storage]
+# backend = "postgres"
+# url = "postgres://rustflow:rustflow@127.0.0.1:5432/rustflow_test"
+# max_connections = 20
+# min_connections = 2
+# acquire_timeout_secs = 10
+
+[messaging]
+backend = "in_memory"
+channel_capacity = 4096
+
+# Distributed event bus options (wired in M3):
+# [messaging]
+# backend = "nats"
+# url = "nats://127.0.0.1:4222"
+# stream_name = "RUSTFLOW_EVENTS"
+#
+# [messaging]
+# backend = "redis"
+# url = "redis://127.0.0.1:6379"
+# stream_prefix = "rustflow:events"
+
+[observability]
+log_level = "info"
+log_format = "pretty" # "pretty" | "json"
+# otlp_endpoint = "http://127.0.0.1:4317"

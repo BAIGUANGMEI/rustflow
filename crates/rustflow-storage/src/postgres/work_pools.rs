@@ -1,0 +1,98 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use rustflow_core::{
+    Pagination, Result, RustflowError, UpsertWorkPool, WorkPool, WorkPoolId, now_utc,
+};
+use sqlx::Row;
+use sqlx::postgres::PgRow;
+use uuid::Uuid;
+
+use super::{PostgresStorage, map_pg_err};
+use crate::traits::WorkPoolRepo;
+
+fn row_to_work_pool(row: &PgRow) -> WorkPool {
+    WorkPool {
+        id: WorkPoolId::from_uuid(row.get::<Uuid, _>("id")),
+        name: row.get("name"),
+        pool_type: row.get("pool_type"),
+        base_job_template: row.get::<serde_json::Value, _>("base_job_template"),
+        paused: row.get("paused"),
+        created_at: row.get::<DateTime<Utc>, _>("created_at"),
+        updated_at: row.get::<DateTime<Utc>, _>("updated_at"),
+    }
+}
+
+#[async_trait]
+impl WorkPoolRepo for PostgresStorage {
+    async fn upsert_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool> {
+        let now = now_utc();
+        let id = WorkPoolId::new().into_uuid();
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO work_pools (id, name, pool_type, base_job_template, paused, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $6)
+            ON CONFLICT (name) DO UPDATE SET
+                pool_type = EXCLUDED.pool_type,
+                base_job_template = EXCLUDED.base_job_template,
+                paused = EXCLUDED.paused,
+                updated_at = EXCLUDED.updated_at
+            RETURNING id, name, pool_type, base_job_template, paused, created_at, updated_at
+            "#,
+        )
+        .bind(id)
+        .bind(&cmd.name)
+        .bind(&cmd.pool_type)
+        .bind(&cmd.base_job_template)
+        .bind(cmd.paused)
+        .bind(now)
+        .fetch_one(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(row_to_work_pool(&row))
+    }
+
+    async fn get_work_pool(&self, id: WorkPoolId) -> Result<WorkPool> {
+        let row = sqlx::query(
+            "SELECT id, name, pool_type, base_job_template, paused, created_at, updated_at FROM work_pools WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        match row {
+            Some(row) => Ok(row_to_work_pool(&row)),
+            None => Err(RustflowError::NotFound {
+                entity: "work_pool",
+                id: id.to_string(),
+            }),
+        }
+    }
+
+    async fn get_work_pool_by_name(&self, name: &str) -> Result<Option<WorkPool>> {
+        let row = sqlx::query(
+            "SELECT id, name, pool_type, base_job_template, paused, created_at, updated_at FROM work_pools WHERE name = $1",
+        )
+        .bind(name)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(row.as_ref().map(row_to_work_pool))
+    }
+
+    async fn list_work_pools(&self, pagination: Pagination) -> Result<Vec<WorkPool>> {
+        let rows = sqlx::query(
+            "SELECT id, name, pool_type, base_job_template, paused, created_at, updated_at FROM work_pools ORDER BY name ASC LIMIT $1 OFFSET $2",
+        )
+        .bind(i64::from(pagination.limit))
+        .bind(i64::from(pagination.offset))
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(rows.iter().map(row_to_work_pool).collect())
+    }
+}

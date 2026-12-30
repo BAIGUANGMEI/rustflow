@@ -1,0 +1,808 @@
+//! Dual-backend storage conformance test suite.
+//!
+//! Identical assertions execute against:
+//! - File-backed SQLite (`WAL` mode + physical read/write pool split)
+//! - In-memory SQLite (`:memory:`)
+//! - Real PostgreSQL 17 (`--ignored`, enabled via `RUSTFLOW_TEST_POSTGRES_URL`)
+
+use std::collections::HashSet;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use chrono::Duration;
+use rustflow_core::{
+    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, CreateFlowRun,
+    CreateTaskRun, FlowId, FlowRunFilter, FlowRunId, Pagination, RunKind, RunState, RustflowError,
+    StateType, TaskRunId, UpsertConcurrencyLimit, UpsertFlow, UpsertWorkPool, WorkPoolId, now_utc,
+};
+use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend};
+use serde_json::json;
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{AssertSqlSafe, Executor, PgPool};
+use tempfile::TempDir;
+use tokio::task::JoinSet;
+use uuid::Uuid;
+
+async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
+    backend.health_check().await.expect("health check passes");
+
+    conformance_flow_and_work_pool_upsert(backend.clone()).await;
+    conformance_flow_run_lifecycle_idempotency_and_filters(backend.clone()).await;
+    conformance_optimistic_locking_version_conflict(backend.clone()).await;
+    conformance_task_run_lifecycle_and_cas(backend.clone()).await;
+    conformance_concurrency_lease_high_contention(backend.clone()).await;
+    conformance_lease_renewal_and_expiration_reaping(backend.clone()).await;
+    conformance_atomic_work_claiming_no_duplicates(backend).await;
+}
+
+async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
+    let flow1 = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("analytics", "daily-etl").with_labels(json!({ "env": "dev" })))
+        .await
+        .expect("insert flow");
+    let flow2 = backend
+        .flows()
+        .upsert_flow(
+            UpsertFlow::new("analytics", "daily-etl").with_labels(json!({ "env": "prod" })),
+        )
+        .await
+        .expect("upsert existing flow");
+    assert_eq!(flow1.id, flow2.id);
+    assert_eq!(flow2.labels, json!({ "env": "prod" }));
+
+    let fetched = backend
+        .flows()
+        .get_flow(flow1.id)
+        .await
+        .expect("get flow by id");
+    assert_eq!(fetched.name, "daily-etl");
+
+    let by_name = backend
+        .flows()
+        .get_flow_by_name("analytics", "daily-etl")
+        .await
+        .expect("lookup by name")
+        .expect("flow exists");
+    assert_eq!(by_name.id, flow1.id);
+
+    let missing_flow = backend.flows().get_flow(FlowId::new()).await;
+    assert!(matches!(missing_flow, Err(RustflowError::NotFound { .. })));
+
+    let pool1 = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("default-process", "process"))
+        .await
+        .expect("insert work pool");
+    let mut updated_pool = UpsertWorkPool::new("default-process", "process");
+    updated_pool.paused = true;
+    updated_pool.base_job_template = json!({ "command": "python" });
+    let pool2 = backend
+        .work_pools()
+        .upsert_work_pool(updated_pool)
+        .await
+        .expect("upsert work pool");
+    assert_eq!(pool1.id, pool2.id);
+    assert!(pool2.paused);
+    assert_eq!(pool2.base_job_template, json!({ "command": "python" }));
+
+    let missing_pool = backend.work_pools().get_work_pool(WorkPoolId::new()).await;
+    assert!(matches!(missing_pool, Err(RustflowError::NotFound { .. })));
+}
+
+async fn conformance_flow_run_lifecycle_idempotency_and_filters(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("core", "lifecycle-flow"))
+        .await
+        .expect("upsert flow");
+    let pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("lifecycle-pool", "process"))
+        .await
+        .expect("upsert pool");
+
+    let t0 = now_utc();
+    let mut create_cmd = CreateFlowRun::new(flow.id, "run-alpha", RunState::scheduled(Some(t0)));
+    create_cmd.work_pool_id = Some(pool.id);
+    create_cmd.parameters = json!({ "batch": 42 });
+    create_cmd.idempotency_key = Some("idem-lifecycle-1".to_string());
+
+    let run = backend
+        .flow_runs()
+        .create_flow_run(create_cmd.clone())
+        .await
+        .expect("create flow run");
+    let duplicate = backend
+        .flow_runs()
+        .create_flow_run(create_cmd)
+        .await
+        .expect("idempotent re-create");
+    assert_eq!(run.id, duplicate.id);
+    assert_eq!(run.version, 1);
+    assert_eq!(run.state_type, StateType::Scheduled);
+    assert!(run.start_time.is_none());
+    assert!(run.end_time.is_none());
+
+    // Create a second run scheduled far in the future to validate scheduled_before filtering.
+    let mut future_cmd = CreateFlowRun::new(
+        flow.id,
+        "run-future",
+        RunState::scheduled(Some(t0 + Duration::hours(2))),
+    );
+    future_cmd.work_pool_id = Some(pool.id);
+    let future_run = backend
+        .flow_runs()
+        .create_flow_run(future_cmd)
+        .await
+        .expect("create future run");
+
+    let filtered = backend
+        .flow_runs()
+        .list_flow_runs(
+            &FlowRunFilter {
+                flow_id: Some(flow.id),
+                work_pool_id: Some(pool.id),
+                state_types: Some(vec![StateType::Scheduled]),
+                scheduled_before: Some(t0 + Duration::seconds(5)),
+                ..FlowRunFilter::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("filter flow runs");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, run.id);
+
+    // Empty state_types filter yields empty result cleanly.
+    let empty = backend
+        .flow_runs()
+        .list_flow_runs(
+            &FlowRunFilter {
+                state_types: Some(Vec::new()),
+                ..FlowRunFilter::default()
+            },
+            Pagination::default(),
+        )
+        .await
+        .expect("empty filter");
+    assert!(empty.is_empty());
+
+    // Full lifecycle transitions: Scheduled -> Pending -> Running -> Completed.
+    let run = backend
+        .flow_runs()
+        .apply_flow_run_state(ApplyFlowRunState {
+            flow_run_id: run.id,
+            expected_version: 1,
+            state: RunState::pending(),
+            reason: Some("picked up".to_string()),
+        })
+        .await
+        .expect("pending");
+    assert_eq!(run.version, 2);
+    assert!(run.start_time.is_none());
+
+    let run = backend
+        .flow_runs()
+        .apply_flow_run_state(ApplyFlowRunState {
+            flow_run_id: run.id,
+            expected_version: 2,
+            state: RunState::running(),
+            reason: Some("worker started".to_string()),
+        })
+        .await
+        .expect("running");
+    assert_eq!(run.version, 3);
+    assert!(run.start_time.is_some());
+    assert!(run.end_time.is_none());
+
+    let run = backend
+        .flow_runs()
+        .apply_flow_run_state(ApplyFlowRunState {
+            flow_run_id: run.id,
+            expected_version: 3,
+            state: RunState::completed().with_message("all done"),
+            reason: Some("finished".to_string()),
+        })
+        .await
+        .expect("completed");
+    assert_eq!(run.version, 4);
+    assert!(run.start_time.is_some());
+    assert!(run.end_time.is_some());
+    assert_eq!(run.state_message.as_deref(), Some("all done"));
+
+    let transitions = backend
+        .flow_runs()
+        .list_state_transitions(RunKind::Flow, run.id.into_uuid())
+        .await
+        .expect("list transitions");
+    let edges: Vec<(Option<StateType>, StateType)> = transitions
+        .iter()
+        .map(|t| (t.from_state, t.to_state))
+        .collect();
+    assert_eq!(
+        edges,
+        vec![
+            (None, StateType::Scheduled),
+            (Some(StateType::Scheduled), StateType::Pending),
+            (Some(StateType::Pending), StateType::Running),
+            (Some(StateType::Running), StateType::Completed),
+        ]
+    );
+
+    // Pagination check across both runs in this flow.
+    let page = backend
+        .flow_runs()
+        .list_flow_runs(
+            &FlowRunFilter {
+                flow_id: Some(flow.id),
+                ..FlowRunFilter::default()
+            },
+            Pagination::new(1, 0),
+        )
+        .await
+        .expect("paginated list");
+    assert_eq!(page.len(), 1);
+    assert!(page[0].id == run.id || page[0].id == future_run.id);
+
+    let missing = backend.flow_runs().get_flow_run(FlowRunId::new()).await;
+    assert!(matches!(missing, Err(RustflowError::NotFound { .. })));
+}
+
+async fn conformance_optimistic_locking_version_conflict(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("core", "cas-flow"))
+        .await
+        .expect("upsert flow");
+    let run = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun::new(flow.id, "cas-run", RunState::pending()))
+        .await
+        .expect("create flow run");
+
+    let mut set = JoinSet::new();
+    for i in 0..10 {
+        let backend = backend.clone();
+        let run_id = run.id;
+        set.spawn(async move {
+            backend
+                .flow_runs()
+                .apply_flow_run_state(ApplyFlowRunState {
+                    flow_run_id: run_id,
+                    expected_version: 1,
+                    state: RunState::running().with_message(format!("contender-{i}")),
+                    reason: Some(format!("race-{i}")),
+                })
+                .await
+        });
+    }
+
+    let mut succeeded = 0usize;
+    let mut version_conflicts = 0usize;
+    while let Some(res) = set.join_next().await {
+        match res.expect("task join") {
+            Ok(updated) => {
+                assert_eq!(updated.version, 2);
+                succeeded += 1;
+            }
+            Err(RustflowError::VersionMismatch {
+                entity: "flow_run",
+                expected: 1,
+                actual: 2,
+                ..
+            }) => {
+                version_conflicts += 1;
+            }
+            Err(other) => panic!("unexpected error in CAS race: {other}"),
+        }
+    }
+
+    assert_eq!(
+        succeeded, 1,
+        "exactly one contender must win version 1 -> 2"
+    );
+    assert_eq!(
+        version_conflicts, 9,
+        "all other contenders must see VersionMismatch"
+    );
+
+    let transitions = backend
+        .flow_runs()
+        .list_state_transitions(RunKind::Flow, run.id.into_uuid())
+        .await
+        .expect("list transitions");
+    // Initial creation transition + exactly 1 winning transition.
+    assert_eq!(transitions.len(), 2);
+}
+
+async fn conformance_task_run_lifecycle_and_cas(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("core", "task-flow"))
+        .await
+        .expect("upsert flow");
+    let flow_run = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun::new(
+            flow.id,
+            "parent-run",
+            RunState::running(),
+        ))
+        .await
+        .expect("create flow run");
+
+    let task1 = backend
+        .task_runs()
+        .create_task_run(CreateTaskRun::new(
+            flow_run.id,
+            "extract",
+            "extract-1",
+            RunState::pending(),
+        ))
+        .await
+        .expect("create task1");
+    let task2 = backend
+        .task_runs()
+        .create_task_run(CreateTaskRun::new(
+            flow_run.id,
+            "transform",
+            "transform-1",
+            RunState::pending(),
+        ))
+        .await
+        .expect("create task2");
+
+    let tasks = backend
+        .task_runs()
+        .list_task_runs_by_flow_run(flow_run.id)
+        .await
+        .expect("list tasks");
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0].id, task1.id);
+    assert_eq!(tasks[1].id, task2.id);
+
+    let running = backend
+        .task_runs()
+        .apply_task_run_state(ApplyTaskRunState {
+            task_run_id: task1.id,
+            expected_version: 1,
+            state: RunState::running(),
+            reason: None,
+        })
+        .await
+        .expect("task1 running");
+    assert_eq!(running.version, 2);
+    assert!(running.start_time.is_some());
+
+    let conflict = backend
+        .task_runs()
+        .apply_task_run_state(ApplyTaskRunState {
+            task_run_id: task1.id,
+            expected_version: 1,
+            state: RunState::completed(),
+            reason: None,
+        })
+        .await;
+    assert!(matches!(
+        conflict,
+        Err(RustflowError::VersionMismatch {
+            entity: "task_run",
+            expected: 1,
+            actual: 2,
+            ..
+        })
+    ));
+
+    let completed = backend
+        .task_runs()
+        .apply_task_run_state(ApplyTaskRunState {
+            task_run_id: task1.id,
+            expected_version: 2,
+            state: RunState::completed(),
+            reason: Some("ok".to_string()),
+        })
+        .await
+        .expect("task1 completed");
+    assert!(completed.end_time.is_some());
+
+    let task_transitions = backend
+        .flow_runs()
+        .list_state_transitions(RunKind::Task, task1.id.into_uuid())
+        .await
+        .expect("task transitions");
+    assert_eq!(task_transitions.len(), 3);
+
+    let flow_transitions = backend
+        .flow_runs()
+        .list_state_transitions(RunKind::Flow, flow_run.id.into_uuid())
+        .await
+        .expect("flow transitions");
+    assert_eq!(flow_transitions.len(), 1);
+
+    let missing_task = backend.task_runs().get_task_run(TaskRunId::new()).await;
+    assert!(matches!(missing_task, Err(RustflowError::NotFound { .. })));
+}
+
+async fn conformance_concurrency_lease_high_contention(backend: Arc<dyn StorageBackend>) {
+    let tag = "high-contention-gpu";
+    let limit = backend
+        .leases()
+        .upsert_concurrency_limit(UpsertConcurrencyLimit::new(tag, 3))
+        .await
+        .expect("upsert limit");
+    assert_eq!(limit.max_slots, 3);
+    assert_eq!(limit.active_slots, 0);
+
+    // Unknown and inactive tag checks.
+    let missing = backend
+        .leases()
+        .acquire_lease(
+            AcquireLeaseRequest {
+                tag: "does-not-exist".to_string(),
+                holder_id: "h0".to_string(),
+                slots: 1,
+                ttl_ms: 10_000,
+            },
+            now_utc(),
+        )
+        .await
+        .expect("acquire missing tag");
+    assert_eq!(missing, AcquireLeaseOutcome::NotFound);
+
+    let now = now_utc();
+    let mut set = JoinSet::new();
+    for i in 0..60 {
+        let backend = backend.clone();
+        set.spawn(async move {
+            backend
+                .leases()
+                .acquire_lease(
+                    AcquireLeaseRequest {
+                        tag: tag.to_string(),
+                        holder_id: format!("worker-{i}"),
+                        slots: 1,
+                        ttl_ms: 60_000,
+                    },
+                    now,
+                )
+                .await
+        });
+    }
+
+    let mut acquired = Vec::new();
+    let mut exhausted = 0usize;
+    while let Some(res) = set.join_next().await {
+        match res.expect("task join").expect("acquire result") {
+            AcquireLeaseOutcome::Acquired(lease) => acquired.push(lease),
+            AcquireLeaseOutcome::Exhausted { max_slots, .. } => {
+                assert_eq!(max_slots, 3);
+                exhausted += 1;
+            }
+            other => panic!("unexpected lease outcome: {other:?}"),
+        }
+    }
+
+    assert_eq!(acquired.len(), 3, "limit must never be breached");
+    assert_eq!(exhausted, 57);
+
+    let after = backend
+        .leases()
+        .get_concurrency_limit_by_tag(tag)
+        .await
+        .expect("fetch limit")
+        .expect("limit exists");
+    assert_eq!(after.active_slots, 3);
+
+    // Release once succeeds; double-release is a safe no-op.
+    let first_id = acquired[0].id;
+    assert!(
+        backend
+            .leases()
+            .release_lease(first_id)
+            .await
+            .expect("first release")
+    );
+    assert!(
+        !backend
+            .leases()
+            .release_lease(first_id)
+            .await
+            .expect("double release")
+    );
+
+    let after_release = backend
+        .leases()
+        .get_concurrency_limit_by_tag(tag)
+        .await
+        .expect("fetch limit")
+        .expect("limit exists");
+    assert_eq!(after_release.active_slots, 2);
+
+    // Re-acquiring 1 slot succeeds and brings active_slots back to 3.
+    let reacquired = backend
+        .leases()
+        .acquire_lease(
+            AcquireLeaseRequest {
+                tag: tag.to_string(),
+                holder_id: "replacement-worker".to_string(),
+                slots: 1,
+                ttl_ms: 60_000,
+            },
+            now,
+        )
+        .await
+        .expect("reacquire");
+    assert!(matches!(reacquired, AcquireLeaseOutcome::Acquired(_)));
+
+    let final_limit = backend
+        .leases()
+        .get_concurrency_limit_by_tag(tag)
+        .await
+        .expect("fetch limit")
+        .expect("limit exists");
+    assert_eq!(final_limit.active_slots, 3);
+}
+
+async fn conformance_lease_renewal_and_expiration_reaping(backend: Arc<dyn StorageBackend>) {
+    let tag = "reap-test-pool";
+    backend
+        .leases()
+        .upsert_concurrency_limit(UpsertConcurrencyLimit::new(tag, 2))
+        .await
+        .expect("upsert limit");
+
+    let t0 = now_utc();
+    let short_lease = match backend
+        .leases()
+        .acquire_lease(
+            AcquireLeaseRequest {
+                tag: tag.to_string(),
+                holder_id: "short".to_string(),
+                slots: 1,
+                ttl_ms: 10_000,
+            },
+            t0,
+        )
+        .await
+        .expect("short lease")
+    {
+        AcquireLeaseOutcome::Acquired(lease) => lease,
+        other => panic!("expected acquired short lease, got {other:?}"),
+    };
+
+    let long_lease = match backend
+        .leases()
+        .acquire_lease(
+            AcquireLeaseRequest {
+                tag: tag.to_string(),
+                holder_id: "long".to_string(),
+                slots: 1,
+                ttl_ms: 60_000,
+            },
+            t0,
+        )
+        .await
+        .expect("long lease")
+    {
+        AcquireLeaseOutcome::Acquired(lease) => lease,
+        other => panic!("expected acquired long lease, got {other:?}"),
+    };
+
+    let renewed = backend
+        .leases()
+        .renew_lease(
+            long_lease.id,
+            t0 + Duration::seconds(120),
+            t0 + Duration::seconds(5),
+        )
+        .await
+        .expect("renew live lease");
+    assert_eq!(renewed.expires_at, t0 + Duration::seconds(120));
+
+    let t_later = t0 + Duration::seconds(30);
+    let expired_renew = backend
+        .leases()
+        .renew_lease(short_lease.id, t_later + Duration::seconds(60), t_later)
+        .await;
+    assert!(matches!(expired_renew, Err(RustflowError::Conflict(_))));
+
+    let summary = backend
+        .leases()
+        .reap_expired_leases(t_later)
+        .await
+        .expect("reap expired leases");
+    assert_eq!(summary.reaped_leases, 1);
+    assert_eq!(summary.released_slots, 1);
+
+    let limit = backend
+        .leases()
+        .get_concurrency_limit_by_tag(tag)
+        .await
+        .expect("get limit")
+        .expect("exists");
+    assert_eq!(limit.active_slots, 1);
+
+    let replacement = backend
+        .leases()
+        .acquire_lease(
+            AcquireLeaseRequest {
+                tag: tag.to_string(),
+                holder_id: "new-holder".to_string(),
+                slots: 1,
+                ttl_ms: 30_000,
+            },
+            t_later,
+        )
+        .await
+        .expect("acquire freed slot");
+    assert!(matches!(replacement, AcquireLeaseOutcome::Acquired(_)));
+}
+
+async fn conformance_atomic_work_claiming_no_duplicates(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("core", "claim-flow"))
+        .await
+        .expect("upsert flow");
+    let pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("claim-pool", "process"))
+        .await
+        .expect("upsert pool");
+
+    let now = now_utc();
+    let mut ready_ids = HashSet::new();
+    let mut future_ids = HashSet::new();
+
+    for i in 0..10 {
+        let mut cmd = CreateFlowRun::new(
+            flow.id,
+            format!("ready-{i}"),
+            RunState::scheduled(Some(now - Duration::seconds(10 - i))),
+        );
+        cmd.work_pool_id = Some(pool.id);
+        let run = backend
+            .flow_runs()
+            .create_flow_run(cmd)
+            .await
+            .expect("create ready run");
+        ready_ids.insert(run.id);
+    }
+
+    for i in 0..2 {
+        let mut cmd = CreateFlowRun::new(
+            flow.id,
+            format!("future-{i}"),
+            RunState::scheduled(Some(now + Duration::minutes(10))),
+        );
+        cmd.work_pool_id = Some(pool.id);
+        let run = backend
+            .flow_runs()
+            .create_flow_run(cmd)
+            .await
+            .expect("create future run");
+        future_ids.insert(run.id);
+    }
+
+    let mut set = JoinSet::new();
+    for _ in 0..8 {
+        let backend = backend.clone();
+        let pool_id = pool.id;
+        set.spawn(async move {
+            let mut local_claimed = Vec::new();
+            loop {
+                let batch = backend
+                    .flow_runs()
+                    .claim_pending_flow_runs(pool_id, 2, now)
+                    .await
+                    .expect("claim batch");
+                if batch.is_empty() {
+                    break;
+                }
+                local_claimed.extend(batch);
+            }
+            local_claimed
+        });
+    }
+
+    let mut seen_ids = HashSet::new();
+    while let Some(res) = set.join_next().await {
+        for run in res.expect("worker task join") {
+            assert!(
+                seen_ids.insert(run.id),
+                "duplicate claim detected for flow_run {}",
+                run.id
+            );
+            assert_eq!(run.state_type, StateType::Pending);
+            assert_eq!(run.version, 2);
+
+            let transitions = backend
+                .flow_runs()
+                .list_state_transitions(RunKind::Flow, run.id.into_uuid())
+                .await
+                .expect("transitions");
+            assert_eq!(transitions.len(), 2);
+            assert_eq!(transitions[1].from_state, Some(StateType::Scheduled));
+            assert_eq!(transitions[1].to_state, StateType::Pending);
+        }
+    }
+
+    assert_eq!(seen_ids, ready_ids, "must claim exactly the 10 ready runs");
+    for future_id in future_ids {
+        let run = backend
+            .flow_runs()
+            .get_flow_run(future_id)
+            .await
+            .expect("get future run");
+        assert_eq!(run.state_type, StateType::Scheduled);
+        assert_eq!(run.version, 1);
+    }
+}
+
+#[tokio::test]
+async fn sqlite_file_wal_conformance() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let db_path = temp_dir.path().join("rustflow_conformance.db");
+    let storage = SqliteStorage::connect(&db_path, 4, 5_000, true)
+        .await
+        .expect("connect sqlite wal");
+    run_full_conformance_suite(Arc::new(storage)).await;
+}
+
+#[tokio::test]
+async fn sqlite_memory_conformance() {
+    let storage = SqliteStorage::connect_in_memory(5_000, true)
+        .await
+        .expect("connect sqlite memory");
+    run_full_conformance_suite(Arc::new(storage)).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires RUSTFLOW_TEST_POSTGRES_URL pointing to a running PostgreSQL instance"]
+async fn postgres_conformance() {
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_URL")
+        .expect("RUSTFLOW_TEST_POSTGRES_URL must be set to run postgres_conformance");
+
+    let schema = format!("rustflow_test_{}", Uuid::now_v7().simple());
+    let admin_pool = PgPool::connect(&url)
+        .await
+        .expect("connect postgres admin pool");
+
+    admin_pool
+        .execute(AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+        .await
+        .expect("create isolated test schema");
+
+    let result = tokio::spawn({
+        let url = url.clone();
+        let schema = schema.clone();
+        async move {
+            let options = PgConnectOptions::from_str(&url)
+                .expect("parse postgres url")
+                .options([("search_path", schema.as_str())]);
+
+            let storage = PostgresStorage::connect_with_options(options, 16, 2, 10, true)
+                .await
+                .expect("connect isolated postgres storage");
+            run_full_conformance_suite(Arc::new(storage)).await;
+        }
+    })
+    .await;
+
+    // Always clean up the ephemeral test schema, even if a conformance assertion panics.
+    let drop_res = admin_pool
+        .execute(AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"
+        )))
+        .await;
+    admin_pool.close().await;
+
+    if let Err(err) = drop_res {
+        eprintln!("warning: failed to drop temporary schema {schema}: {err}");
+    }
+
+    if let Err(panic_err) = result {
+        std::panic::resume_unwind(panic_err.into_panic());
+    }
+}

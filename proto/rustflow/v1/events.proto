@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package rustflow.v1;
+
+import "google/protobuf/timestamp.proto";
+
+service EventService {
+  rpc IngestEvents(IngestEventsRequest) returns (IngestEventsResponse);
+  rpc SubscribeEvents(SubscribeEventsRequest) returns (stream EventMessage);
+}
+
+message EventMessage {
+  string id = 1;
+  string name = 2;
+  string resource_id = 3;
+  string resource_kind = 4;
+  string payload_json = 5;
+  google.protobuf.Timestamp occurred_at = 6;
+  google.protobuf.Timestamp received_at = 7;
+}
+
+message IngestEventsRequest {
+  repeated EventMessage events = 1;
+}
+
+message IngestEventsResponse {
+  uint64 accepted = 1;
+}
+
+message SubscribeEventsRequest {
+  repeated string event_name_prefixes = 1;
+  repeated string resource_kinds = 2;
+}

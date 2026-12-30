@@ -1,0 +1,162 @@
+//! Dyn-compatible domain repository traits implemented by both SQLite and PostgreSQL backends.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use rustflow_core::{
+    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState,
+    ConcurrencyLease, ConcurrencyLimit, CreateFlowRun, CreateTaskRun, Flow, FlowId, FlowRun,
+    FlowRunFilter, FlowRunId, LeaseId, Pagination, ReapLeasesSummary, Result, RunKind,
+    StateTransition, TaskRun, TaskRunId, UpsertConcurrencyLimit, UpsertFlow, UpsertWorkPool,
+    WorkPool, WorkPoolId,
+};
+use uuid::Uuid;
+
+/// Unified storage backend facade held by orchestration services (`Arc<dyn StorageBackend>`).
+#[async_trait]
+pub trait StorageBackend: Send + Sync {
+    /// Returns the short backend identifier (`"sqlite"` or `"postgres"`).
+    fn backend_name(&self) -> &'static str;
+
+    /// Verifies database connectivity with a lightweight probe.
+    async fn health_check(&self) -> Result<()>;
+
+    /// Applies any pending embedded schema migrations idempotently.
+    async fn migrate(&self) -> Result<()>;
+
+    /// Flow metadata repository.
+    fn flows(&self) -> &dyn FlowRepo;
+
+    /// Work pool repository.
+    fn work_pools(&self) -> &dyn WorkPoolRepo;
+
+    /// Flow run lifecycle & atomic claiming repository.
+    fn flow_runs(&self) -> &dyn FlowRunRepo;
+
+    /// Task run lifecycle repository.
+    fn task_runs(&self) -> &dyn TaskRunRepo;
+
+    /// Concurrency limit & TTL lease repository.
+    fn leases(&self) -> &dyn LeaseRepo;
+}
+
+/// Flow definition persistence.
+#[async_trait]
+pub trait FlowRepo: Send + Sync {
+    /// Inserts or updates a flow keyed by `(namespace, name)`.
+    async fn upsert_flow(&self, cmd: UpsertFlow) -> Result<Flow>;
+
+    /// Retrieves a flow by its primary identifier.
+    async fn get_flow(&self, id: FlowId) -> Result<Flow>;
+
+    /// Retrieves a flow by `(namespace, name)`.
+    async fn get_flow_by_name(&self, namespace: &str, name: &str) -> Result<Option<Flow>>;
+
+    /// Lists flows ordered by `(namespace, name)`.
+    async fn list_flows(&self, pagination: Pagination) -> Result<Vec<Flow>>;
+}
+
+/// Work pool persistence.
+#[async_trait]
+pub trait WorkPoolRepo: Send + Sync {
+    /// Inserts or updates a work pool keyed by `name`.
+    async fn upsert_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool>;
+
+    /// Retrieves a work pool by its primary identifier.
+    async fn get_work_pool(&self, id: WorkPoolId) -> Result<WorkPool>;
+
+    /// Retrieves a work pool by its unique name.
+    async fn get_work_pool_by_name(&self, name: &str) -> Result<Option<WorkPool>>;
+
+    /// Lists work pools ordered by `name`.
+    async fn list_work_pools(&self, pagination: Pagination) -> Result<Vec<WorkPool>>;
+}
+
+/// Flow run persistence, atomic CAS transitions, and worker claiming.
+#[async_trait]
+pub trait FlowRunRepo: Send + Sync {
+    /// Creates a flow run. If `idempotency_key` matches an existing run, returns that run.
+    async fn create_flow_run(&self, cmd: CreateFlowRun) -> Result<FlowRun>;
+
+    /// Retrieves a flow run by its primary identifier.
+    async fn get_flow_run(&self, id: FlowRunId) -> Result<FlowRun>;
+
+    /// Lists flow runs matching dynamic filter criteria using parameterized `sea-query` SQL.
+    async fn list_flow_runs(
+        &self,
+        filter: &FlowRunFilter,
+        pagination: Pagination,
+    ) -> Result<Vec<FlowRun>>;
+
+    /// Atomically transitions a flow run's state with optimistic concurrency control
+    /// (`expected_version`) and appends an immutable `state_transitions` audit record.
+    async fn apply_flow_run_state(&self, cmd: ApplyFlowRunState) -> Result<FlowRun>;
+
+    /// Lists committed state transitions for a flow or task run in chronological order.
+    async fn list_state_transitions(
+        &self,
+        run_kind: RunKind,
+        run_id: Uuid,
+    ) -> Result<Vec<StateTransition>>;
+
+    /// Atomically claims up to `limit` ready `Scheduled` flow runs belonging to
+    /// `work_pool_id`, transitioning them to `Pending` without duplicate assignment.
+    async fn claim_pending_flow_runs(
+        &self,
+        work_pool_id: WorkPoolId,
+        limit: u32,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<FlowRun>>;
+}
+
+/// Task run persistence and atomic CAS transitions.
+#[async_trait]
+pub trait TaskRunRepo: Send + Sync {
+    /// Creates a task run attached to an existing flow run.
+    async fn create_task_run(&self, cmd: CreateTaskRun) -> Result<TaskRun>;
+
+    /// Retrieves a task run by its primary identifier.
+    async fn get_task_run(&self, id: TaskRunId) -> Result<TaskRun>;
+
+    /// Lists all task runs belonging to a flow run ordered by creation time.
+    async fn list_task_runs_by_flow_run(&self, flow_run_id: FlowRunId) -> Result<Vec<TaskRun>>;
+
+    /// Atomically transitions a task run's state with optimistic concurrency control
+    /// (`expected_version`) and appends an immutable `state_transitions` audit record.
+    async fn apply_task_run_state(&self, cmd: ApplyTaskRunState) -> Result<TaskRun>;
+}
+
+/// Global concurrency limits and TTL-bound leases.
+#[async_trait]
+pub trait LeaseRepo: Send + Sync {
+    /// Creates or updates a concurrency limit keyed by `tag`.
+    async fn upsert_concurrency_limit(
+        &self,
+        cmd: UpsertConcurrencyLimit,
+    ) -> Result<ConcurrencyLimit>;
+
+    /// Retrieves a concurrency limit by its unique `tag`.
+    async fn get_concurrency_limit_by_tag(&self, tag: &str) -> Result<Option<ConcurrencyLimit>>;
+
+    /// Atomically checks limit availability, records a lease expiring at `now + ttl_ms`,
+    /// and increments `active_slots`.
+    async fn acquire_lease(
+        &self,
+        req: AcquireLeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Result<AcquireLeaseOutcome>;
+
+    /// Extends a live lease's expiry. Returns `NotFound` if absent or `Conflict` if expired.
+    async fn renew_lease(
+        &self,
+        lease_id: LeaseId,
+        new_expires_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<ConcurrencyLease>;
+
+    /// Releases a lease idempotently and decrements `active_slots`.
+    /// Returns `Ok(true)` if the lease existed and was removed, `Ok(false)` otherwise.
+    async fn release_lease(&self, lease_id: LeaseId) -> Result<bool>;
+
+    /// Reaps all leases with `expires_at <= now` and restores their slots to the parent limits.
+    async fn reap_expired_leases(&self, now: DateTime<Utc>) -> Result<ReapLeasesSummary>;
+}

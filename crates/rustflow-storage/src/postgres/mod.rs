@@ -1,0 +1,122 @@
+//! PostgreSQL storage backend utilizing MVCC, row-level locks (`FOR UPDATE`),
+//! and `FOR UPDATE SKIP LOCKED` for lock-free horizontal worker claiming.
+
+mod flow_runs;
+mod flows;
+mod leases;
+mod task_runs;
+mod work_pools;
+
+use std::str::FromStr;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use rustflow_core::{Result, RustflowError};
+use sqlx::PgPool;
+use sqlx::migrate::Migrator;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+use crate::traits::{FlowRepo, FlowRunRepo, LeaseRepo, StorageBackend, TaskRunRepo, WorkPoolRepo};
+
+static POSTGRES_MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
+
+pub(crate) fn map_pg_err(err: sqlx::Error) -> RustflowError {
+    RustflowError::Database(err.to_string())
+}
+
+/// PostgreSQL implementation of [`StorageBackend`].
+#[derive(Clone, Debug)]
+pub struct PostgresStorage {
+    pool: PgPool,
+}
+
+impl PostgresStorage {
+    /// Connects to PostgreSQL using a connection URL and optionally runs embedded migrations.
+    pub async fn connect(
+        url: &str,
+        max_connections: u32,
+        min_connections: u32,
+        acquire_timeout_secs: u64,
+        run_migrations: bool,
+    ) -> Result<Self> {
+        let options = PgConnectOptions::from_str(url).map_err(map_pg_err)?;
+        Self::connect_with_options(
+            options,
+            max_connections,
+            min_connections,
+            acquire_timeout_secs,
+            run_migrations,
+        )
+        .await
+    }
+
+    /// Connects to PostgreSQL with explicit [`PgConnectOptions`] (supports `search_path` isolation).
+    pub async fn connect_with_options(
+        options: PgConnectOptions,
+        max_connections: u32,
+        min_connections: u32,
+        acquire_timeout_secs: u64,
+        run_migrations: bool,
+    ) -> Result<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(max_connections.max(1))
+            .min_connections(min_connections.min(max_connections.max(1)))
+            .acquire_timeout(Duration::from_secs(acquire_timeout_secs.max(1)))
+            .connect_with(options)
+            .await
+            .map_err(map_pg_err)?;
+
+        let storage = Self { pool };
+        if run_migrations {
+            storage.migrate().await?;
+        }
+        Ok(storage)
+    }
+
+    /// Exposes the connection pool (internal use by PostgreSQL repo modules).
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+#[async_trait]
+impl StorageBackend for PostgresStorage {
+    fn backend_name(&self) -> &'static str {
+        "postgres"
+    }
+
+    async fn health_check(&self) -> Result<()> {
+        let _: (i32,) = sqlx::query_as("SELECT 1")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_pg_err)?;
+        Ok(())
+    }
+
+    async fn migrate(&self) -> Result<()> {
+        POSTGRES_MIGRATOR
+            .run(&self.pool)
+            .await
+            .map_err(|err| RustflowError::Database(format!("postgres migration failed: {err}")))
+    }
+
+    fn flows(&self) -> &dyn FlowRepo {
+        self
+    }
+
+    fn work_pools(&self) -> &dyn WorkPoolRepo {
+        self
+    }
+
+    fn flow_runs(&self) -> &dyn FlowRunRepo {
+        self
+    }
+
+    fn task_runs(&self) -> &dyn TaskRunRepo {
+        self
+    }
+
+    fn leases(&self) -> &dyn LeaseRepo {
+        self
+    }
+}

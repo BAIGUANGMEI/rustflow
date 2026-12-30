@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package rustflow.v1;
+
+import "google/protobuf/timestamp.proto";
+
+enum StateType {
+  STATE_TYPE_UNSPECIFIED = 0;
+  STATE_TYPE_SCHEDULED = 1;
+  STATE_TYPE_PENDING = 2;
+  STATE_TYPE_RUNNING = 3;
+  STATE_TYPE_PAUSED = 4;
+  STATE_TYPE_AWAITING_RETRY = 5;
+  STATE_TYPE_AWAITING_CONCURRENCY_SLOT = 6;
+  STATE_TYPE_CANCELLING = 7;
+  STATE_TYPE_COMPLETED = 8;
+  STATE_TYPE_FAILED = 9;
+  STATE_TYPE_CRASHED = 10;
+  STATE_TYPE_CANCELLED = 11;
+}
+
+message ResultRef {
+  string uri = 1;
+  string content_type = 2;
+  optional string checksum = 3;
+}
+
+message RunState {
+  StateType state_type = 1;
+  string name = 2;
+  optional string message = 3;
+  google.protobuf.Timestamp scheduled_time = 4;
+  google.protobuf.Timestamp timestamp = 5;
+  optional ResultRef data_ref = 6;
+  // Serialized JSON object holding rule-specific metadata.
+  string details_json = 7;
+}
+
+message TransitionAccept {
+  RunState state = 1;
+}
+
+message TransitionReject {
+  RunState replacement = 1;
+  string reason = 2;
+}
+
+message TransitionDelay {
+  uint64 retry_after_ms = 1;
+  string reason = 2;
+}
+
+message TransitionAbort {
+  string reason = 1;
+}
+
+message TransitionDecision {
+  oneof decision {
+    TransitionAccept accept = 1;
+    TransitionReject reject = 2;
+    TransitionDelay delay = 3;
+    TransitionAbort abort = 4;
+  }
+}
+
+message Pagination {
+  uint32 limit = 1;
+  uint32 offset = 2;
+}

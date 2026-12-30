@@ -1,0 +1,307 @@
+use std::collections::HashMap;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
+use rustflow_core::{
+    AcquireLeaseOutcome, AcquireLeaseRequest, ConcurrencyLease, ConcurrencyLimit,
+    ConcurrencyLimitId, LeaseId, ReapLeasesSummary, Result, RustflowError, UpsertConcurrencyLimit,
+    now_utc, truncate_micros,
+};
+use sqlx::Row;
+use sqlx::postgres::PgRow;
+use uuid::Uuid;
+
+use super::{PostgresStorage, map_pg_err};
+use crate::traits::LeaseRepo;
+
+fn row_to_limit(row: &PgRow) -> ConcurrencyLimit {
+    ConcurrencyLimit {
+        id: ConcurrencyLimitId::from_uuid(row.get::<Uuid, _>("id")),
+        tag: row.get("tag"),
+        max_slots: row.get("max_slots"),
+        active_slots: row.get("active_slots"),
+        slot_decay_per_second: row.get("slot_decay_per_second"),
+        active: row.get("active"),
+        created_at: row.get::<DateTime<Utc>, _>("created_at"),
+        updated_at: row.get::<DateTime<Utc>, _>("updated_at"),
+    }
+}
+
+fn row_to_lease(row: &PgRow) -> ConcurrencyLease {
+    ConcurrencyLease {
+        id: LeaseId::from_uuid(row.get::<Uuid, _>("id")),
+        limit_id: ConcurrencyLimitId::from_uuid(row.get::<Uuid, _>("limit_id")),
+        holder_id: row.get("holder_id"),
+        slots: row.get("slots"),
+        acquired_at: row.get::<DateTime<Utc>, _>("acquired_at"),
+        expires_at: row.get::<DateTime<Utc>, _>("expires_at"),
+    }
+}
+
+#[async_trait]
+impl LeaseRepo for PostgresStorage {
+    async fn upsert_concurrency_limit(
+        &self,
+        cmd: UpsertConcurrencyLimit,
+    ) -> Result<ConcurrencyLimit> {
+        if cmd.max_slots < 0 {
+            return Err(RustflowError::InvalidInput(
+                "max_slots must be >= 0".to_string(),
+            ));
+        }
+
+        let now = now_utc();
+        let id = ConcurrencyLimitId::new().into_uuid();
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO concurrency_limits (id, tag, max_slots, active_slots, slot_decay_per_second, active, created_at, updated_at)
+            VALUES ($1, $2, $3, 0, $4, $5, $6, $6)
+            ON CONFLICT (tag) DO UPDATE SET
+                max_slots = EXCLUDED.max_slots,
+                slot_decay_per_second = EXCLUDED.slot_decay_per_second,
+                active = EXCLUDED.active,
+                updated_at = EXCLUDED.updated_at
+            RETURNING id, tag, max_slots, active_slots, slot_decay_per_second, active, created_at, updated_at
+            "#,
+        )
+        .bind(id)
+        .bind(&cmd.tag)
+        .bind(cmd.max_slots)
+        .bind(cmd.slot_decay_per_second)
+        .bind(cmd.active)
+        .bind(now)
+        .fetch_one(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(row_to_limit(&row))
+    }
+
+    async fn get_concurrency_limit_by_tag(&self, tag: &str) -> Result<Option<ConcurrencyLimit>> {
+        let row = sqlx::query(
+            "SELECT id, tag, max_slots, active_slots, slot_decay_per_second, active, created_at, updated_at FROM concurrency_limits WHERE tag = $1",
+        )
+        .bind(tag)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(row.as_ref().map(row_to_limit))
+    }
+
+    async fn acquire_lease(
+        &self,
+        req: AcquireLeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Result<AcquireLeaseOutcome> {
+        if req.slots <= 0 {
+            return Err(RustflowError::InvalidInput(
+                "lease slots must be > 0".to_string(),
+            ));
+        }
+        if req.ttl_ms <= 0 {
+            return Err(RustflowError::InvalidInput(
+                "lease ttl_ms must be > 0".to_string(),
+            ));
+        }
+
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
+
+        let limit_row = sqlx::query(
+            "SELECT id, max_slots, active_slots, active FROM concurrency_limits WHERE tag = $1 FOR UPDATE",
+        )
+        .bind(&req.tag)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+
+        let Some(limit_row) = limit_row else {
+            tx.commit().await.map_err(map_pg_err)?;
+            return Ok(AcquireLeaseOutcome::NotFound);
+        };
+
+        let active: bool = limit_row.get("active");
+        if !active {
+            tx.commit().await.map_err(map_pg_err)?;
+            return Ok(AcquireLeaseOutcome::Inactive);
+        }
+
+        let limit_id: Uuid = limit_row.get("id");
+        let max_slots: i64 = limit_row.get("max_slots");
+        let active_slots: i64 = limit_row.get("active_slots");
+
+        if active_slots + req.slots > max_slots {
+            tx.commit().await.map_err(map_pg_err)?;
+            return Ok(AcquireLeaseOutcome::Exhausted {
+                active_slots,
+                max_slots,
+            });
+        }
+
+        let lease_id = LeaseId::new().into_uuid();
+        let acquired_at = truncate_micros(now);
+        let expires_at = truncate_micros(now + Duration::milliseconds(req.ttl_ms));
+
+        let lease_row = sqlx::query(
+            r#"
+            INSERT INTO concurrency_leases (id, limit_id, holder_id, slots, acquired_at, expires_at)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            RETURNING id, limit_id, holder_id, slots, acquired_at, expires_at
+            "#,
+        )
+        .bind(lease_id)
+        .bind(limit_id)
+        .bind(&req.holder_id)
+        .bind(req.slots)
+        .bind(acquired_at)
+        .bind(expires_at)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+
+        sqlx::query(
+            "UPDATE concurrency_limits SET active_slots = active_slots + $1, updated_at = $2 WHERE id = $3",
+        )
+        .bind(req.slots)
+        .bind(acquired_at)
+        .bind(limit_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+
+        tx.commit().await.map_err(map_pg_err)?;
+        Ok(AcquireLeaseOutcome::Acquired(row_to_lease(&lease_row)))
+    }
+
+    async fn renew_lease(
+        &self,
+        lease_id: LeaseId,
+        new_expires_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<ConcurrencyLease> {
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
+        let id = lease_id.into_uuid();
+        let now_ts = truncate_micros(now);
+        let new_expires_ts = truncate_micros(new_expires_at);
+
+        let existing =
+            sqlx::query("SELECT expires_at FROM concurrency_leases WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_pg_err)?;
+
+        let Some(existing) = existing else {
+            return Err(RustflowError::NotFound {
+                entity: "concurrency_lease",
+                id: lease_id.to_string(),
+            });
+        };
+
+        let current_expires: DateTime<Utc> = existing.get("expires_at");
+        if current_expires <= now_ts {
+            return Err(RustflowError::Conflict(format!(
+                "concurrency lease {lease_id} has already expired"
+            )));
+        }
+
+        let updated = sqlx::query(
+            r#"
+            UPDATE concurrency_leases
+            SET expires_at = $1
+            WHERE id = $2 AND expires_at > $3
+            RETURNING id, limit_id, holder_id, slots, acquired_at, expires_at
+            "#,
+        )
+        .bind(new_expires_ts)
+        .bind(id)
+        .bind(now_ts)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+
+        let Some(updated) = updated else {
+            return Err(RustflowError::Conflict(format!(
+                "concurrency lease {lease_id} expired during renewal"
+            )));
+        };
+
+        tx.commit().await.map_err(map_pg_err)?;
+        Ok(row_to_lease(&updated))
+    }
+
+    async fn release_lease(&self, lease_id: LeaseId) -> Result<bool> {
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
+
+        let deleted =
+            sqlx::query("DELETE FROM concurrency_leases WHERE id = $1 RETURNING limit_id, slots")
+                .bind(lease_id.into_uuid())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_pg_err)?;
+
+        let Some(deleted) = deleted else {
+            tx.commit().await.map_err(map_pg_err)?;
+            return Ok(false);
+        };
+
+        let limit_id: Uuid = deleted.get("limit_id");
+        let slots: i64 = deleted.get("slots");
+        let now = now_utc();
+
+        sqlx::query(
+            "UPDATE concurrency_limits SET active_slots = GREATEST(0, active_slots - $1), updated_at = $2 WHERE id = $3",
+        )
+        .bind(slots)
+        .bind(now)
+        .bind(limit_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+
+        tx.commit().await.map_err(map_pg_err)?;
+        Ok(true)
+    }
+
+    async fn reap_expired_leases(&self, now: DateTime<Utc>) -> Result<ReapLeasesSummary> {
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
+        let now_ts = truncate_micros(now);
+
+        let deleted_rows = sqlx::query(
+            "DELETE FROM concurrency_leases WHERE expires_at <= $1 RETURNING limit_id, slots",
+        )
+        .bind(now_ts)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+
+        let mut released_by_limit: HashMap<Uuid, i64> = HashMap::new();
+        let mut total_released: i64 = 0;
+
+        for row in &deleted_rows {
+            let limit_id: Uuid = row.get("limit_id");
+            let slots: i64 = row.get("slots");
+            *released_by_limit.entry(limit_id).or_insert(0) += slots;
+            total_released += slots;
+        }
+
+        for (limit_id, slots) in released_by_limit {
+            sqlx::query(
+                "UPDATE concurrency_limits SET active_slots = GREATEST(0, active_slots - $1), updated_at = $2 WHERE id = $3",
+            )
+            .bind(slots)
+            .bind(now_ts)
+            .bind(limit_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_pg_err)?;
+        }
+
+        tx.commit().await.map_err(map_pg_err)?;
+        Ok(ReapLeasesSummary {
+            reaped_leases: deleted_rows.len() as u64,
+            released_slots: total_released,
+        })
+    }
+}
