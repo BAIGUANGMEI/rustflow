@@ -15,18 +15,18 @@
 | **Sub-Microsecond Rule Pipeline** | Pure, I/O-free `RulePipeline` enforcing terminal-state guards, cancellation propagation, cache hits, concurrency gates, and exponential retry backoff—verified with `proptest` |
 | **Hybrid Push+Pull Workers** | Low-latency `WorkNotifyHub` push notifications with 250 ms pull fallback, MiniJinja `base_job_template` rendering, and pluggable **Process**, **Docker**, and **Kubernetes** (`--features kubernetes`) drivers |
 | **Event-Driven Automations** | Durable-before-fanout `EventIngestor`; sliding-window **Reactive** triggers and `DelayQueue`-backed **Proactive** SLA timers with crash recovery |
-| **Governance & Parity (M5–M7)** | Priority work queues, `slot_decay_per_second` decay, JSON Schema validation, multi-schedules, collision strategies, **Artifacts**, **Task DAG topology**, global & live SSE **Logs**, typed encrypted **Blocks**, **RBAC / Basic Auth / DB API Keys / Workspaces / Audit Logs**, and CLI **profiles** |
+| **Governance & Python Closed Loop (M5–M10)** | Priority work queues, `slot_decay_per_second` decay, JSON Schema validation, multi-schedules, collision strategies, `flow.deploy()`, atomic `flow.serve()`, `python -m rustflow execute`, `pull_steps`, live worker `stdout`/`stderr` streaming, **Artifacts**, interactive **Task DAG**, global SSE **Logs**, typed encrypted **Blocks**, **RBAC / Basic Auth / DB API Keys / Workspaces / Audit Logs**, CLI **profiles**, and embedded **React 19 Workbench** |
 
 ## Embedded Web UI
 
-Start the server and open `http://127.0.0.1:4200/` for the zero-CDN **Orchestration Workbench** (Dark/Light themes and EN / 中文 switcher):
+Start the server and open `http://127.0.0.1:4200/` for the zero-CDN **Orchestration Workbench**—built with **React 19 + TypeScript + Vite 6 + Tailwind v4 + TanStack Query v5 + `@xyflow/react`** under `web/` and embedded directly inside the single binary (pure `cargo build` requires no Node; includes Dark/Light themes, **EN / 中文** switcher, and `Ctrl/Cmd+K` Command Palette):
 
-- **Monitor**: Overview Dashboard, Flow Runs (with **Gantt / DAG** SVG topology toggle, **Artifacts** renderer, and task-filtered live SSE logs), Event Stream, and **Global Logs**.
-- **Operate**: Flows & Deployments, Work Pools & Queues, Concurrency, Automations, **Blocks** (typed encrypted connectors), Variables & Secrets, and **Access & Audit** (API keys, workspaces, and audit logs).
+- **Monitor**: Overview Dashboard (time-window throughput, state donut, upcoming scheduled runs, pool health), Flow Runs (multi-facet filters, bulk cancel, expandable Run Inspector with interactive **Task DAG**, Gantt, Follow Tail live logs, and safe GFM Markdown **Artifacts**), top-level **Artifacts Gallery**, **Global Logs**, and Event Stream.
+- **Operate**: Flows & Deployments (multi-schedules, live **Next 5 Scheduled Runs Preview**, visual **`Pull Steps`** builder), Work Pools & Queues, Concurrency, Automations (visual Trigger/Action builder + presets), **Blocks**, Variables & Secrets, and **Access & Audit** (with Open / Bearer / Basic Auth modal).
 
 ![rustflow embedded Web UI Overview dashboard](/assets/webui-dashboard.png)
 
-![rustflow Slide-Over Run Inspector with Task Gantt timeline](/assets/webui-inspector.png)
+![rustflow Slide-Over Run Inspector with Interactive Task DAG](/assets/webui-inspector.png)
 
 ## Verification & Known Boundaries
 

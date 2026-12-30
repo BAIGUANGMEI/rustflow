@@ -4,6 +4,22 @@
 
 ## [0.1.0] — 2026-12-30
 
+### M10 — 现代化内嵌 React 19 + TypeScript + Vite + Tailwind 工作台升级
+- **前端工程架构（`web/`）**：用模块化 **React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + `@xyflow/react`** SPA 替换原 4,433 行单文件 JS 原型，经确定性单包构建（`scripts/sync-embedded.mjs`）同步至零 CDN 内嵌资源（`crates/rustflow-server/src/ui/{index.html,app.css,app.js}`，保留 `docs.html`）。纯 `cargo build` 无需 Node。
+- **调度辅助端点与测试**：新增 `GET /api/v1/deployments/upcoming` 与 `POST /api/v1/schedules/preview`（已纳入 OpenAPI 3.1.0），通过 `m10_webui_api` 验证（含 Basic Auth SSE）。
+- **12 个视图、交互式 DAG 与可视化构建器**：按视图按需拉取（`keepPreviousData`）、`fetch()` SSE 流（支持 `Bearer` / `Basic` / `X-Rustflow-Workspace` 请求头）、编译期完备校验的全量 EN/ZH i18n、亮暗双主题、`Ctrl/Cmd+K` 全局命令面板、总览时间窗口吞吐与即将触发调度、Flow Runs 多维筛选与批量取消、`@xyflow/react` 交互式 DAG（缩放/平移/全屏/`LR`/`TB`/血缘高亮）、Follow Tail 日志台、安全 GFM Markdown 产出物（`marked` + `DOMPurify`）、顶层 **Artifacts 画廊**、可视化 **`Pull Steps`** 与 **`Automations`** 构建器、未来 5 次调度时间实时预览及 Open / Bearer / Basic Auth 弹窗。
+- **测试与 CI**：新增 Vitest 测试集（`dagLayout`、`sse`、`schemaForm`、`markdown`、`components`）与 `.github/workflows/ci.yml` 中的 `web-ui` 任务；刷新 `webui-dashboard.png` 与 `webui-inspector.png`。
+
+### M9 — Phase 2.2 动态代码分发 `pull_steps` 与 Phase 2.3 Worker 实时 `stdout`/`stderr` 日志流
+- **内核、`0007` 迁移、Proto 与 API**：新增 `PullStep` 枚举（`git_clone` / `s3_pull` / `http_archive` / `set_working_directory`）、`WorkAssignment.pull_steps_json`、OpenAPI `PullStep` Schema 与 `RUSTFLOW_PULL_STEPS` 环境变量注入。
+- **Worker 实时流式日志**：在 `ProcessDriver` 与 `DockerDriver` 实现 `InfraDriver::execute_with_logs`，`RustflowWorker` 通过 `OrchestrationService::StreamLogs` 按行批量上报（`worker.process` / `worker.docker`，`stdout` → `INFO`，`stderr` → `ERROR`），并在终态上报前排空剩余日志缓冲。
+- **Python `pull_steps` 执行器**：新增 `rustflow/pull.py`（`git_clone_step`、`s3_pull_step`、`http_archive_step`、`set_working_directory_step`、`execute_pull_steps`），支持 `SecretCredential` 注入与脱敏、`S3Bucket`/`AwsCredentials` 对接、Zip Slip / 软链 / 工作区越界防护及 `--pull-steps` CLI 参数。
+
+### M8 — Python 闭环（`deploy()`、`python -m rustflow execute`、原子并发 `serve()` 与取消联动）
+- **内核、`0006` 迁移与 Proto**：`Deployment` / `UpsertDeployment` 与 `WorkAssignment` 新增可选 `entrypoint` 和 `working_dir` 字段。
+- **控制面与 Worker**：新增 `POST /api/v1/flows`；Worker 订阅 `SubscribeSignals` 在收到取消信号时强杀运行中子进程，并妥善处理 `process_cancelled` / `Cancelling` → `Cancelled` 竞态。
+- **SDK 与 Python Runner**：PyO3 新增 `NativeWorkerClient`；新增 `rustflow/runner.py`（`RustflowLogHandler`、兼容 Windows 路径的 `parse_entrypoint` 与参数反序列化）、`python -m rustflow execute`、免常驻 `flow.deploy(...)` 及基于原子 `PollWork` 的并发 `flow.serve(...)`。
+
 ### M7 — P2 安全治理、Artifacts、DAG 拓扑、实时日志、强类型 Blocks 与 CLI
 - **内核、Proto 与双引擎存储（`0005` 迁移）**：新增 `task_runs.upstream_task_run_ids(_json)`（含 Proto 字段与 SQLite/PostgreSQL）、`artifacts`、`block_types`、`blocks`、`workspaces`（默认内置 `default`）、`api_keys`（SHA-256 哈希）、`audit_logs`、`LogRepo::query_logs`（转义 `LIKE`）与 `AutomationRepo::delete_automation`，均已纳入一致性测试套件。
 - **服务端 `LogHub`、RBAC、Basic Auth 与治理**：新增广播式 `LogHub` + `GET/POST /api/v1/logs` + 实时 SSE `GET /api/v1/logs/stream`；升级 `ApiAuth` 支持 `Admin`/`Operator`/`Viewer` RBAC、静态 `scoped_keys`、HTTP `basic_auth`、动态 DB `api_keys`（`rf_*`）、`X-Rustflow-Workspace` 隔离与自动 `audit_logs` 记录，同时透明保留本地无鉴权 open-admin 模式。

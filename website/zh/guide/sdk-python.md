@@ -19,6 +19,7 @@ maturin develop
 - 上下文与并发：`FlowRunContext`、`TaskRunContext`、`TaskFuture`、`CachedResult`、`RunLogger`、`get_flow_context`、`get_task_context`、`get_run_logger`
 - **Artifacts 产出物（M7）**：`create_markdown_artifact`、`create_table_artifact`、`create_link_artifact`、`create_progress_artifact`、`list_artifacts`
 - **强类型 Blocks（M7）**：`Block`、`SecretCredential`、`PostgresConnector`、`AwsCredentials`、`SlackWebhook`、`S3Bucket`、`list_block_types`、`save_block`、`load_block`、`delete_block`
+- **部署执行器与 Pull Steps（M8–M9）**：`execute_entrypoint`、`RustflowLogHandler`、`execute_pull_steps`、`git_clone_step`、`s3_pull_step`、`http_archive_step`、`set_working_directory_step`
 - 结果存储：`ResultStore`、`LocalResultStore`、`S3ResultStore`
 - 变量与密钥：`get_variable`、`set_variable`、`delete_variable`
 - 异常类型：`RustflowError`、`FlowCancelledError`、`TaskAbortedError`
@@ -101,4 +102,39 @@ loaded = PostgresConnector.load("analytics-dw", api_url="http://127.0.0.1:4200")
 - **`LocalResultStore` / `S3ResultStore`**：持久化任务结果并在命中缓存时自动反序列化回填，避免直接返回裸 `CachedResult(data_ref)`。
 - **Variables 与加密密钥**：`get_variable`、`set_variable`、`delete_variable` 对接控制面变量 API（配置 `server.secret_key` 时自动启用 AES-256-GCM 静态加密）。
 - **`build_parameter_schema(fn)`**：支持 `str`、`int`、`float`、`bool`、`list`、`dict`、`Optional`、`Literal`、`Enum` 与 Pydantic `BaseModel`，自动生成部署 JSON Schema 并在服务端强制校验。
-- **`flow.serve(...)`**：注册并托管部署（支持多 `schedules`、`concurrency_limit` 与 `collision_strategy`）。
+- **`flow.serve(...)`**：注册并托管部署（支持多 `schedules`、`concurrency_limit`、`collision_strategy`、`entrypoint`、`working_dir` 与 `pull_steps`），底层采用原子 `PollWork` 与 `ThreadPoolExecutor` 并发执行。
+
+## 部署闭环、`pull_steps` 与 Worker 实时日志流（M8–M9）
+
+通过 `flow.deploy(...)` 免常驻注册部署；Rust Worker 按声明式 `pull_steps` 拉取最新代码后执行 `python -m rustflow execute`，实时将子进程 `stdout`/`stderr` 通过 gRPC `StreamLogs` 推入 SSE 与运行日志（启动崩溃堆栈优先落盘），并在收到取消信号时强杀运行中子进程。
+
+```python
+from rustflow import flow, git_clone_step, set_working_directory_step
+
+@flow(name="nightly-etl", namespace="analytics")
+def nightly_etl(env: str = "prod"):
+    print(f"running ETL for {env}")  # 实时进入 worker.process INFO 日志
+
+# 注册 Deployment 后立即退出
+nightly_etl.deploy(
+    name="nightly-prod",
+    work_pool_name="py-process",
+    cron="0 2 * * *",
+    entrypoint="flows/etl.py:nightly_etl",
+    pull_steps=[
+        git_clone_step("https://github.com/org/flows.git", branch="main"),
+        set_working_directory_step("pipelines"),
+    ],
+    api_url="http://127.0.0.1:4200",
+)
+```
+
+也可直接通过命令行运行入口脚本（便于 CI 校验或自定义容器启动）：
+
+```bash
+python -m rustflow execute flows/etl.py:nightly_etl \
+  --parameters '{"env":"staging"}' \
+  --pull-steps '[{"kind":"git_clone","repository":"https://github.com/org/flows.git","branch":"main"}]'
+```
+
+内置 `pull_steps` 辅助函数：`git_clone_step`（`GIT_CONFIG_*` 环境变量注入凭证并自动脱敏）、`s3_pull_step`（对接 `S3Bucket` / `AwsCredentials` Block）、`http_archive_step`（含 Zip Slip、符号链接与目录越界防护）及 `set_working_directory_step`。

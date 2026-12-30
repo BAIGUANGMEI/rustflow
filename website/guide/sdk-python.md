@@ -21,6 +21,7 @@ From `rustflow/__init__.py`:
 - Context & concurrency: `FlowRunContext`, `TaskRunContext`, `TaskFuture`, `CachedResult`, `RunLogger`, `get_flow_context`, `get_task_context`, `get_run_logger`
 - **Artifacts (M7)**: `create_markdown_artifact`, `create_table_artifact`, `create_link_artifact`, `create_progress_artifact`, `list_artifacts`
 - **Typed Blocks (M7)**: `Block`, `SecretCredential`, `PostgresConnector`, `AwsCredentials`, `SlackWebhook`, `S3Bucket`, `list_block_types`, `save_block`, `load_block`, `delete_block`
+- **Deployment Runner & Pull Steps (M8–M9)**: `execute_entrypoint`, `RustflowLogHandler`, `execute_pull_steps`, `git_clone_step`, `s3_pull_step`, `http_archive_step`, `set_working_directory_step`
 - Result stores: `ResultStore`, `LocalResultStore`, `S3ResultStore`
 - Variables & secrets: `get_variable`, `set_variable`, `delete_variable`
 - Exceptions: `RustflowError`, `FlowCancelledError`, `TaskAbortedError`
@@ -103,4 +104,39 @@ loaded = PostgresConnector.load("analytics-dw", api_url="http://127.0.0.1:4200")
 - **`LocalResultStore` / `S3ResultStore`**: persist task outputs and automatically hydrate cached hits instead of returning raw `CachedResult(data_ref)` pointers.
 - **Variables & Secrets**: `get_variable(key)`, `set_variable(key, value, secret=...)`, and `delete_variable(key)` call the control-plane Variables API (encrypted with AES-256-GCM at rest when `server.secret_key` is set).
 - **`build_parameter_schema(fn)`**: introspects Python type annotations (`str`, `int`, `float`, `bool`, `list`, `dict`, `Optional`, `Literal`, `Enum`, and Pydantic `BaseModel`) into JSON Schema stored on deployments and enforced server-side.
-- **`flow.serve(...)`**: registers a deployment (including `schedules`, `concurrency_limit`, and `collision_strategy`) and runs a serving loop.
+- **`flow.serve(...)`**: registers a deployment (including `schedules`, `concurrency_limit`, `collision_strategy`, `entrypoint`, `working_dir`, and `pull_steps`) and runs an atomic concurrent `PollWork` loop with `ThreadPoolExecutor`.
+
+## Deployment Closed Loop, `pull_steps` & Live Worker Streaming (M8–M9)
+
+Register a deployment without keeping the script alive via `flow.deploy(...)`. Rust workers run `python -m rustflow execute` against `entrypoint` after executing declarative `pull_steps`, stream child `stdout`/`stderr` live over gRPC `StreamLogs` into SSE & Run Logs (persisting startup tracebacks before reporting crashes), and terminate running subprocesses immediately on cancel signals.
+
+```python
+from rustflow import flow, git_clone_step, set_working_directory_step
+
+@flow(name="nightly-etl", namespace="analytics")
+def nightly_etl(env: str = "prod"):
+    print(f"running ETL for {env}")  # streamed live to worker.process INFO logs
+
+# Registers the deployment and exits immediately
+nightly_etl.deploy(
+    name="nightly-prod",
+    work_pool_name="py-process",
+    cron="0 2 * * *",
+    entrypoint="flows/etl.py:nightly_etl",
+    pull_steps=[
+        git_clone_step("https://github.com/org/flows.git", branch="main"),
+        set_working_directory_step("pipelines"),
+    ],
+    api_url="http://127.0.0.1:4200",
+)
+```
+
+Execute a deployment entrypoint directly from the CLI (useful for CI/debugging or custom container images):
+
+```bash
+python -m rustflow execute flows/etl.py:nightly_etl \
+  --parameters '{"env":"staging"}' \
+  --pull-steps '[{"kind":"git_clone","repository":"https://github.com/org/flows.git","branch":"main"}]'
+```
+
+Supported `pull_steps` helpers: `git_clone_step` (env-injected `GIT_CONFIG_*` token auth with redaction), `s3_pull_step` (`S3Bucket`/`AwsCredentials` block integration), `http_archive_step` (with Zip Slip, symlink, and workspace-escape guards), and `set_working_directory_step`.

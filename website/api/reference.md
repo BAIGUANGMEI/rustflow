@@ -40,6 +40,7 @@ Errors return `{ "error": "..." }` with standard HTTP mapping:
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
+| `POST /api/v1/flows` | `{ namespace?, name, labels? }` | `200 { "flow": Flow }` |
 | `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
 | `GET /api/v1/flow-runs/{id}` | Path `id` (UUID) | `200 { "flow_run": FlowRun, "task_runs": TaskRun[], "artifacts": Artifact[] }` |
 | `GET /api/v1/flow-runs/{id}/transitions` | Path `id` (UUID) | `200 { "transitions": StateTransition[] }` |
@@ -53,10 +54,12 @@ Canonical `StateType` values: `scheduled`, `pending`, `running`, `paused`, `awai
 | Method & Path | Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
-| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, paused? }` | `200 { "deployment": Deployment }` |
+| `GET /api/v1/deployments/upcoming` | `?limit=20&horizon_hours=168` (`limit` 1–100, `horizon_hours` 1–720) | `200 { "upcoming": UpcomingRun[] }` |
+| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, entrypoint?, working_dir?, pull_steps?, paused? }` | `200 { "deployment": Deployment }` |
 | `DELETE /api/v1/deployments/{id}` | Path `id` (UUID) | `200 { "deleted": boolean }` |
 | `POST /api/v1/deployments/{id}/run` | Optional `{ parameters?, name? }` (merged & schema-validated) | `201 { "flow_run": FlowRun }` |
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |
+| `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], count?: 5, horizon_hours?: 720 }` | `200 { "occurrences": string[] }` (`400` on invalid cron/rrule) |
 
 ### Work Pools, Work Queues, Workers & Concurrency
 

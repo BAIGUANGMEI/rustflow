@@ -138,11 +138,11 @@ const features = computed(() => [
       : 'Durable-before-fanout EventIngestor on InMemory, Redis Streams, or NATS; sliding-window Reactive rules and crash-recoverable DelayQueue SLA timers.',
   },
   {
-    badge: 'M5–M7 Parity',
-    title: isZh.value ? '企业级治理、DAG 与强类型 Blocks' : 'Governance, DAG Topology & Blocks',
+    badge: 'M5–M10 Parity',
+    title: isZh.value ? '企业级治理、Python 闭环与现代工作台' : 'Governance, Python Closed Loop & Workbench',
     desc: isZh.value
-      ? '覆盖 Artifacts 产出物、Task DAG 拓扑、全局实时 SSE 日志流、强类型加密 Blocks、RBAC/Workspaces/审计日志、优先级队列与令牌桶衰减。'
-      : 'Artifacts, Task DAG topology, global live SSE log streams, typed AES-256-GCM Blocks, RBAC/Workspaces/Audit logs, work queues, and token-bucket decay.',
+      ? '覆盖 flow.deploy()、pull_steps、Worker 实时日志流、Artifacts、强类型加密 Blocks、RBAC/审计日志、优先级队列、令牌桶衰减与 React 19 工作台。'
+      : 'flow.deploy(), pull_steps, live worker stdout/stderr streaming, Artifacts, typed AES-256-GCM Blocks, RBAC/Audit logs, priority queues, decay, and React 19 workbench.',
   },
 ])
 
@@ -283,11 +283,11 @@ async function copyCode() {
     <!-- Embedded Web UI Preview -->
     <section class="rf-section">
       <div class="rf-section-head">
-        <h2>{{ isZh ? '内置零 CDN 依赖的 Orchestration Workbench' : 'Embedded Zero-CDN Orchestration Workbench' }}</h2>
+        <h2>{{ isZh ? '内置零 CDN 依赖的 React 19 工作台' : 'Embedded Zero-CDN React 19 Workbench' }}</h2>
         <p>
           {{ isZh
-            ? '无需 Node 构建链，随二进制内嵌发布，内置全局日志、Blocks、权限与审计视图、甘特图 / DAG 拓扑切换、Artifacts 渲染与 OpenAPI /docs 调试器。'
-            : 'Shipped inside the single binary with no Node build step—featuring Global Logs, Blocks, Access & Audit views, Gantt/DAG toggle, Artifacts renderer, and /docs API explorer.' }}
+            ? '基于 React 19 + TS + Vite 6 + Tailwind v4 + @xyflow/react 构建并内嵌进单二进制（纯 cargo build 无需 Node），涵盖 12 个视图、Ctrl+K 命令面板、交互式 Task DAG、Pull Steps / Automations 可视化构建器、实时调度预览与 Basic/Bearer 双模认证。'
+            : 'Built with React 19 + TS + Vite 6 + Tailwind v4 + @xyflow/react and embedded inside the single binary (pure cargo build needs no Node)—12 views, Ctrl+K palette, interactive Task DAG, visual Pull Steps & Automation builders, live schedule preview, and Basic/Bearer auth.' }}
         </p>
       </div>
 
@@ -314,7 +314,7 @@ async function copyCode() {
               :class="{ 'rf-btn-primary': activeScreenshot === 'inspector' }"
               @click="activeScreenshot = 'inspector'"
             >
-              {{ isZh ? '运行抽屉 & 甘特图' : 'Run Inspector & Gantt' }}
+              {{ isZh ? '运行抽屉 & 交互式 DAG' : 'Run Inspector & Interactive DAG' }}
             </button>
           </div>
         </div>
@@ -328,7 +328,7 @@ async function copyCode() {
           <img
             v-else
             :src="withBase('/assets/webui-inspector.png')"
-            alt="rustflow Slide-Over Run Inspector with Task Gantt timeline"
+            alt="rustflow Slide-Over Run Inspector with Interactive Task DAG"
             class="ui-screen-img"
           />
         </div>

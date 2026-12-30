@@ -15,18 +15,18 @@
 | **亚微秒纯规则管道** | `RulePipeline` 完全 I/O 无关，内置终态保护、取消传播、缓存短路、并发闸门与指数退避重试，经 `proptest` 属性测试验证 |
 | **Hybrid Push+Pull Worker** | `WorkNotifyHub` 实时推送 + 250ms 拉取兜底，MiniJinja 动态模板渲染，支持 **Process**、**Docker** 与 **Kubernetes**（`--features kubernetes`）三种驱动 |
 | **事件驱动自动化** | `EventIngestor` 先落库后扇出；滑窗 **Reactive** 阈值触发与 `DelayQueue` **Proactive** SLA 超时/解除触发（含重启自动恢复） |
-| **生产治理能力（M5–M7）** | 优先级工作队列、`slot_decay_per_second` 衰减、JSON Schema 校验、多调度/冲突策略、**Artifacts 产出物**、**Task DAG 拓扑**、全局与实时 SSE **日志流**、强类型加密 **Blocks**、**RBAC / Basic Auth / DB API Keys / Workspaces / 审计日志** 与 CLI **profiles** |
+| **治理、Python 闭环与工作台（M5–M10）** | 优先级工作队列、`slot_decay_per_second` 衰减、JSON Schema 校验、多调度/冲突策略、`flow.deploy()`、原子 `flow.serve()`、`python -m rustflow execute`、`pull_steps`、Worker 实时 `stdout`/`stderr` 日志流、**Artifacts**、交互式 **Task DAG**、全局实时 SSE **日志流**、强类型加密 **Blocks**、**RBAC / Basic Auth / DB API Keys / Workspaces / 审计日志**、CLI **profiles** 与内嵌 **React 19 工作台** |
 
 ## 内置 Web UI
 
-启动服务后访问 `http://127.0.0.1:4200/` 即可打开零外部 CDN 依赖的 **Orchestration Workbench**（支持深浅色主题与 **EN / 中文** 实时切换）：
+启动服务后访问 `http://127.0.0.1:4200/` 即可打开零外部 CDN 依赖的 **Orchestration Workbench**——前端源码位于 `web/`（**React 19 + TypeScript + Vite 6 + Tailwind v4 + TanStack Query v5 + `@xyflow/react`**）并内嵌进单二进制（纯 `cargo build` 无需 Node；支持深浅色主题、**EN / 中文** 切换与 `Ctrl/Cmd+K` 全局命令面板）：
 
-- **监控视图**：总览仪表盘、运行记录（内置 **甘特图 / DAG** SVG 拓扑切换、**Artifacts** 渲染与按任务筛选的实时 SSE 日志）、事件流与**全局日志（Global Logs）**。
-- **运维视图**：部署管理、资源池与队列、并发限额、自动化规则、**Blocks**（强类型加密连接器）、变量与密钥，以及 **Access & Audit**（API Keys、Workspaces 与审计日志）。
+- **监控视图**：总览仪表盘（时间窗口吞吐、状态环形图、即将触发调度与工作池健康度）、运行记录（多维筛选、批量取消、可加宽运行抽屉内置交互式 **Task DAG**、甘特图、Follow Tail 日志台与安全 GFM Markdown **Artifacts**）、顶层 **Artifacts 画廊**、**全局日志**与事件流。
+- **运维视图**：流程与部署（多调度、**未来 5 次触发实时预览**、可视化 **`Pull Steps`** 构建器）、工作池与队列、并发限额、自动化规则（可视化触发器/动作构建器与预设）、**Blocks**、变量与密钥，以及 **Access & Audit**（支持 Open / Bearer / Basic Auth 弹窗）。
 
 ![rustflow 内置 Web UI 总览仪表盘截图](/assets/webui-dashboard.png)
 
-![rustflow 滑出式运行详情抽屉与任务甘特图截图](/assets/webui-inspector.png)
+![rustflow 滑出式运行详情抽屉与交互式任务 DAG 拓扑截图](/assets/webui-inspector.png)
 
 ## 验证范围与已知边界
 

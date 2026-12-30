@@ -4,6 +4,22 @@ All notable changes to `rustflow` are documented here (matching repository `CHAN
 
 ## [0.1.0] — 2026-12-30
 
+### M10 — Embedded React 19 + TypeScript + Vite + Tailwind Workbench Upgrade
+- **Frontend Architecture (`web/`)**: Replaced the 4,433-line vanilla JS prototype with a modular **React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + `@xyflow/react`** SPA under `web/`, synced into zero-CDN embedded assets (`crates/rustflow-server/src/ui/{index.html,app.css,app.js}`, preserving `docs.html`). Pure `cargo build` requires no Node toolchain.
+- **Schedule Helper Endpoints & Tests**: Added `GET /api/v1/deployments/upcoming` and `POST /api/v1/schedules/preview`, documented in OpenAPI 3.1.0, and verified with `m10_webui_api` (including Basic Auth SSE streaming).
+- **12 Views, Interactive DAG & Visual Builders**: View-scoped TanStack Query fetching (`keepPreviousData`), `fetch()`-based SSE (`Bearer`/`Basic`/`X-Rustflow-Workspace`), compile-time-checked EN/ZH i18n, Dark/Light themes, `Ctrl/Cmd+K` Command Palette, Overview time-window throughput & upcoming runs, Flow Runs multi-facet filtering & bulk cancel, `@xyflow/react` interactive DAG (zoom/pan/fullscreen/`LR`/`TB`/lineage highlight), Follow Tail log console, safe GFM Markdown artifacts (`marked` + `DOMPurify`), top-level **Artifacts Gallery**, visual **`Pull Steps`** and **`Automations`** builders, live Next-5-Runs schedule preview, and Open / Bearer / Basic Auth modal.
+- **Testing & CI**: Added Vitest suite (`dagLayout`, `sse`, `schemaForm`, `markdown`, `components`) and CI `web-ui` job; refreshed `webui-dashboard.png` and `webui-inspector.png`.
+
+### M9 — Phase 2.2 `pull_steps` & Phase 2.3 Live Worker `stdout`/`stderr` Streaming
+- **Core, Migrations (`0007`), Proto & API**: Added `PullStep` tagged enum (`git_clone` | `s3_pull` | `http_archive` | `set_working_directory`) on `Deployment` / `UpsertDeployment`, `WorkAssignment.pull_steps_json`, OpenAPI `PullStep` schema, and `RUSTFLOW_PULL_STEPS` template env injection.
+- **Live Worker Log Streaming**: Added `LogStream`/`LogLine`/`LogLineSender` and `InfraDriver::execute_with_logs` across `ProcessDriver` and `DockerDriver`; `RustflowWorker` batches live child lines over `OrchestrationService::StreamLogs` (`worker.process` / `worker.docker`, `stdout` → `INFO`, `stderr` → `ERROR`) and drains completely before reporting terminal events.
+- **Python `pull_steps` Executor**: Added `rustflow/pull.py` (`git_clone_step`, `s3_pull_step`, `http_archive_step`, `set_working_directory_step`, `execute_pull_steps`) with `SecretCredential` env-injected Git auth, `S3Bucket`/`AwsCredentials` support, Zip Slip / symlink / workspace-escape guards, `--pull-steps` in `python -m rustflow execute`, and `pull_steps` on `flow.deploy()`/`flow.serve()`.
+
+### M8 — Python Closed Loop (`deploy()`, `python -m rustflow execute`, Atomic `serve()`, Cancel Linkage)
+- **Core, Migrations (`0006`) & Proto**: Added optional `entrypoint` and `working_dir` fields on `Deployment` / `UpsertDeployment` and `rustflow.v1.WorkAssignment`.
+- **Control Plane & Worker**: Added `POST /api/v1/flows`, propagated `entrypoint`/`working_dir` through `PollWork`/`StreamWork` and MiniJinja templates, subscribed `RustflowWorker` to `SubscribeSignals` to kill running child processes on cancel, and handled `process_cancelled` / `Cancelling` -> `Cancelled` cleanly.
+- **SDK & Python Runner**: Added `NativeWorkerClient` in PyO3, `rustflow/runner.py` (`RustflowLogHandler`, Windows-safe `parse_entrypoint`, parameter coercion), `python -m rustflow execute`, daemon-free `flow.deploy(...)`, and upgraded `flow.serve(...)` to atomic concurrent `PollWork` claiming.
+
 ### M7 — P2 Security Governance, Artifacts, DAG Topology, Live Logs, Typed Blocks & CLI
 - **Core, Proto & Dual-Engine Storage (`0005` migrations)**: Added `task_runs.upstream_task_run_ids(_json)` (proto fields + SQLite/PostgreSQL), `artifacts`, `block_types`, `blocks`, `workspaces` (seeded `default`), `api_keys` (SHA-256 hashed), `audit_logs`, `LogRepo::query_logs` (escaped `LIKE`), and `AutomationRepo::delete_automation` with conformance coverage.
 - **Server `LogHub`, RBAC, Basic Auth & Governance**: Added broadcast `LogHub` + `GET/POST /api/v1/logs` + live SSE `GET /api/v1/logs/stream`; upgraded `ApiAuth` with `Admin`/`Operator`/`Viewer` RBAC, static `scoped_keys`, HTTP `basic_auth`, dynamic DB `api_keys` (`rf_*`), `X-Rustflow-Workspace` enforcement, and automatic `audit_logs` recording while keeping open-admin local mode transparent.

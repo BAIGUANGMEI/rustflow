@@ -76,10 +76,12 @@ curl -X POST "http://127.0.0.1:4200/api/v1/flow-runs/<RUN_ID>/cancel" \
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
+| `GET /api/v1/deployments/upcoming` | `?limit=20&horizon_hours=168` (`limit` 1–100, `horizon_hours` 1–720) | `200 { "upcoming": UpcomingRun[] }` (active deployments merged & sorted ascending) |
 | `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, entrypoint?, working_dir?, pull_steps?, paused? }` | `200 { "deployment": Deployment }` (upsert by `(flow_id, name)`) |
 | `DELETE /api/v1/deployments/{id}` | Path `id` (UUID) | `200 { "deleted": boolean }` |
 | `POST /api/v1/deployments/{id}/run` | Optional `{ parameters?, name? }` (merged & validated against `parameter_schema`; enforces `concurrency_limit` + `collision_strategy`) | `201 { "flow_run": FlowRun }` |
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` (evaluates all `schedules` deduplicated; validates merged parameters) | `201 { "flow_runs": FlowRun[], "count": number }` |
+| `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], count?: 5, horizon_hours?: 720 }` (`count` 1–25) | `200 { "occurrences": string[] }` (`400` on invalid cron/rrule) |
 
 ### Variables & Secrets
 

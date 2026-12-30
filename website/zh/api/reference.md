@@ -40,6 +40,7 @@
 | 方法与路径 | 参数 / 请求体 | 响应 |
 | --- | --- | --- |
 | `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
+| `POST /api/v1/flows` | `{ namespace?, name, labels? }` | `200 { "flow": Flow }` |
 | `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
 | `GET /api/v1/flow-runs/{id}` | 路径参数 `id` | `200 { "flow_run": FlowRun, "task_runs": TaskRun[], "artifacts": Artifact[] }` |
 | `GET /api/v1/flow-runs/{id}/transitions` | 路径参数 `id` | `200 { "transitions": StateTransition[] }` |
@@ -53,10 +54,12 @@
 | 方法与路径 | 请求体 | 响应 |
 | --- | --- | --- |
 | `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
-| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, paused? }` | `200 { "deployment": Deployment }` |
+| `GET /api/v1/deployments/upcoming` | `?limit=20&horizon_hours=168`（`limit` 1–100，`horizon_hours` 1–720） | `200 { "upcoming": UpcomingRun[] }` |
+| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, entrypoint?, working_dir?, pull_steps?, paused? }` | `200 { "deployment": Deployment }` |
 | `DELETE /api/v1/deployments/{id}` | 路径参数 `id` | `200 { "deleted": boolean }` |
 | `POST /api/v1/deployments/{id}/run` | 可选 `{ parameters?, name? }`（合并并执行 Schema 校验） | `201 { "flow_run": FlowRun }` |
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |
+| `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], count?: 5, horizon_hours?: 720 }` | `200 { "occurrences": string[] }`（表达式非法返回 `400`） |
 
 ### WorkPool、WorkQueue、Worker 与并发限额
 

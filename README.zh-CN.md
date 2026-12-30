@@ -24,6 +24,7 @@
   <a href="#系统架构">架构设计</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#性能对比与基准图表">性能对比</a> ·
+  <a href="https://baiguangmei.github.io/rustflow/zh/">在线文档站</a> ·
   <a href="#文档导航">文档</a>
 </p>
 
@@ -43,25 +44,28 @@
 
 | 维度 | 能力说明 |
 | --- | --- |
-| **单二进制单端口** | 同一 TCP 端口同时承载 gRPC（`OrchestrationService` / `WorkerService` / `EventService`，`h2c`）、HTTP/JSON REST、SSE 实时流、Prometheus `/metrics` 与内置 Web UI |
+| **单二进制单端口** | 同一 TCP 端口同时承载 gRPC（`OrchestrationService` / `WorkerService` / `EventService`，`h2c`）、HTTP/JSON REST、SSE 实时流、Prometheus `/metrics`、OpenAPI `/docs` 与内置 Web UI |
 | **双引擎持久化存储** | **SQLite WAL**（单写池 + 并发只读池物理分离）与 **PostgreSQL 17**（原生 `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED` 无重复认领），共享 10 场景一致性测试 |
 | **纳秒级纯规则管道** | `RulePipeline` 完全 I/O 无关，内置终态保护、取消传播、缓存短路、并发闸门与指数退避重试，经 `proptest` 属性测试验证 |
-| **Hybrid Push+Pull Worker** | `WorkNotifyHub` 实时推送 + 250ms 拉取兜底，MiniJinja `base_job_template` 动态渲染，支持 **Process**、**Docker** 与 **Kubernetes**（`--features kubernetes`）三种执行驱动 |
+| **调度、队列与限流衰减** | 支持 Cron（`chrono-tz`）、锚定 Interval 与 RRule；多 Schedule 绑定与并发冲突策略（`enqueue` / `cancel_new` / `cancel_old`）；优先级 **Work Queues**；令牌桶小数级速率衰减 `slot_decay_per_second`；JSON Schema 参数校验 |
+| **Python 闭环（M8–M9）** | PyO3 免常驻 `flow.deploy()`、原子并发认领 `flow.serve()`、`python -m rustflow execute`、声明式 `pull_steps`（`git_clone` / `s3_pull` / `http_archive` / `set_working_directory`），以及 Worker 子进程/容器裸 `stdout`/`stderr` 实时流式上报 |
+| **Hybrid Push+Pull Worker** | `WorkNotifyHub` 实时推送 + 250ms 拉取兜底，取消信号实时强杀子进程，MiniJinja `base_job_template` 动态渲染，支持 **Process**、**Docker** 与 **Kubernetes**（`--features kubernetes`）三种执行驱动 |
 | **事件驱动自动化** | `EventIngestor` 先落库后扇出；支持滑窗 **Reactive** 阈值触发与 `DelayQueue` **Proactive** SLA 超时/解除触发（含重启自动恢复），内置部署触发、任务取消、HTTP/HTTPS Webhook 与告警日志动作 |
+| **安全治理与可观测** | **Artifacts** 产出物、交互式 **Task DAG** 拓扑、全局实时 SSE **日志流**、强类型 AES-256-GCM 加密 **Blocks** 与 **Variables**、**RBAC**（`Admin`/`Operator`/`Viewer`）、Basic Auth / 作用域 DB API Keys、**Workspaces** 与**审计日志** |
 | **优雅关机与安全** | 共享 `CancellationToken` 贯通 SSE、gRPC 长流与后台守护服务；出站 Webhook 支持 `rustls` + `webpki-roots` TLS；全工作区启用 `unsafe_code = "forbid"` |
 
 ## 内置 Web UI
 
-启动服务后访问 `http://127.0.0.1:4200/` 即可打开零外部 CDN 依赖、单二进制内嵌的生产级 **Orchestration Workbench**（无需 Node 构建链，支持深色/浅色主题与 **EN / 中文** 实时切换）：
+启动服务后访问 `http://127.0.0.1:4200/` 即可打开零外部 CDN 依赖的 **Orchestration Workbench**——前端源码位于 `web/`（**React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + `@xyflow/react`**），构建产物直接内嵌进单二进制（纯 `cargo build` 无需 Node 环境；内置深色/浅色主题、**EN / 中文** 实时切换与 `Ctrl/Cmd+K` 全局命令面板）：
 
 ![rustflow 内置 Web UI 总览仪表盘截图](docs/assets/webui-dashboard.png)
 
-![rustflow 滑出式运行详情抽屉与任务甘特图截图](docs/assets/webui-inspector.png)
+![rustflow 滑出式运行详情抽屉与交互式任务 DAG 拓扑截图](docs/assets/webui-inspector.png)
 
-- **总览仪表盘**：核心 KPI 卡片、纯 SVG **近期运行耗时柱状图**（点击柱体直达详情）、**状态分布环形图**、近期运行表、实时 SSE 事件预览以及运行时健康卡片与 Prometheus `/metrics` 查看器。
-- **运行记录与滑出式详情抽屉**：多维状态筛选标签、Flow 下拉筛选、全局搜索（快捷键 `/`）与分页；右侧抽屉内置 **任务甘特图**（展示重试次数、缓存命中与 `data_ref`）、**状态迁移审计链**、**日志控制台**（级别筛选、搜索、复制与 `.log` 下载）及原始 JSON 参数查看与一键取消/重跑。
-- **部署、资源池与并发限额**：新建/编辑带 cron/interval/rrule 调度的 Deployment 与 JSON 参数触发弹窗；管理 Process/Docker/Kubernetes 资源池、作业模板预设与 Worker 心跳；实时查看与启停**全局并发限额**（`GET/POST /api/v1/concurrency-limits`）。
-- **自动化规则、Webhook 与实时事件流**：通过预设创建/启停 Reactive 与 Proactive 规则，内置 `POST /webhooks/{slug}` 调试器，支持实时 SSE 与历史领域事件分栏检索并一键跳转关联 Flow Run。
+- **12 个视图与零闪烁数据层**：基于 TanStack Query 按当前视图按需拉取并配合 `keepPreviousData`，使用基于 `fetch()` 的 SSE 流（支持 `Bearer`、`Basic Auth` 与 `X-Rustflow-Workspace` 请求头，密钥不拼接到 URL）；覆盖监控（`Overview`、`Flow Runs`、`Artifacts`、`Global Logs`、`Event Stream`）与运维（`Flows & Deployments`、`Work Pools`、`Concurrency`、`Automations`、`Blocks`、`Variables & Secrets`、`Access & Audit`）。
+- **总览与运行记录**：支持时间窗口切换（`1H / 6H / 24H / 7D / ALL`）、堆叠执行吞吐图、可点击跳转筛选的状态环形图、耗时柱状图、**即将触发的调度**（`GET /api/v1/deployments/upcoming`）与工作池在线健康度；Flow Runs 支持 `Flow / Deployment / Work Pool / 级联 Work Queue` 多维筛选与**多选批量取消**。
+- **运行抽屉与交互式 DAG**：可加宽抽屉内置 `@xyflow/react` 交互式 **Task DAG**（缩放/平移/全屏/`LR`/`TB` 切换/上下游血缘高亮，≥8 节点显示 MiniMap）、**任务甘特图**、**自动滚底日志台**、安全 GFM **Markdown / 表格 / 链接 / 进度条 / JSON 产出物**（`marked` + `DOMPurify`）、状态迁移耗时差与子流程钻取。
+- **可视化构建器与权限控制**：新增顶层 **Artifacts 画廊**；Deployment 弹窗内置**可视化 `Pull Steps` 构建器**与**未来 5 次调度时间实时预览**（`POST /api/v1/schedules/preview`）；**可视化 Automation 触发器/动作构建器**（含预设与 JSON 双模）；Schema 驱动动态参数表单；支持 **Open / API Key (Bearer) / Basic Auth** 三模式切换弹窗。
 
 ## 系统架构
 
@@ -117,22 +121,24 @@ flowchart LR
 rustflow/
 ├── proto/rustflow/v1/          # 统一 Protobuf / gRPC 契约
 ├── config/                     # 配置模板（rustflow.example.toml）
+├── web/                        # React 19 + TS + Vite 6 + Tailwind v4 工作台前端源码
+├── website/                    # 中英文 VitePress 文档站与浏览器交互沙盒
 ├── docs/                       # 架构、部署、基准测试报告与图表资源
 └── crates/
-    ├── rustflow-core/          # 领域模型、UUIDv7 ID、状态机、figment 分层配置
+    ├── rustflow-core/          # 领域模型、UUIDv7 ID、状态机、figment 配置与 JSON Schema
     ├── rustflow-proto/         # Tonic/Prost 绑定（内置 vendored protoc）与无损互转
     ├── rustflow-storage/       # 10 个仓储 trait + SQLite WAL / PostgreSQL 双实现
     ├── rustflow-orchestration/ # 纯内存 RulePipeline + proptest 属性测试 + criterion 基准
     ├── rustflow-services/      # Cron/Interval/RRule 调度器 + LeaseReaperService
     ├── rustflow-messaging/     # InMemory / Redis Streams / 可选 NATS JetStream 总线
     ├── rustflow-events/        # EventIngestor、HTTP/HTTPS ActionExecutor、AutomationEngine
-    ├── rustflow-worker/        # MiniJinja 模板渲染 + Process / Docker / Kubernetes 驱动
-    ├── rustflow-server/        # 单端口 Axum 0.8 + Tonic 0.14 + SSE + Prometheus + Web UI
+    ├── rustflow-worker/        # MiniJinja 渲染、实时日志流 + Process / Docker / K8s 驱动
+    ├── rustflow-server/        # 单端口 Axum 0.8 + Tonic 0.14 + SSE + OpenAPI + 内嵌 Web UI
     ├── rustflow-sdk-core/      # 跨语言 gRPC 客户端、LeaseGuard、LogBatcher
     ├── rustflow-sdk-rust/      # 异步 Rust SDK（FlowRunner / FlowContext / TaskContext）
-    ├── rustflow-sdk-python/    # PyO3 0.30 + maturin Python SDK（@flow / @task / 日志）
+    ├── rustflow-sdk-python/    # PyO3 0.30 + maturin Python SDK（@flow / @task / deploy / pull）
     ├── rustflow-bench/         # 端到端吞吐与 p50/p95/p99 延迟基准 CLI
-    └── rustflow-cli/           # 单二进制入口（init-config / db / server / worker / version）
+    └── rustflow-cli/           # 单二进制入口（init-config / db / server / worker / 全套管理命令）
 ```
 
 </details>
@@ -149,8 +155,9 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 
 启动后可直接访问：
 - Web UI：`http://127.0.0.1:4200/`
+- 交互式 OpenAPI 3.1.0 调试器：`http://127.0.0.1:4200/docs`（规范文件 `/openapi.json`）
 - Prometheus 指标：`http://127.0.0.1:4200/metrics`
-- SSE 实时事件流：`http://127.0.0.1:4200/api/v1/events/stream`
+- SSE 实时事件与日志流：`/api/v1/events/stream`、`/api/v1/logs/stream`
 - 健康检查：`/healthz`、`/readyz`
 
 ### 2. 用 Python SDK 运行第一个工作流
@@ -178,6 +185,21 @@ def pipeline():
 
 if __name__ == "__main__":
     print(pipeline())
+```
+
+通过声明式 `pull_steps` 部署到工作池（Worker 调用 `python -m rustflow execute`，并将裸 `stdout`/`stderr` 实时流式推送到 SSE 与运行日志）：
+
+```python
+from rustflow import git_clone_step
+
+pipeline.deploy(
+    name="nightly-etl",
+    work_pool_name="py-process",
+    cron="0 2 * * *",
+    entrypoint="flows/etl.py:pipeline",
+    pull_steps=[git_clone_step("https://github.com/org/flows.git", branch="main")],
+    api_url="http://127.0.0.1:4200",
+)
 ```
 
 <details>
@@ -315,9 +337,11 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M7** — P2 Artifacts 产出物、Task DAG 拓扑视图、全局与实时 SSE 日志流、强类型加密 Blocks、RBAC / Basic Auth / DB API Keys / Workspaces / 审计日志与 CLI Profiles 全套运维命令
 - [x] **M8** — Python 闭环：`POST /api/v1/flows`、Deployment `entrypoint`/`working_dir`、`python -m rustflow execute`（含标准库 `logging` 桥接与参数反序列化）、免常驻 `flow.deploy(...)`、原子并发 `flow.serve(...)` 与 Worker 取消信号强杀联动
 - [x] **M9** — Deployment 动态代码分发 `pull_steps`（`git_clone` / `s3_pull` / `http_archive` / `set_working_directory`，对接加密 Blocks 与路径穿越防护）及 Worker 子进程/容器裸 `stdout`/`stderr` 实时行流上报（SSE 与持久化 Run Logs）
+- [x] **M10** — 现代化内嵌 Web UI 工作台升级（`web/` React 19 + TypeScript + Vite 6 + Tailwind v4 + TanStack Query v5 + `@xyflow/react`）：12 个完整视图（含独立 Artifacts 画廊）、交互式 Task DAG 拓扑、`Ctrl/Cmd+K` 命令面板、可视化 `Pull Steps` 与 `Automations` 构建器、实时调度预览 API（`GET /api/v1/deployments/upcoming`、`POST /api/v1/schedules/preview`）、多维运行筛选与批量取消、Basic + Bearer fetch-SSE 鉴权、Vitest 测试集与 CI `web-ui` 任务
 
 ## 文档导航
 
+- [在线文档站与交互式沙盒 (GitHub Pages)](https://baiguangmei.github.io/rustflow/zh/)
 - [API 文档 (docs/api.md)](docs/api.md)（服务启动后可直接访问 `/docs` 与 `/openapi.json`）
 - [架构设计 (docs/architecture.md)](docs/architecture.md)
 - [部署指南 (docs/deployment.md)](docs/deployment.md)

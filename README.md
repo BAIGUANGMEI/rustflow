@@ -24,6 +24,7 @@ Inspired by Prefect's code-first ergonomics—engineered for both **single-binar
   <a href="#architecture">Architecture</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#performance--benchmarks">Benchmarks</a> ·
+  <a href="https://baiguangmei.github.io/rustflow/">Docs Site</a> ·
   <a href="#documentation">Docs</a>
 </p>
 
@@ -43,25 +44,28 @@ Inspired by Prefect's code-first ergonomics—engineered for both **single-binar
 
 | Capability | Details |
 | --- | --- |
-| **Single Binary, Single Port** | Serves gRPC (`OrchestrationService`, `WorkerService`, `EventService` over `h2c`), HTTP/JSON REST, SSE streams, Prometheus `/metrics`, and the embedded Web UI on one TCP port |
+| **Single Binary, Single Port** | Serves gRPC (`OrchestrationService`, `WorkerService`, `EventService` over `h2c`), HTTP/JSON REST, SSE streams, Prometheus `/metrics`, OpenAPI `/docs`, and the embedded Web UI on one TCP port |
 | **Dual Storage Engines** | **SQLite WAL** (physical single-writer + concurrent read-only pool split) and **PostgreSQL 17** (native `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`), sharing a 10-scenario conformance suite |
 | **Sub-Microsecond Rule Pipeline** | Pure, I/O-free `RulePipeline` enforcing terminal-state guards, cancellation propagation, cache hits, concurrency gates, and exponential retry backoff—verified with `proptest` |
-| **Hybrid Push+Pull Workers** | Low-latency `WorkNotifyHub` push notifications with 250 ms pull fallback, MiniJinja `base_job_template` rendering, and pluggable **Process**, **Docker**, and **Kubernetes** (`--features kubernetes`) drivers |
+| **Scheduling, Queues & Decay** | Cron (`chrono-tz`), anchored Interval, and RRule schedules; multi-schedule deployments with `concurrency_limit` & collision strategies (`enqueue` / `cancel_new` / `cancel_old`); priority **Work Queues**; fractional token-bucket `slot_decay_per_second`; JSON Schema parameter validation |
+| **Python Closed Loop (M8–M9)** | PyO3 `flow.deploy()` (no daemon required), atomic concurrent `flow.serve()`, `python -m rustflow execute`, declarative `pull_steps` (`git_clone`, `s3_pull`, `http_archive`, `set_working_directory`), and real-time Worker child `stdout`/`stderr` log streaming over gRPC `StreamLogs` |
+| **Hybrid Push+Pull Workers** | Low-latency `WorkNotifyHub` push notifications with 250 ms pull fallback, live cancel-signal termination, MiniJinja `base_job_template` rendering, and pluggable **Process**, **Docker**, and **Kubernetes** (`--features kubernetes`) drivers |
 | **Event-Driven Automations** | Durable-before-fanout `EventIngestor`; sliding-window **Reactive** triggers and `DelayQueue`-backed **Proactive** SLA timers with crash recovery, firing deployments, cancellations, HTTP/HTTPS webhooks, or log alerts |
+| **Governance & Observability** | **Artifacts** (`markdown`, `table`, `link`, `progress`, `json`), interactive **Task DAG** topology, global live SSE **Logs**, typed AES-256-GCM encrypted **Blocks** & **Variables**, **RBAC** (`Admin`/`Operator`/`Viewer`), Basic Auth / scoped DB API keys, **Workspaces**, and **Audit Logs** |
 | **Graceful Shutdown & Safety** | Shared `CancellationToken` drains SSE, gRPC streams, and background services cleanly; outbound HTTPS webhooks use `rustls` + `webpki-roots`; workspace enforces `unsafe_code = "forbid"` |
 
 ## Embedded Web UI
 
-Start the server and open `http://127.0.0.1:4200/` for the zero-CDN, single-binary embedded **Orchestration Workbench** (no Node build step required, Dark/Light themes, and **EN / 中文** switcher):
+Start the server and open `http://127.0.0.1:4200/` for the zero-CDN **Orchestration Workbench**—built with **React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + `@xyflow/react`** under `web/` and embedded directly into the single binary (pure `cargo build` requires no Node toolchain; includes Dark/Light themes, **EN / 中文** switcher, and `Ctrl/Cmd+K` Command Palette):
 
 ![rustflow embedded Web UI Overview dashboard](docs/assets/webui-dashboard.png)
 
-![rustflow Slide-Over Run Inspector with Task Gantt timeline](docs/assets/webui-inspector.png)
+![rustflow Slide-Over Run Inspector with Interactive Task DAG](docs/assets/webui-inspector.png)
 
-- **Overview Dashboard**: Executive KPI cards, pure-SVG **Recent Run Duration Timeline** (click any bar to inspect), **State Distribution Donut**, recent runs table, live SSE event preview, and Runtime Health + Prometheus `/metrics` inspector.
-- **Flow Runs & Slide-Over Run Inspector**: State filter chips, flow selector, global search (`/` shortcut), pagination, and a right-hand inspector drawer with **Task Gantt Timeline** (retries, cache hits, `data_ref`), **State Transition** audit chain, **Log Console** (level filter, search, copy, `.log` download), and raw JSON viewer with one-click cancel/re-run.
-- **Deployments, Work Pools & Concurrency**: Create/edit deployments with cron/interval/rrule schedules and JSON parameter trigger modals; manage Process/Docker/Kubernetes work pools, `base_job_template` presets, and worker heartbeats; monitor and toggle **global concurrency limits** (`GET/POST /api/v1/concurrency-limits`).
-- **Automations, Webhooks & Live Event Stream**: Build/toggle Reactive and Proactive automation rules from presets, test `POST /webhooks/{slug}` live, and explore real-time SSE + persisted historical domain events side-by-side with direct jump-to-run links.
+- **12 Views, Zero-Flicker Data Layer**: View-scoped TanStack Query fetching with `keepPreviousData` and fetch-based SSE (`Bearer`, `Basic Auth`, and `X-Rustflow-Workspace` headers) across Monitor (`Overview`, `Flow Runs`, `Artifacts`, `Global Logs`, `Event Stream`) and Operate (`Flows & Deployments`, `Work Pools`, `Concurrency`, `Automations`, `Blocks`, `Variables & Secrets`, `Access & Audit`).
+- **Overview & Flow Runs**: Time-window selector (`1H / 6H / 24H / 7D / ALL`), stacked execution throughput chart, clickable **State Distribution Donut**, **Run Duration Timeline**, **Upcoming Scheduled Runs** (`GET /api/v1/deployments/upcoming`), pool health summary, and Flow Runs multi-facet filtering (`Flow`, `Deployment`, `Work Pool`, cascaded `Work Queue`) with **multi-select bulk cancel**.
+- **Run Inspector & Interactive DAG**: Expandable slide-over drawer featuring an interactive `@xyflow/react` **Task DAG** (pan/zoom, fullscreen, `LR`/`TB` layout toggle, upstream/downstream lineage highlight, MiniMap for ≥8 nodes), **Task Gantt**, **Follow Tail Log Console**, safe GFM **Markdown/Table/Link/Progress/JSON Artifacts** (`marked` + `DOMPurify`), state transition deltas, and subflows.
+- **Visual Builders & Access Control**: Top-level **Artifacts Gallery**; Deployment modal with **visual `Pull Steps` builder** and live **Next 5 Scheduled Runs Preview** (`POST /api/v1/schedules/preview`); **visual Automation Trigger/Action builder** with presets; schema-driven dynamic trigger forms; and **Open / API Key (Bearer) / Basic Auth** modal alongside Workspaces, API Keys, and Audit Logs.
 
 ## Architecture
 
@@ -117,22 +121,24 @@ flowchart LR
 rustflow/
 ├── proto/rustflow/v1/          # Unified Protobuf / gRPC contracts
 ├── config/                     # Example configuration (rustflow.example.toml)
+├── web/                        # React 19 + TS + Vite 6 + Tailwind v4 Workbench source
+├── website/                    # Bilingual VitePress docs site & interactive browser sandbox
 ├── docs/                       # Architecture, deployment, benchmarks & visual assets
 └── crates/
-    ├── rustflow-core/          # Domain models, UUIDv7 IDs, state machine, figment config
+    ├── rustflow-core/          # Domain models, UUIDv7 IDs, state machine, figment config, JSON Schema
     ├── rustflow-proto/         # Tonic/Prost bindings (vendored protoc) + conversions
     ├── rustflow-storage/       # 10 repository traits + SQLite WAL & PostgreSQL backends
     ├── rustflow-orchestration/ # Pure RulePipeline + proptest invariants + criterion bench
     ├── rustflow-services/      # Cron/Interval/RRule scheduler + LeaseReaperService
     ├── rustflow-messaging/     # InMemory / Redis Streams / optional NATS JetStream broker
     ├── rustflow-events/        # EventIngestor, HTTP/HTTPS ActionExecutor, AutomationEngine
-    ├── rustflow-worker/        # MiniJinja renderer + Process / Docker / Kubernetes drivers
-    ├── rustflow-server/        # Single-port Axum 0.8 + Tonic 0.14 + SSE + Prometheus + UI
+    ├── rustflow-worker/        # MiniJinja renderer, live log streaming + Process / Docker / K8s drivers
+    ├── rustflow-server/        # Single-port Axum 0.8 + Tonic 0.14 + SSE + OpenAPI + embedded UI
     ├── rustflow-sdk-core/      # Shared gRPC client, LeaseGuard, LogBatcher
     ├── rustflow-sdk-rust/      # Async Rust SDK (FlowRunner / FlowContext / TaskContext)
-    ├── rustflow-sdk-python/    # PyO3 0.30 + maturin Python SDK (@flow / @task / logging)
+    ├── rustflow-sdk-python/    # PyO3 0.30 + maturin Python SDK (@flow / @task / deploy / pull)
     ├── rustflow-bench/         # End-to-end throughput & p50/p95/p99 latency benchmark CLI
-    └── rustflow-cli/           # Single binary (init-config / db / server / worker / version)
+    └── rustflow-cli/           # Single binary (init-config / db / server / worker / full admin CLI)
 ```
 
 </details>
@@ -149,8 +155,9 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 
 Endpoints on the single port:
 - Web UI: `http://127.0.0.1:4200/`
+- Interactive OpenAPI 3.1.0 Explorer: `http://127.0.0.1:4200/docs` (`/openapi.json`)
 - Prometheus metrics: `http://127.0.0.1:4200/metrics`
-- SSE event stream: `http://127.0.0.1:4200/api/v1/events/stream`
+- SSE event & log streams: `/api/v1/events/stream`, `/api/v1/logs/stream`
 - Health checks: `/healthz`, `/readyz`
 
 ### 2. Run Your First Workflow with the Python SDK
@@ -178,6 +185,21 @@ def pipeline():
 
 if __name__ == "__main__":
     print(pipeline())
+```
+
+Deploy to a worker pool with declarative `pull_steps` (workers execute `python -m rustflow execute` and stream live `stdout`/`stderr` into SSE & Run Logs):
+
+```python
+from rustflow import git_clone_step
+
+pipeline.deploy(
+    name="nightly-etl",
+    work_pool_name="py-process",
+    cron="0 2 * * *",
+    entrypoint="flows/etl.py:pipeline",
+    pull_steps=[git_clone_step("https://github.com/org/flows.git", branch="main")],
+    api_url="http://127.0.0.1:4200",
+)
 ```
 
 <details>
@@ -315,9 +337,11 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M7** — P2 Artifacts, Task DAG topology view, global & live SSE log streaming, typed encrypted Blocks, RBAC / Basic Auth / DB API Keys / Workspaces / Audit Logs, and CLI profiles + full subcommands
 - [x] **M8** — Python closed loop: `POST /api/v1/flows`, Deployment `entrypoint`/`working_dir`, `python -m rustflow execute` with stdlib `logging` bridge & parameter coercion, `flow.deploy(...)`, atomic concurrent `flow.serve(...)`, and live Worker cancel-signal termination
 - [x] **M9** — Deployment `pull_steps` (`git_clone`, `s3_pull`, `http_archive`, `set_working_directory` with Block credentials & Zip Slip guards) and real-time Worker child `stdout`/`stderr` line streaming over gRPC `StreamLogs` into SSE & Run Logs
+- [x] **M10** — Modern embedded Web UI workbench (`web/` React 19 + TypeScript + Vite 6 + Tailwind v4 + TanStack Query v5 + `@xyflow/react`): 12 views incl. Artifacts Gallery, interactive Task DAG, `Ctrl/Cmd+K` Command Palette, visual `Pull Steps` & `Automations` builders, live schedule preview API (`GET /api/v1/deployments/upcoming`, `POST /api/v1/schedules/preview`), multi-facet run filtering & bulk cancel, Basic + Bearer fetch-SSE auth, Vitest suite, and CI `web-ui` job
 
 ## Documentation
 
+- [Documentation Site & Interactive Demo (GitHub Pages)](https://baiguangmei.github.io/rustflow/)
 - [API Reference](docs/api.md) (plus live `/docs` & `/openapi.json` when the server is running)
 - [Architecture](docs/architecture.md)
 - [Deployment Guide](docs/deployment.md)
