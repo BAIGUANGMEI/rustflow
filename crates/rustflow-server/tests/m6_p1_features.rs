@@ -568,6 +568,7 @@ async fn deployment_collision_strategies_and_multi_schedule_dedup() {
             collision_strategy: CollisionStrategy::Enqueue,
             entrypoint: None,
             working_dir: None,
+            pull_steps: Vec::new(),
             paused: false,
         })
         .await

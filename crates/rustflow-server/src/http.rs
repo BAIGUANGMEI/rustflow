@@ -16,9 +16,9 @@ use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use rustflow_core::{
     ActionSpec, CollisionStrategy, CreateFlowRun, DeploymentId, Event, EventFilter, EventId,
-    FlowId, FlowRunFilter, FlowRunId, Pagination, RunKind, RunState, RustflowError, Schedule,
-    StateType, TriggerSpec, UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow,
-    UpsertVariable, UpsertWorkPool, UpsertWorkQueue, Variable, WorkPoolId, WorkQueueId,
+    FlowId, FlowRunFilter, FlowRunId, Pagination, PullStep, RunKind, RunState, RustflowError,
+    Schedule, StateType, TriggerSpec, UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment,
+    UpsertFlow, UpsertVariable, UpsertWorkPool, UpsertWorkQueue, Variable, WorkPoolId, WorkQueueId,
     merge_parameters, now_utc, validate_parameters,
 };
 use rustflow_events::EventIngestor;
@@ -149,6 +149,8 @@ struct UpsertDeploymentRequest {
     collision_strategy: CollisionStrategy,
     entrypoint: Option<String>,
     working_dir: Option<String>,
+    #[serde(default)]
+    pull_steps: Vec<PullStep>,
     #[serde(default)]
     paused: bool,
 }
@@ -1013,6 +1015,7 @@ async fn upsert_deployment(
                 let t = s.trim().to_string();
                 (!t.is_empty()).then_some(t)
             }),
+            pull_steps: req.pull_steps,
             paused: req.paused,
         })
         .await

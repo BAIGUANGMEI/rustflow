@@ -314,6 +314,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M6** — P1 Work Queues (priority + queue cap), token-bucket `slot_decay_per_second` decay, JSON Schema validator + dynamic forms, deployment `concurrency_limit` / `collision_strategy`, and multi-schedules
 - [x] **M7** — P2 Artifacts, Task DAG topology view, global & live SSE log streaming, typed encrypted Blocks, RBAC / Basic Auth / DB API Keys / Workspaces / Audit Logs, and CLI profiles + full subcommands
 - [x] **M8** — Python closed loop: `POST /api/v1/flows`, Deployment `entrypoint`/`working_dir`, `python -m rustflow execute` with stdlib `logging` bridge & parameter coercion, `flow.deploy(...)`, atomic concurrent `flow.serve(...)`, and live Worker cancel-signal termination
+- [x] **M9** — Deployment `pull_steps` (`git_clone`, `s3_pull`, `http_archive`, `set_working_directory` with Block credentials & Zip Slip guards) and real-time Worker child `stdout`/`stderr` line streaming over gRPC `StreamLogs` into SSE & Run Logs
 
 ## Documentation
 

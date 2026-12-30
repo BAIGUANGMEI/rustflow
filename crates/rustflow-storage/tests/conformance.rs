@@ -944,6 +944,18 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
             }),
             entrypoint: Some("flows/etl.py:hourly_etl".to_string()),
             working_dir: Some("/srv/pipelines".to_string()),
+            pull_steps: vec![
+                rustflow_core::PullStep::GitClone {
+                    repository: "https://example.com/org/repo.git".to_string(),
+                    branch: Some("main".to_string()),
+                    commit: None,
+                    directory: None,
+                    credentials_block: Some("git-token".to_string()),
+                },
+                rustflow_core::PullStep::SetWorkingDirectory {
+                    directory: "flows".to_string(),
+                },
+            ],
             paused: false,
             ..UpsertDeployment::new(flow.id, "hourly")
         })
@@ -953,6 +965,7 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
     assert_eq!(dep1.schedule, Some(cron_schedule));
     assert_eq!(dep1.entrypoint.as_deref(), Some("flows/etl.py:hourly_etl"));
     assert_eq!(dep1.working_dir.as_deref(), Some("/srv/pipelines"));
+    assert_eq!(dep1.pull_steps.len(), 2);
     assert_eq!(
         dep1.parameter_schema["properties"]["mode"]["type"],
         "string"
@@ -974,6 +987,7 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
             parameter_schema: json!({}),
             entrypoint: Some("pkg.etl:hourly_etl".to_string()),
             working_dir: None,
+            pull_steps: Vec::new(),
             paused: false,
             ..UpsertDeployment::new(flow.id, "hourly")
         })
@@ -988,6 +1002,7 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
         Some("pkg.etl:hourly_etl")
     );
     assert_eq!(dep1_updated.working_dir, None);
+    assert!(dep1_updated.pull_steps.is_empty());
 
     // Paused and unscheduled deployments must be excluded from active scheduled lookup.
     let paused_dep = backend
@@ -1630,6 +1645,7 @@ async fn conformance_work_queues_decay_and_deployment_limits(backend: Arc<dyn St
             collision_strategy: rustflow_core::CollisionStrategy::CancelNew,
             entrypoint: None,
             working_dir: None,
+            pull_steps: Vec::new(),
             paused: false,
         })
         .await

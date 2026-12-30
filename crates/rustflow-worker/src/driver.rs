@@ -6,7 +6,35 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use rustflow_core::Result;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
+
+/// Output stream originating from a running job subprocess or container.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LogStream {
+    Stdout,
+    Stderr,
+}
+
+impl LogStream {
+    #[must_use]
+    pub const fn level(self) -> &'static str {
+        match self {
+            Self::Stdout => "INFO",
+            Self::Stderr => "ERROR",
+        }
+    }
+}
+
+/// Single output line emitted in real time by an [`InfraDriver`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    pub stream: LogStream,
+    pub line: String,
+}
+
+/// Unbounded channel sender carrying live driver output lines back to the worker.
+pub type LogLineSender = UnboundedSender<LogLine>;
 
 /// Concrete infrastructure job rendered from a work pool's `base_job_template`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,4 +66,14 @@ pub trait InfraDriver: Send + Sync + Debug {
     /// Executes `job` until completion or cancellation.
     async fn execute(&self, job: RenderedJob, cancel: CancellationToken)
     -> Result<ExecutionReport>;
+
+    /// Executes `job` while optionally streaming `stdout`/`stderr` lines live into `log_tx`.
+    async fn execute_with_logs(
+        &self,
+        job: RenderedJob,
+        cancel: CancellationToken,
+        _log_tx: Option<LogLineSender>,
+    ) -> Result<ExecutionReport> {
+        self.execute(job, cancel).await
+    }
 }

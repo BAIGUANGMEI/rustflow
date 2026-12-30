@@ -29,13 +29,26 @@ struct JobTemplate {
     service_account: Option<String>,
 }
 
+/// Optional deployment metadata passed into MiniJinja template rendering and runtime env vars.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct DeploymentTemplateContext<'a> {
+    pub entrypoint: Option<&'a str>,
+    pub working_dir: Option<&'a str>,
+    pub pull_steps_json: Option<&'a str>,
+}
+
 /// Renders a work pool's JSON `base_job_template` against `flow_run` metadata and `api_url`.
 pub fn render_job_template(
     template_json: &str,
     flow_run: &v1::FlowRunMessage,
     api_url: &str,
 ) -> Result<RenderedJob> {
-    render_job_template_with_deployment(template_json, flow_run, api_url, None, None)
+    render_job_template_with_context(
+        template_json,
+        flow_run,
+        api_url,
+        DeploymentTemplateContext::default(),
+    )
 }
 
 /// Renders a work pool's JSON `base_job_template` with optional deployment `entrypoint` and `working_dir`.
@@ -46,6 +59,37 @@ pub fn render_job_template_with_deployment(
     entrypoint: Option<&str>,
     deployment_working_dir: Option<&str>,
 ) -> Result<RenderedJob> {
+    render_job_template_with_context(
+        template_json,
+        flow_run,
+        api_url,
+        DeploymentTemplateContext {
+            entrypoint,
+            working_dir: deployment_working_dir,
+            pull_steps_json: None,
+        },
+    )
+}
+
+/// Renders a work pool's JSON `base_job_template` with full [`DeploymentTemplateContext`].
+pub fn render_job_template_with_context(
+    template_json: &str,
+    flow_run: &v1::FlowRunMessage,
+    api_url: &str,
+    dep_ctx: DeploymentTemplateContext<'_>,
+) -> Result<RenderedJob> {
+    let entrypoint = dep_ctx.entrypoint;
+    let deployment_working_dir = dep_ctx.working_dir;
+    let pull_steps_raw = dep_ctx
+        .pull_steps_json
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "[]");
+    let pull_steps_val: Value = match pull_steps_raw {
+        Some(raw) => serde_json::from_str(raw).map_err(|err| {
+            RustflowError::InvalidInput(format!("invalid deployment pull_steps_json: {err}"))
+        })?,
+        None => json!([]),
+    };
     let raw_template: JobTemplate = serde_json::from_str(template_json).map_err(|err| {
         RustflowError::InvalidInput(format!("invalid base_job_template JSON: {err}"))
     })?;
@@ -76,6 +120,7 @@ pub fn render_job_template_with_deployment(
         "deployment": {
             "entrypoint": entrypoint,
             "working_dir": deployment_working_dir,
+            "pull_steps": pull_steps_val,
         }
     });
 
@@ -114,7 +159,7 @@ pub fn render_job_template_with_deployment(
         })
         .map(PathBuf::from);
 
-    let mut env = HashMap::with_capacity(raw_template.env.len() + 6);
+    let mut env = HashMap::with_capacity(raw_template.env.len() + 7);
     for (k, v) in raw_template.env {
         env.insert(k.clone(), render_field(&v, &format!("env.{k}"))?);
     }
@@ -140,6 +185,10 @@ pub fn render_job_template_with_deployment(
     {
         env.entry("RUSTFLOW_WORKING_DIR".to_string())
             .or_insert_with(|| wd.to_string());
+    }
+    if let Some(raw_pull) = pull_steps_raw {
+        env.entry("RUSTFLOW_PULL_STEPS".to_string())
+            .or_insert_with(|| raw_pull.to_string());
     }
 
     let image = raw_template
@@ -319,5 +368,39 @@ mod tests {
             job.env.get("EXPLICIT_EP").map(String::as_str),
             Some("flows/etl.py:daily_etl")
         );
+    }
+
+    #[test]
+    fn renders_pull_steps_env_and_omits_when_empty() {
+        let tpl = r#"{"command": ["python", "-m", "rustflow", "execute"]}"#;
+        let pull_json = r#"[{"kind":"git_clone","repository":"https://example.com/repo.git"}]"#;
+        let with_pull = render_job_template_with_context(
+            tpl,
+            &sample_flow_run(),
+            "http://127.0.0.1:4200",
+            DeploymentTemplateContext {
+                entrypoint: Some("flow.py:run"),
+                working_dir: None,
+                pull_steps_json: Some(pull_json),
+            },
+        )
+        .expect("render with pull steps");
+        assert_eq!(
+            with_pull.env.get("RUSTFLOW_PULL_STEPS").map(String::as_str),
+            Some(pull_json)
+        );
+
+        let empty_pull = render_job_template_with_context(
+            tpl,
+            &sample_flow_run(),
+            "http://127.0.0.1:4200",
+            DeploymentTemplateContext {
+                entrypoint: Some("flow.py:run"),
+                working_dir: None,
+                pull_steps_json: Some("[]"),
+            },
+        )
+        .expect("render empty pull steps");
+        assert!(!empty_pull.env.contains_key("RUSTFLOW_PULL_STEPS"));
     }
 }

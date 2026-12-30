@@ -15,8 +15,8 @@ use tokio_util::sync::CancellationToken;
 use tonic::Request;
 use tonic::transport::{Channel, Endpoint};
 
-use crate::driver::InfraDriver;
-use crate::template::render_job_template_with_deployment;
+use crate::driver::{InfraDriver, LogLine};
+use crate::template::{DeploymentTemplateContext, render_job_template_with_context};
 
 /// Configuration for a [`RustflowWorker`] instance.
 #[derive(Clone, Debug)]
@@ -261,12 +261,15 @@ async fn execute_assignment(
     };
     let flow_run_id = flow_run.id.clone();
 
-    let mut rendered = match render_job_template_with_deployment(
+    let mut rendered = match render_job_template_with_context(
         &assignment.job_template_json,
         &flow_run,
         &api_url,
-        assignment.entrypoint.as_deref(),
-        assignment.working_dir.as_deref(),
+        DeploymentTemplateContext {
+            entrypoint: assignment.entrypoint.as_deref(),
+            working_dir: assignment.working_dir.as_deref(),
+            pull_steps_json: assignment.pull_steps_json.as_deref(),
+        },
     ) {
         Ok(job) => job,
         Err(err) => {
@@ -354,8 +357,67 @@ async fn execute_assignment(
         }
     });
 
-    let exec_result = driver.execute(rendered, cancel).await;
+    let mut orch_log_client = orch_client.clone();
+    let log_api_key = api_key.clone();
+    let log_flow_run_id = flow_run_id.clone();
+    let logger_name = format!("worker.{}", driver.driver_type());
+    let (log_tx, mut log_rx) = tokio::sync::mpsc::unbounded_channel::<LogLine>();
+    let log_forwarder = tokio::spawn(async move {
+        let mut batch: Vec<v1::LogEntryMessage> = Vec::with_capacity(32);
+        let mut flush_tick = tokio::time::interval(Duration::from_millis(100));
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let flush = |client: &mut OrchestrationServiceClient<Channel>,
+                     items: &mut Vec<v1::LogEntryMessage>,
+                     key: Option<&str>| {
+            let drained = std::mem::take(items);
+            let mut c = client.clone();
+            let owned_key = key.map(str::to_string);
+            async move {
+                if drained.is_empty() {
+                    return;
+                }
+                let req = auth_req(futures_util::stream::iter(drained), owned_key.as_deref());
+                if let Err(err) = c.stream_logs(req).await {
+                    tracing::warn!(error = %err, "worker failed to stream child logs");
+                }
+            }
+        };
+
+        loop {
+            tokio::select! {
+                maybe_line = log_rx.recv() => match maybe_line {
+                    Some(entry) => {
+                        batch.push(v1::LogEntryMessage {
+                            id: uuid::Uuid::now_v7().to_string(),
+                            flow_run_id: Some(log_flow_run_id.clone()),
+                            task_run_id: None,
+                            level: entry.stream.level().to_string(),
+                            message: entry.line,
+                            logger_name: logger_name.clone(),
+                            timestamp: Some(datetime_to_proto(now_utc())),
+                        });
+                        if batch.len() >= 32 {
+                            flush(&mut orch_log_client, &mut batch, log_api_key.as_deref()).await;
+                        }
+                    }
+                    None => {
+                        flush(&mut orch_log_client, &mut batch, log_api_key.as_deref()).await;
+                        break;
+                    }
+                },
+                _ = flush_tick.tick() => {
+                    flush(&mut orch_log_client, &mut batch, log_api_key.as_deref()).await;
+                }
+            }
+        }
+    });
+
+    let exec_result = driver
+        .execute_with_logs(rendered, cancel, Some(log_tx))
+        .await;
     signal_handle.abort();
+    let _ = log_forwarder.await;
 
     if cancelled_by_signal.load(Ordering::SeqCst) {
         report_event(

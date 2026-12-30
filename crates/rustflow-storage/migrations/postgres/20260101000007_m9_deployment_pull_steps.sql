@@ -1,0 +1,1 @@
+ALTER TABLE deployments ADD COLUMN IF NOT EXISTS pull_steps JSONB NOT NULL DEFAULT '[]'::jsonb;

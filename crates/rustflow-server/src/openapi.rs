@@ -1580,6 +1580,55 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
         }),
     );
     map.insert(
+        "PullStep".to_string(),
+        json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "required": ["kind", "repository"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "git_clone" },
+                        "repository": { "type": "string" },
+                        "branch": { "type": ["string", "null"] },
+                        "commit": { "type": ["string", "null"] },
+                        "directory": { "type": ["string", "null"] },
+                        "credentials_block": { "type": ["string", "null"] }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "s3_pull" },
+                        "bucket": { "type": ["string", "null"] },
+                        "prefix": { "type": "string", "default": "" },
+                        "s3_bucket_block": { "type": ["string", "null"] },
+                        "credentials_block": { "type": ["string", "null"] },
+                        "directory": { "type": ["string", "null"] }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "url"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "http_archive" },
+                        "url": { "type": "string" },
+                        "credentials_block": { "type": ["string", "null"] },
+                        "directory": { "type": ["string", "null"] }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "directory"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "set_working_directory" },
+                        "directory": { "type": "string" }
+                    }
+                }
+            ]
+        }),
+    );
+    map.insert(
         "Deployment".to_string(),
         json!({
             "type": "object",
@@ -1598,6 +1647,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "collision_strategy": { "type": "string", "enum": ["enqueue", "cancel_new", "cancel_old"] },
                 "entrypoint": { "type": ["string", "null"] },
                 "working_dir": { "type": ["string", "null"] },
+                "pull_steps": { "type": "array", "items": schema_ref("PullStep") },
                 "paused": { "type": "boolean" },
                 "version": { "type": "integer" },
                 "created_at": { "type": "string", "format": "date-time" },
@@ -1623,6 +1673,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "collision_strategy": { "type": "string", "enum": ["enqueue", "cancel_new", "cancel_old"], "default": "enqueue" },
                 "entrypoint": { "type": ["string", "null"] },
                 "working_dir": { "type": ["string", "null"] },
+                "pull_steps": { "type": "array", "items": schema_ref("PullStep"), "default": [] },
                 "paused": { "type": "boolean", "default": false }
             }
         }),

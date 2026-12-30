@@ -316,6 +316,7 @@ def _register_deployment(
     collision_strategy: str,
     entrypoint: Optional[str],
     working_dir: Optional[str],
+    pull_steps: Optional[list[dict[str, Any]]] = None,
     paused: bool,
 ) -> tuple[dict[str, Any], Optional[str], Optional[str]]:
     _, flow_resp = _http_json(
@@ -341,10 +342,12 @@ def _register_deployment(
             if resolved_type == "process":
                 tpl: dict[str, Any] = {
                     "command": [sys.executable, "-m", "rustflow", "execute"],
+                    "env": {"PYTHONUNBUFFERED": "1"},
                 }
             else:
                 tpl = {
                     "command": ["python", "-m", "rustflow", "execute"],
+                    "env": {"PYTHONUNBUFFERED": "1"},
                 }
                 if image:
                     tpl["image"] = image
@@ -394,6 +397,7 @@ def _register_deployment(
             "collision_strategy": collision_strategy,
             "entrypoint": entrypoint,
             "working_dir": working_dir,
+            "pull_steps": pull_steps or [],
             "paused": paused,
         },
     )
@@ -414,7 +418,7 @@ def _start_session(
     Any,
     FlowRunContext,
     contextvars.Token[Optional[FlowRunContext]],
-    contextvars.Token[Optional[tuple[str, str, Optional[str], Optional[str]]]],
+    contextvars.Token[Optional[tuple[Optional[str], str, Optional[str], Optional[str]]]],
     ThreadPoolExecutor,
     dict[str, Any],
 ]:
@@ -586,6 +590,7 @@ def flow(
             collision_strategy: str = "enqueue",
             entrypoint: Optional[str] = None,
             working_dir: Optional[str] = None,
+            pull_steps: Optional[list[dict[str, Any]]] = None,
             paused: bool = False,
             deploy_api_url: Optional[str] = None,
             deploy_api_key: Optional[str] = None,
@@ -606,7 +611,8 @@ def flow(
 
             inferred_ep, inferred_wd = _infer_entrypoint(fn)
             resolved_ep = entrypoint or inferred_ep
-            resolved_wd = working_dir or inferred_wd
+            # When pull_steps are supplied, do not pin the deploying machine's local working_dir.
+            resolved_wd = working_dir if working_dir is not None else (None if pull_steps else inferred_wd)
             if not resolved_ep:
                 raise RustflowError(
                     "cannot infer entrypoint for local/closure flow; pass entrypoint='path/to/file.py:flow_fn'"
@@ -633,6 +639,7 @@ def flow(
                 collision_strategy=collision_strategy,
                 entrypoint=resolved_ep,
                 working_dir=resolved_wd,
+                pull_steps=pull_steps,
                 paused=paused,
             )
             return dep
@@ -655,6 +662,7 @@ def flow(
             worker_name: Optional[str] = None,
             entrypoint: Optional[str] = None,
             working_dir: Optional[str] = None,
+            pull_steps: Optional[list[dict[str, Any]]] = None,
             serve_api_url: Optional[str] = None,
             serve_api_key: Optional[str] = None,
             stop_event: Optional[threading.Event] = None,
@@ -700,6 +708,7 @@ def flow(
                 collision_strategy=collision_strategy,
                 entrypoint=resolved_ep,
                 working_dir=resolved_wd,
+                pull_steps=pull_steps,
                 paused=False,
             )
 

@@ -105,13 +105,18 @@ async fn build_work_assignment(
     run: FlowRun,
     template_json: &str,
 ) -> v1::WorkAssignment {
-    let (entrypoint, working_dir) = if let Some(dep_id) = run.deployment_id {
+    let (entrypoint, working_dir, pull_steps_json) = if let Some(dep_id) = run.deployment_id {
         match storage.deployments().get_deployment(dep_id).await {
-            Ok(dep) => (dep.entrypoint, dep.working_dir),
-            Err(_) => (None, None),
+            Ok(dep) => {
+                let pull_json = (!dep.pull_steps.is_empty())
+                    .then(|| serde_json::to_string(&dep.pull_steps).ok())
+                    .flatten();
+                (dep.entrypoint, dep.working_dir, pull_json)
+            }
+            Err(_) => (None, None, None),
         }
     } else {
-        (None, None)
+        (None, None, None)
     };
     v1::WorkAssignment {
         flow_run: Some(flow_run_to_proto(run)),
@@ -119,6 +124,7 @@ async fn build_work_assignment(
         assigned_at: Some(datetime_to_proto(now_utc())),
         entrypoint,
         working_dir,
+        pull_steps_json,
     }
 }
 

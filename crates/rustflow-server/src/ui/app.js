@@ -1910,12 +1910,17 @@
                 const epBadge = d.entrypoint
                   ? `<div class="cell-secondary mono truncate" style="max-width:260px" title="${escHtml(d.entrypoint)}">${escHtml(d.entrypoint)}</div>`
                   : '';
+                const pullSteps = Array.isArray(d.pull_steps) ? d.pull_steps : [];
+                const pullBadge = pullSteps.length > 0
+                  ? `<div class="cell-secondary"><span class="badge badge-info mono">pull: ${pullSteps.length === 1 ? escHtml(pullSteps[0].kind) : `${pullSteps.length} steps`}</span></div>`
+                  : '';
                 return `
                 <tr>
                   <td>
                     <div class="cell-primary">${escHtml(d.name)}</div>
                     <div class="cell-secondary">${idChip(d.id)}</div>
                     ${epBadge}
+                    ${pullBadge}
                     ${capBadge}
                   </td>
                   <td class="mono">${escHtml(flowLabel(d.flow_id))}</td>
@@ -3568,6 +3573,10 @@
             <textarea id="depParams" class="textarea-control mono" rows="4">${escHtml(JSON.stringify(dep?.parameters ?? {}, null, 2))}</textarea>
           </div>
           <div class="field full">
+            <label for="depPullSteps">Pull Steps (JSON array, optional: git_clone / s3_pull / http_archive / set_working_directory)</label>
+            <textarea id="depPullSteps" class="textarea-control mono" rows="3">${escHtml(JSON.stringify(dep?.pull_steps ?? [], null, 2))}</textarea>
+          </div>
+          <div class="field full">
             <label class="checkbox-row">
               <input type="checkbox" id="depPaused" ${dep?.paused ? 'checked' : ''} />
               <span>Paused</span>
@@ -3592,9 +3601,11 @@
           $('#depQueue').innerHTML = queueOptionsHtml(ev.target.value, '');
         });
         $('#saveDepBtn').addEventListener('click', async () => {
-          let parameters;
+          let parameters, pull_steps;
           try {
             parameters = JSON.parse($('#depParams').value || '{}');
+            pull_steps = JSON.parse($('#depPullSteps').value || '[]');
+            if (!Array.isArray(pull_steps)) throw new Error('pull_steps must be an array');
           } catch {
             toast(t('invalidJson'), 'bad');
             return;
@@ -3628,6 +3639,7 @@
                 collision_strategy: $('#depCollision').value,
                 entrypoint: $('#depEntrypoint').value.trim() || null,
                 working_dir: $('#depWorkingDir').value.trim() || null,
+                pull_steps,
                 paused: $('#depPaused').checked,
               }),
             });
@@ -4077,6 +4089,7 @@
             collision_strategy: dep.collision_strategy ?? 'enqueue',
             entrypoint: dep.entrypoint ?? null,
             working_dir: dep.working_dir ?? null,
+            pull_steps: dep.pull_steps ?? [],
             paused: !dep.paused,
           }),
         });

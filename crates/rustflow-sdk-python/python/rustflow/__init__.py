@@ -31,6 +31,13 @@ from .context import (
 )
 from .decorators import build_parameter_schema, flow, task
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
+from .pull import (
+    execute_pull_steps,
+    git_clone_step,
+    http_archive_step,
+    s3_pull_step,
+    set_working_directory_step,
+)
 from .results import LocalResultStore, ResultStore, S3ResultStore
 from .runner import RustflowLogHandler, execute_entrypoint
 from .variables import delete_variable, get_variable, set_variable
@@ -62,15 +69,20 @@ __all__ = [
     "delete_block",
     "delete_variable",
     "execute_entrypoint",
+    "execute_pull_steps",
     "flow",
     "get_flow_context",
     "get_run_logger",
     "get_task_context",
     "get_variable",
+    "git_clone_step",
+    "http_archive_step",
     "list_artifacts",
     "list_block_types",
     "load_block",
+    "s3_pull_step",
     "save_block",
     "set_variable",
+    "set_working_directory_step",
     "task",
 ]

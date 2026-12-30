@@ -474,6 +474,7 @@ impl NativeWorkerClient {
                 "parameters_json": fr.parameters_json,
                 "entrypoint": a.entrypoint,
                 "working_dir": a.working_dir,
+                "pull_steps_json": a.pull_steps_json,
             });
             out.push(serde_json::to_string(&item).map_err(to_py_err)?);
         }

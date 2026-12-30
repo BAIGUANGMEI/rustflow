@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
-    CollisionStrategy, Deployment, DeploymentId, FlowId, Pagination, Result, RustflowError,
-    Schedule, UpsertDeployment, WorkPoolId, WorkQueueId, now_utc,
+    CollisionStrategy, Deployment, DeploymentId, FlowId, Pagination, PullStep, Result,
+    RustflowError, Schedule, UpsertDeployment, WorkPoolId, WorkQueueId, now_utc,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -31,6 +31,10 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
     }
     let collision_raw: String = row.get("collision_strategy");
     let collision_strategy: CollisionStrategy = collision_raw.parse()?;
+    let pull_steps_val: serde_json::Value = row.get("pull_steps");
+    let pull_steps: Vec<PullStep> = serde_json::from_value(pull_steps_val).map_err(|err| {
+        RustflowError::Serialization(format!("invalid deployment pull_steps JSONB: {err}"))
+    })?;
 
     Ok(Deployment {
         id: DeploymentId::from_uuid(row.get::<Uuid, _>("id")),
@@ -50,6 +54,7 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
         collision_strategy,
         entrypoint: row.get("entrypoint"),
         working_dir: row.get("working_dir"),
+        pull_steps,
         paused: row.get("paused"),
         version: row.get("version"),
         created_at: row.get::<DateTime<Utc>, _>("created_at"),
@@ -57,7 +62,7 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
     })
 }
 
-const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules, parameters, parameter_schema, concurrency_limit, collision_strategy, entrypoint, working_dir, paused, version, created_at, updated_at";
+const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules, parameters, parameter_schema, concurrency_limit, collision_strategy, entrypoint, working_dir, pull_steps, paused, version, created_at, updated_at";
 
 #[async_trait]
 impl DeploymentRepo for PostgresStorage {
@@ -103,15 +108,17 @@ impl DeploymentRepo for PostgresStorage {
             .map_err(|err| RustflowError::Serialization(err.to_string()))?;
         let schedules_val = serde_json::to_value(&schedules)
             .map_err(|err| RustflowError::Serialization(err.to_string()))?;
+        let pull_steps_val = serde_json::to_value(&cmd.pull_steps)
+            .map_err(|err| RustflowError::Serialization(err.to_string()))?;
 
         let sql = format!(
             r#"
             INSERT INTO deployments (
                 id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules,
                 parameters, parameter_schema, concurrency_limit, collision_strategy,
-                entrypoint, working_dir, paused, version, created_at, updated_at
+                entrypoint, working_dir, pull_steps, paused, version, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1, $15, $15)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1, $16, $16)
             ON CONFLICT (flow_id, name) DO UPDATE SET
                 work_pool_id = EXCLUDED.work_pool_id,
                 work_queue_id = EXCLUDED.work_queue_id,
@@ -123,6 +130,7 @@ impl DeploymentRepo for PostgresStorage {
                 collision_strategy = EXCLUDED.collision_strategy,
                 entrypoint = EXCLUDED.entrypoint,
                 working_dir = EXCLUDED.working_dir,
+                pull_steps = EXCLUDED.pull_steps,
                 paused = EXCLUDED.paused,
                 version = deployments.version + 1,
                 updated_at = EXCLUDED.updated_at
@@ -144,6 +152,7 @@ impl DeploymentRepo for PostgresStorage {
             .bind(cmd.collision_strategy.as_str())
             .bind(cmd.entrypoint)
             .bind(cmd.working_dir)
+            .bind(pull_steps_val)
             .bind(cmd.paused)
             .bind(now)
             .fetch_one(self.pool())

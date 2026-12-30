@@ -15,13 +15,53 @@ use rustflow_core::{Result, RustflowError};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::driver::{ExecutionReport, InfraDriver, RenderedJob};
+use crate::driver::{ExecutionReport, InfraDriver, LogLine, LogLineSender, LogStream, RenderedJob};
 
 const OUTPUT_TAIL_LIMIT_BYTES: usize = 4_096;
 
-fn tail_string(bytes: &[u8]) -> String {
-    let start = bytes.len().saturating_sub(OUTPUT_TAIL_LIMIT_BYTES);
-    String::from_utf8_lossy(&bytes[start..]).into_owned()
+fn append_tail(buf: &mut Vec<u8>, bytes: &[u8]) {
+    buf.extend_from_slice(bytes);
+    if buf.len() > OUTPUT_TAIL_LIMIT_BYTES {
+        let drop_len = buf.len() - OUTPUT_TAIL_LIMIT_BYTES;
+        buf.drain(..drop_len);
+    }
+}
+
+fn push_line_chunk(
+    pending: &mut Vec<u8>,
+    tail: &mut Vec<u8>,
+    chunk: &[u8],
+    stream: LogStream,
+    log_tx: Option<&LogLineSender>,
+) {
+    append_tail(tail, chunk);
+    let Some(tx) = log_tx else {
+        return;
+    };
+    pending.extend_from_slice(chunk);
+    while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+        let mut raw_line = pending.drain(..=pos).collect::<Vec<u8>>();
+        raw_line.pop();
+        if raw_line.last() == Some(&b'\r') {
+            raw_line.pop();
+        }
+        let line = String::from_utf8_lossy(&raw_line).into_owned();
+        let _ = tx.send(LogLine { stream, line });
+    }
+}
+
+fn flush_pending_line(pending: &mut Vec<u8>, stream: LogStream, log_tx: Option<&LogLineSender>) {
+    if pending.is_empty() {
+        return;
+    }
+    if let Some(tx) = log_tx {
+        if pending.last() == Some(&b'\r') {
+            pending.pop();
+        }
+        let line = String::from_utf8_lossy(pending).into_owned();
+        let _ = tx.send(LogLine { stream, line });
+    }
+    pending.clear();
 }
 
 /// Executes jobs as ephemeral Docker containers, capturing bounded stdout/stderr tails
@@ -71,29 +111,57 @@ impl DockerDriver {
         }
     }
 
-    async fn collect_logs(&self, container_id: &str) -> (String, String) {
-        let opts = LogsOptions {
-            stdout: true,
-            stderr: true,
-            ..Default::default()
-        };
-        let mut stream = self.docker.logs(container_id, Some(opts));
-        let mut stdout_buf = Vec::new();
-        let mut stderr_buf = Vec::new();
+    fn spawn_live_log_stream(
+        &self,
+        container_id: String,
+        log_tx: Option<LogLineSender>,
+    ) -> tokio::task::JoinHandle<(String, String)> {
+        let docker = self.docker.clone();
+        tokio::spawn(async move {
+            let opts = LogsOptions {
+                stdout: true,
+                stderr: true,
+                follow: true,
+                ..Default::default()
+            };
+            let mut stream = docker.logs(&container_id, Some(opts));
+            let mut stdout_tail = Vec::new();
+            let mut stderr_tail = Vec::new();
+            let mut stdout_pending = Vec::new();
+            let mut stderr_pending = Vec::new();
 
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(LogOutput::StdOut { message }) => stdout_buf.extend_from_slice(&message),
-                Ok(LogOutput::StdErr { message }) => stderr_buf.extend_from_slice(&message),
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::warn!(%container_id, error = %err, "error reading docker container logs");
-                    break;
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(LogOutput::StdOut { message }) => push_line_chunk(
+                        &mut stdout_pending,
+                        &mut stdout_tail,
+                        &message,
+                        LogStream::Stdout,
+                        log_tx.as_ref(),
+                    ),
+                    Ok(LogOutput::StdErr { message }) => push_line_chunk(
+                        &mut stderr_pending,
+                        &mut stderr_tail,
+                        &message,
+                        LogStream::Stderr,
+                        log_tx.as_ref(),
+                    ),
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(%container_id, error = %err, "error streaming docker container logs");
+                        break;
+                    }
                 }
             }
-        }
 
-        (tail_string(&stdout_buf), tail_string(&stderr_buf))
+            flush_pending_line(&mut stdout_pending, LogStream::Stdout, log_tx.as_ref());
+            flush_pending_line(&mut stderr_pending, LogStream::Stderr, log_tx.as_ref());
+
+            (
+                String::from_utf8_lossy(&stdout_tail).into_owned(),
+                String::from_utf8_lossy(&stderr_tail).into_owned(),
+            )
+        })
     }
 }
 
@@ -107,6 +175,15 @@ impl InfraDriver for DockerDriver {
         &self,
         job: RenderedJob,
         cancel: CancellationToken,
+    ) -> Result<ExecutionReport> {
+        self.execute_with_logs(job, cancel, None).await
+    }
+
+    async fn execute_with_logs(
+        &self,
+        job: RenderedJob,
+        cancel: CancellationToken,
+        log_tx: Option<LogLineSender>,
     ) -> Result<ExecutionReport> {
         let image = job
             .image
@@ -165,6 +242,8 @@ impl InfraDriver for DockerDriver {
             )));
         }
 
+        let log_task = self.spawn_live_log_stream(container_id.clone(), log_tx);
+
         let mut wait_stream = self
             .docker
             .wait_container(&container_id, None::<WaitContainerOptions>);
@@ -172,6 +251,7 @@ impl InfraDriver for DockerDriver {
         let exit_code_result = tokio::select! {
             () = cancel.cancelled() => {
                 self.remove_container_best_effort(&container_id).await;
+                log_task.abort();
                 return Ok(ExecutionReport {
                     exit_code: None,
                     stdout_tail: String::new(),
@@ -182,7 +262,7 @@ impl InfraDriver for DockerDriver {
             next = wait_stream.next() => next,
         };
 
-        let (stdout_tail, mut stderr_tail) = self.collect_logs(&container_id).await;
+        let (stdout_tail, mut stderr_tail) = log_task.await.unwrap_or_default();
         self.remove_container_best_effort(&container_id).await;
 
         let exit_code = match exit_code_result {

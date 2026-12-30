@@ -54,6 +54,7 @@ message WorkAssignment {
   google.protobuf.Timestamp assigned_at = 3;
   optional string entrypoint = 4;
   optional string working_dir = 5;
+  optional string pull_steps_json = 6;
 }
 
 message PollWorkResponse {

@@ -97,7 +97,7 @@ _pending_task_meta: ContextVar[Optional[tuple[list[str], Optional[TaskFuture]]]]
     "rustflow_pending_task_meta", default=None
 )
 # Tuple: (attach_flow_run_id, api_url, api_key, parameters_json)
-_attach_flow_override: ContextVar[Optional[tuple[str, str, Optional[str], Optional[str]]]] = (
+_attach_flow_override: ContextVar[Optional[tuple[Optional[str], str, Optional[str], Optional[str]]]] = (
     ContextVar("rustflow_attach_flow_override", default=None)
 )
 

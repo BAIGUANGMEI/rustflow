@@ -314,6 +314,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M6** — P1 Work Queues（优先级 + 队列级并发上限）、令牌桶 `slot_decay_per_second` 速率衰减、JSON Schema 校验与动态表单、Deployment 并发上限 / 冲突策略与多 Schedule 绑定
 - [x] **M7** — P2 Artifacts 产出物、Task DAG 拓扑视图、全局与实时 SSE 日志流、强类型加密 Blocks、RBAC / Basic Auth / DB API Keys / Workspaces / 审计日志与 CLI Profiles 全套运维命令
 - [x] **M8** — Python 闭环：`POST /api/v1/flows`、Deployment `entrypoint`/`working_dir`、`python -m rustflow execute`（含标准库 `logging` 桥接与参数反序列化）、免常驻 `flow.deploy(...)`、原子并发 `flow.serve(...)` 与 Worker 取消信号强杀联动
+- [x] **M9** — Deployment 动态代码分发 `pull_steps`（`git_clone` / `s3_pull` / `http_archive` / `set_working_directory`，对接加密 Blocks 与路径穿越防护）及 Worker 子进程/容器裸 `stdout`/`stderr` 实时行流上报（SSE 与持久化 Run Logs）
 
 ## 文档导航
 

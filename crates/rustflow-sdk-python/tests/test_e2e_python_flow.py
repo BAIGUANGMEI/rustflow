@@ -783,3 +783,230 @@ def test_python_m8_deploy_worker_execute_params_logging_and_no_bootstrap(
         serve_thread.join(timeout=10.0)
         assert sorted(executed_tags) == ["A", "B"], executed_tags
 
+
+def test_python_m9_pull_steps_and_worker_live_stdout_stderr(rustflow_server: str) -> None:
+    """Phase 2.2 + 2.3: Git pull_steps (pinned commit), bare print() live streaming,
+    HTTP zip archive + Zip Slip rejection, and SyntaxError startup traceback capture."""
+    import http.server
+    import textwrap
+    import threading
+    import zipfile
+
+    from rustflow import (
+        RustflowError,
+        execute_entrypoint,
+        git_clone_step,
+        http_archive_step,
+        set_working_directory_step,
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        repo_dir = tmp / "sample_repo"
+        flows_dir = repo_dir / "flows"
+        flows_dir.mkdir(parents=True)
+
+        (flows_dir / "git_flow.py").write_text(
+            textwrap.dedent(
+                """
+                from rustflow import flow, create_markdown_artifact
+
+                @flow(name="m9-git-flow", namespace="m9")
+                def git_pipeline(msg: str = "hello") -> str:
+                    print(f"bare-stdout-from-git-flow:{msg}", flush=True)
+                    create_markdown_artifact(f"pulled:{msg}", key="m9-git-art")
+                    return msg
+                """
+            ),
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True)
+        subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+        subprocess.run(["git", "commit", "-m", "v1"], cwd=repo_dir, check=True, capture_output=True)
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True
+        ).strip()
+
+        # Deploy using relative entrypoint + pull_steps (do NOT pin local working_dir!).
+        _, flow_resp = _http_json(
+            "POST",
+            f"{rustflow_server}/api/v1/flows",
+            {"namespace": "m9", "name": "m9-git-flow"},
+        )
+        flow_id = flow_resp["flow"]["id"]
+        _, pool_resp = _http_json(
+            "POST",
+            f"{rustflow_server}/api/v1/work-pools",
+            {
+                "name": "m9-pull-pool",
+                "pool_type": "process",
+                "base_job_template": {
+                    "command": [sys.executable, "-m", "rustflow", "execute"],
+                    "env": {"PYTHONUNBUFFERED": "1"},
+                },
+            },
+        )
+        pool_id = pool_resp["work_pool"]["id"]
+
+        pull_steps = [
+            git_clone_step(str(repo_dir), commit=sha),
+            set_working_directory_step("flows"),
+        ]
+        st, dep_resp = _http_json(
+            "POST",
+            f"{rustflow_server}/api/v1/deployments",
+            {
+                "flow_id": flow_id,
+                "work_pool_id": pool_id,
+                "name": "m9-git-dep",
+                "entrypoint": "git_flow.py:git_pipeline",
+                "pull_steps": pull_steps,
+                "parameters": {"msg": "pinned-v1"},
+            },
+        )
+        assert st == 200, dep_resp
+        dep = dep_resp["deployment"]
+        assert dep["working_dir"] is None
+        assert len(dep["pull_steps"]) == 2
+
+        # Create a broken flow file to verify startup SyntaxError traceback reaches Run Logs.
+        bad_file = tmp / "broken_flow.py"
+        bad_file.write_text("def broken(:\n    pass\n", encoding="utf-8")
+        _, bad_dep_resp = _http_json(
+            "POST",
+            f"{rustflow_server}/api/v1/deployments",
+            {
+                "flow_id": flow_id,
+                "work_pool_id": pool_id,
+                "name": "m9-broken-dep",
+                "entrypoint": f"{bad_file}:broken",
+            },
+        )
+        bad_dep_id = bad_dep_resp["deployment"]["id"]
+
+        worker_env = os.environ.copy()
+        worker_env["NO_PROXY"] = "127.0.0.1,localhost"
+        worker_env["no_proxy"] = "127.0.0.1,localhost"
+        worker_proc = subprocess.Popen(
+            [
+                _cli_bin(),
+                "worker",
+                "start",
+                "--pool",
+                "m9-pull-pool",
+                "--name",
+                "m9-worker",
+                "--api-url",
+                rustflow_server,
+            ],
+            env=worker_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            st, trig = _http_json(
+                "POST",
+                f"{rustflow_server}/api/v1/deployments/{dep['id']}/run",
+                {},
+            )
+            assert st == 201
+            run_id = trig["flow_run"]["id"]
+
+            deadline = time.time() + 20.0
+            detail = None
+            while time.time() < deadline:
+                _, detail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}")
+                if detail["flow_run"]["state_type"] in ("completed", "failed", "crashed", "cancelled"):
+                    break
+                time.sleep(0.1)
+            assert detail is not None
+            assert detail["flow_run"]["state_type"] == "completed", detail["flow_run"]
+            assert any(
+                a["key"] == "m9-git-art" and a["data"]["markdown"] == "pulled:pinned-v1"
+                for a in detail["artifacts"]
+            )
+            _, logs_resp = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}/logs")
+            assert any(
+                l["logger_name"] == "worker.process"
+                and l["level"] == "INFO"
+                and "bare-stdout-from-git-flow:pinned-v1" in l["message"]
+                for l in logs_resp["logs"]
+            ), logs_resp["logs"]
+
+            # SyntaxError startup crash must capture stderr traceback into logs before Crashed.
+            st_b, trig_b = _http_json(
+                "POST",
+                f"{rustflow_server}/api/v1/deployments/{bad_dep_id}/run",
+                {},
+            )
+            assert st_b == 201
+            bad_run_id = trig_b["flow_run"]["id"]
+            deadline = time.time() + 15.0
+            bdetail = None
+            while time.time() < deadline:
+                _, bdetail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{bad_run_id}")
+                if bdetail["flow_run"]["state_type"] in ("completed", "failed", "crashed", "cancelled"):
+                    break
+                time.sleep(0.1)
+            assert bdetail is not None
+            assert bdetail["flow_run"]["state_type"] == "crashed", bdetail["flow_run"]
+            _, bad_logs = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{bad_run_id}/logs")
+            assert any(
+                l["logger_name"] == "worker.process"
+                and l["level"] == "ERROR"
+                and "SyntaxError" in l["message"]
+                for l in bad_logs["logs"]
+            ), bad_logs["logs"]
+        finally:
+            worker_proc.terminate()
+            try:
+                worker_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker_proc.kill()
+
+        # HTTP zip archive pull step + Zip Slip path traversal guard.
+        archive_dir = tmp / "www"
+        archive_dir.mkdir()
+        good_zip = archive_dir / "bundle.zip"
+        with zipfile.ZipFile(good_zip, "w") as zf:
+            zf.writestr(
+                "pkg_flow.py",
+                "from rustflow import flow\n@flow(name='m9-zip-flow', namespace='m9')\ndef zip_fn(x: int = 1) -> int:\n    return x + 40\n",
+            )
+        evil_zip = archive_dir / "evil.zip"
+        with zipfile.ZipFile(evil_zip, "w") as zf:
+            zf.writestr("../escape.py", "print('pwn')")
+
+        class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(archive_dir), **kwargs)
+
+            def log_message(self, format, *args):
+                pass
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _QuietHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            res = execute_entrypoint(
+                "pkg_flow.py:zip_fn",
+                parameters={"x": 2},
+                pull_steps=[http_archive_step(f"http://127.0.0.1:{port}/bundle.zip")],
+                api_url=rustflow_server,
+            )
+            assert res == 42
+
+            with pytest.raises(RustflowError, match="escapes target dir"):
+                execute_entrypoint(
+                    "escape.py:noop",
+                    pull_steps=[http_archive_step(f"http://127.0.0.1:{port}/evil.zip")],
+                    api_url=rustflow_server,
+                )
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+

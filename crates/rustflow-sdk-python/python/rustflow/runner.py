@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import typing
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,6 +19,7 @@ from typing import Any, Iterator, Optional
 
 from .context import _attach_flow_override, _current_flow, _current_task
 from .exceptions import RustflowError
+from .pull import execute_pull_steps
 
 
 class RustflowLogHandler(logging.Handler):
@@ -179,11 +181,12 @@ def execute_entrypoint(
     parameters: Optional[dict[str, Any]] = None,
     *,
     working_dir: Optional[str] = None,
+    pull_steps: Optional[list[dict[str, Any]]] = None,
     flow_run_id: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
 ) -> Any:
-    """Loads `entrypoint`, attaches logging bridge & run override, and runs the flow."""
+    """Optionally executes `pull_steps`, loads `entrypoint`, attaches logging bridge & runs."""
     resolved_url = api_url or os.environ.get("RUSTFLOW_API_URL") or "http://127.0.0.1:4200"
     resolved_key = (
         api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
@@ -196,20 +199,42 @@ def execute_entrypoint(
         parsed = json.loads(raw_env)
         params = parsed if isinstance(parsed, dict) else {}
 
-    target_flow = load_flow_from_entrypoint(entrypoint, working_dir=working_dir)
-    kwargs = coerce_flow_parameters(target_flow, params)
+    steps = pull_steps
+    if steps is None:
+        raw_steps = os.environ.get("RUSTFLOW_PULL_STEPS") or ""
+        if raw_steps.strip() and raw_steps.strip() != "[]":
+            parsed_steps = json.loads(raw_steps)
+            steps = parsed_steps if isinstance(parsed_steps, list) else []
+        else:
+            steps = []
 
-    params_json = json.dumps(params, default=str)
-    override_tok = None
-    if resolved_run_id:
-        override_tok = _attach_flow_override.set(
-            (resolved_run_id, resolved_url, resolved_key, params_json)
-        )
-    try:
-        with attach_logging_bridge():
-            if inspect.iscoroutinefunction(target_flow):
-                return asyncio.run(target_flow(**kwargs))
-            return target_flow(**kwargs)
-    finally:
-        if override_tok is not None:
-            _attach_flow_override.reset(override_tok)
+    def _run_in_dir(resolved_wd: Optional[str]) -> Any:
+        target_flow = load_flow_from_entrypoint(entrypoint, working_dir=resolved_wd)
+        kwargs = coerce_flow_parameters(target_flow, params)
+
+        params_json = json.dumps(params, default=str)
+        override_tok = None
+        if resolved_run_id or api_url is not None or api_key is not None:
+            override_tok = _attach_flow_override.set(
+                (resolved_run_id, resolved_url, resolved_key, params_json)
+            )
+        try:
+            with attach_logging_bridge():
+                if inspect.iscoroutinefunction(target_flow):
+                    return asyncio.run(target_flow(**kwargs))
+                return target_flow(**kwargs)
+        finally:
+            if override_tok is not None:
+                _attach_flow_override.reset(override_tok)
+
+    if steps:
+        with tempfile.TemporaryDirectory(prefix="rustflow-pull-") as tmp_root:
+            pulled_dir = execute_pull_steps(
+                steps,
+                base_dir=Path(tmp_root),
+                api_url=resolved_url,
+                api_key=resolved_key,
+            )
+            return _run_in_dir(str(pulled_dir))
+
+    return _run_in_dir(working_dir)

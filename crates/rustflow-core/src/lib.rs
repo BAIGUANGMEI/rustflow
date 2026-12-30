@@ -26,7 +26,7 @@ pub use model::{
     ApplyTaskRunState, Artifact, ArtifactFilter, ArtifactKind, AuditLogEntry, AuditLogFilter,
     Automation, AutomationBucket, BlockDocument, BlockType, CollisionStrategy, ConcurrencyLease,
     ConcurrencyLimit, CreateApiKeyRecord, CreateArtifact, CreateFlowRun, CreateTaskRun, Deployment,
-    Event, EventFilter, Flow, FlowRun, FlowRunFilter, LogEntry, LogFilter, Pagination,
+    Event, EventFilter, Flow, FlowRun, FlowRunFilter, LogEntry, LogFilter, Pagination, PullStep,
     ReapLeasesSummary, RegisterWorker, Schedule, TaskRun, TriggerSpec, UpsertAutomation,
     UpsertBlockDocument, UpsertBlockType, UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow,
     UpsertVariable, UpsertWorkPool, UpsertWorkQueue, UpsertWorkspace, Variable, WorkPool,

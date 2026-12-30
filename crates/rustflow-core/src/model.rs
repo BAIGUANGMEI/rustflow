@@ -211,6 +211,45 @@ pub enum Schedule {
     },
 }
 
+/// Declarative code-retrieval step executed by Python runner before importing a deployment entrypoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PullStep {
+    GitClone {
+        repository: String,
+        #[serde(default)]
+        branch: Option<String>,
+        #[serde(default)]
+        commit: Option<String>,
+        #[serde(default)]
+        directory: Option<String>,
+        #[serde(default)]
+        credentials_block: Option<String>,
+    },
+    S3Pull {
+        #[serde(default)]
+        bucket: Option<String>,
+        #[serde(default)]
+        prefix: String,
+        #[serde(default)]
+        s3_bucket_block: Option<String>,
+        #[serde(default)]
+        credentials_block: Option<String>,
+        #[serde(default)]
+        directory: Option<String>,
+    },
+    HttpArchive {
+        url: String,
+        #[serde(default)]
+        credentials_block: Option<String>,
+        #[serde(default)]
+        directory: Option<String>,
+    },
+    SetWorkingDirectory {
+        directory: String,
+    },
+}
+
 /// Deployment binding a flow to a work pool, parameters, and schedule(s).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Deployment {
@@ -234,6 +273,8 @@ pub struct Deployment {
     pub entrypoint: Option<String>,
     #[serde(default)]
     pub working_dir: Option<String>,
+    #[serde(default)]
+    pub pull_steps: Vec<PullStep>,
     pub paused: bool,
     pub version: i64,
     pub created_at: DateTime<Utc>,
@@ -274,6 +315,8 @@ pub struct UpsertDeployment {
     pub entrypoint: Option<String>,
     #[serde(default)]
     pub working_dir: Option<String>,
+    #[serde(default)]
+    pub pull_steps: Vec<PullStep>,
     pub paused: bool,
 }
 
@@ -293,6 +336,7 @@ impl UpsertDeployment {
             collision_strategy: CollisionStrategy::Enqueue,
             entrypoint: None,
             working_dir: None,
+            pull_steps: Vec::new(),
             paused: false,
         }
     }

@@ -19,6 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     exec_p.add_argument("--entrypoint", default=os.environ.get("RUSTFLOW_ENTRYPOINT"))
     exec_p.add_argument("--working-dir", default=os.environ.get("RUSTFLOW_WORKING_DIR"))
     exec_p.add_argument("--parameters", default=os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS"))
+    exec_p.add_argument("--pull-steps", default=os.environ.get("RUSTFLOW_PULL_STEPS"))
 
     args = parser.parse_args(argv)
     if args.command == "execute":
@@ -37,11 +38,24 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             params = parsed if isinstance(parsed, dict) else {}
 
+        pull_steps = None
+        if args.pull_steps and args.pull_steps.strip() and args.pull_steps.strip() != "[]":
+            try:
+                parsed_steps = json.loads(args.pull_steps)
+            except json.JSONDecodeError as exc:
+                print(f"error: invalid pull steps JSON: {exc}", file=sys.stderr)
+                return 2
+            if not isinstance(parsed_steps, list):
+                print("error: --pull-steps must be a JSON array", file=sys.stderr)
+                return 2
+            pull_steps = parsed_steps
+
         try:
             execute_entrypoint(
                 args.entrypoint,
                 parameters=params,
                 working_dir=args.working_dir,
+                pull_steps=pull_steps,
             )
             return 0
         except BaseException:
