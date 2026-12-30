@@ -159,6 +159,7 @@ async fn e2e_scheduler_idempotent_and_worker_executes_process() {
             parameters: json!({ "source": "scheduler" }),
             parameter_schema: json!({}),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "every-second")
         })
         .await
         .expect("upsert deployment");
@@ -276,6 +277,7 @@ async fn e2e_worker_process_failure_marks_flow_run_crashed() {
             parameters: json!({}),
             parameter_schema: json!({}),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "always-crash")
         })
         .await
         .expect("upsert dep");
@@ -404,6 +406,7 @@ async fn e2e_scheduler_interval_and_rrule_without_explicit_anchor_do_not_drift_a
             parameters: json!({ "kind": "interval" }),
             parameter_schema: json!({}),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "hourly-interval")
         })
         .await
         .expect("upsert interval deployment");
@@ -422,6 +425,7 @@ async fn e2e_scheduler_interval_and_rrule_without_explicit_anchor_do_not_drift_a
             parameters: json!({ "kind": "rrule" }),
             parameter_schema: json!({}),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "hourly-rrule")
         })
         .await
         .expect("upsert rrule deployment");

@@ -50,7 +50,7 @@ Source of truth: [`crates/rustflow-server/src/http.rs`](../crates/rustflow-serve
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
-| `GET /api/v1/flow-runs` | `?flow_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
+| `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
 | `GET /api/v1/flow-runs/{id}` | Path `id` (UUID) | `200 { "flow_run": FlowRun, "task_runs": TaskRun[] }` |
 | `GET /api/v1/flow-runs/{id}/transitions` | Path `id` (UUID) | `200 { "transitions": StateTransition[] }` |
 | `GET /api/v1/flow-runs/{id}/logs` | Path `id` (UUID), `?limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
@@ -75,9 +75,10 @@ curl -X POST "http://127.0.0.1:4200/api/v1/flow-runs/<RUN_ID>/cancel" \
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
-| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, name, schedule?, parameters?, parameter_schema?, paused? }` | `200 { "deployment": Deployment }` (upsert by `(flow_id, name)`) |
-| `POST /api/v1/deployments/{id}/run` | Optional `{ parameters?, name? }` | `201 { "flow_run": FlowRun }` |
-| `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |
+| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, paused? }` | `200 { "deployment": Deployment }` (upsert by `(flow_id, name)`) |
+| `DELETE /api/v1/deployments/{id}` | Path `id` (UUID) | `200 { "deleted": boolean }` |
+| `POST /api/v1/deployments/{id}/run` | Optional `{ parameters?, name? }` (merged & validated against `parameter_schema`; enforces `concurrency_limit` + `collision_strategy`) | `201 { "flow_run": FlowRun }` |
+| `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` (evaluates all `schedules` deduplicated; validates merged parameters) | `201 { "flow_runs": FlowRun[], "count": number }` |
 
 ### Variables & Secrets
 
@@ -103,13 +104,17 @@ curl -X POST "http://127.0.0.1:4200/api/v1/deployments/<DEPLOYMENT_ID>/run" \
   -d '{"name":"manual-backfill","parameters":{"partition":"2026-12-30"}}'
 ```
 
-### Work Pools & Workers
+### Work Pools, Work Queues & Workers
 
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/work-pools` | `?limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` |
 | `POST /api/v1/work-pools` | `{ name, pool_type, base_job_template?, paused? }` | `200 { "work_pool": WorkPool }` (upsert by `name`) |
 | `GET /api/v1/work-pools/{id}/workers` | Path `id` (UUID) | `200 { "workers": Worker[] }` |
+| `GET /api/v1/work-pools/{id}/queues` | Path `id` (UUID) | `200 { "work_queues": WorkQueue[] }` (ordered by `priority ASC, name ASC`) |
+| `POST /api/v1/work-pools/{id}/queues` | `{ name, priority?, concurrency_limit?, paused?, description? }` | `200 { "work_queue": WorkQueue }` (upsert by `(work_pool_id, name)`) |
+| `GET /api/v1/work-queues/{id}` | Path `id` (UUID) | `200 { "work_queue": WorkQueue }` |
+| `DELETE /api/v1/work-queues/{id}` | Path `id` (UUID) | `200 { "deleted": boolean }` |
 
 ```bash
 curl -X POST "http://127.0.0.1:4200/api/v1/work-pools" \

@@ -16,6 +16,7 @@ mod logs;
 mod task_runs;
 mod variables;
 mod work_pools;
+mod work_queues;
 mod workers;
 
 use std::path::Path;
@@ -171,6 +172,10 @@ impl StorageBackend for SqliteStorage {
     }
 
     fn work_pools(&self) -> &dyn WorkPoolRepo {
+        self
+    }
+
+    fn work_queues(&self) -> &dyn crate::traits::WorkQueueRepo {
         self
     }
 

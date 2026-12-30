@@ -213,6 +213,7 @@ async fn m3_reactive_automation_triggers_deployment_and_webhook() {
             parameters: json!({ "source": "automation" }),
             parameter_schema: json!({}),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "reactive-target")
         })
         .await
         .expect("upsert deployment");

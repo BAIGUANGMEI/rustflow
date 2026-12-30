@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
-    Deployment, DeploymentId, FlowId, Pagination, Result, RustflowError, Schedule,
-    UpsertDeployment, WorkPoolId, now_utc,
+    CollisionStrategy, Deployment, DeploymentId, FlowId, Pagination, Result, RustflowError,
+    Schedule, UpsertDeployment, WorkPoolId, WorkQueueId, now_utc,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -20,6 +20,17 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
             })
         })
         .transpose()?;
+    let schedules_val: serde_json::Value = row.get("schedules");
+    let mut schedules: Vec<Schedule> = serde_json::from_value(schedules_val).map_err(|err| {
+        RustflowError::Serialization(format!("invalid deployment schedules JSONB: {err}"))
+    })?;
+    if schedules.is_empty()
+        && let Some(ref s) = schedule
+    {
+        schedules.push(s.clone());
+    }
+    let collision_raw: String = row.get("collision_strategy");
+    let collision_strategy: CollisionStrategy = collision_raw.parse()?;
 
     Ok(Deployment {
         id: DeploymentId::from_uuid(row.get::<Uuid, _>("id")),
@@ -27,10 +38,16 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
         work_pool_id: row
             .get::<Option<Uuid>, _>("work_pool_id")
             .map(WorkPoolId::from_uuid),
+        work_queue_id: row
+            .get::<Option<Uuid>, _>("work_queue_id")
+            .map(WorkQueueId::from_uuid),
         name: row.get("name"),
         schedule,
+        schedules,
         parameters: row.get::<serde_json::Value, _>("parameters"),
         parameter_schema: row.get::<serde_json::Value, _>("parameter_schema"),
+        concurrency_limit: row.get("concurrency_limit"),
+        collision_strategy,
         paused: row.get("paused"),
         version: row.get("version"),
         created_at: row.get::<DateTime<Utc>, _>("created_at"),
@@ -38,59 +55,105 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
     })
 }
 
+const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules, parameters, parameter_schema, concurrency_limit, collision_strategy, paused, version, created_at, updated_at";
+
 #[async_trait]
 impl DeploymentRepo for PostgresStorage {
     async fn upsert_deployment(&self, cmd: UpsertDeployment) -> Result<Deployment> {
+        if cmd.concurrency_limit.is_some_and(|n| n < 1) {
+            return Err(RustflowError::InvalidInput(
+                "deployment concurrency_limit must be >= 1".to_string(),
+            ));
+        }
+
+        let mut work_pool_id = cmd.work_pool_id;
+        if let Some(queue_id) = cmd.work_queue_id {
+            let row = sqlx::query("SELECT work_pool_id FROM work_queues WHERE id = $1")
+                .bind(queue_id.into_uuid())
+                .fetch_optional(self.pool())
+                .await
+                .map_err(map_pg_err)?;
+            let Some(row) = row else {
+                return Err(RustflowError::NotFound {
+                    entity: "work_queue",
+                    id: queue_id.to_string(),
+                });
+            };
+            let q_pool_id = WorkPoolId::from_uuid(row.get::<Uuid, _>("work_pool_id"));
+            if let Some(pid) = work_pool_id {
+                if pid != q_pool_id {
+                    return Err(RustflowError::InvalidInput(format!(
+                        "work_queue {queue_id} does not belong to work_pool {pid}"
+                    )));
+                }
+            } else {
+                work_pool_id = Some(q_pool_id);
+            }
+        }
+
+        let schedules = cmd.normalized_schedules();
+        let primary_schedule = schedules.first();
         let now = now_utc();
         let id = DeploymentId::new().into_uuid();
-        let schedule_val = cmd
-            .schedule
-            .as_ref()
+        let schedule_val = primary_schedule
             .map(serde_json::to_value)
             .transpose()
             .map_err(|err| RustflowError::Serialization(err.to_string()))?;
+        let schedules_val = serde_json::to_value(&schedules)
+            .map_err(|err| RustflowError::Serialization(err.to_string()))?;
 
-        let row = sqlx::query(
+        let sql = format!(
             r#"
             INSERT INTO deployments (
-                id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at
+                id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules,
+                parameters, parameter_schema, concurrency_limit, collision_strategy,
+                paused, version, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $9)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $13)
             ON CONFLICT (flow_id, name) DO UPDATE SET
                 work_pool_id = EXCLUDED.work_pool_id,
+                work_queue_id = EXCLUDED.work_queue_id,
                 schedule = EXCLUDED.schedule,
+                schedules = EXCLUDED.schedules,
                 parameters = EXCLUDED.parameters,
                 parameter_schema = EXCLUDED.parameter_schema,
+                concurrency_limit = EXCLUDED.concurrency_limit,
+                collision_strategy = EXCLUDED.collision_strategy,
                 paused = EXCLUDED.paused,
                 version = deployments.version + 1,
                 updated_at = EXCLUDED.updated_at
-            RETURNING id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at
-            "#,
-        )
-        .bind(id)
-        .bind(cmd.flow_id.into_uuid())
-        .bind(cmd.work_pool_id.map(|id| id.into_uuid()))
-        .bind(&cmd.name)
-        .bind(schedule_val)
-        .bind(&cmd.parameters)
-        .bind(&cmd.parameter_schema)
-        .bind(cmd.paused)
-        .bind(now)
-        .fetch_one(self.pool())
-        .await
-        .map_err(map_pg_err)?;
+            RETURNING {DEPLOYMENT_COLUMNS}
+            "#
+        );
+
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(cmd.flow_id.into_uuid())
+            .bind(work_pool_id.map(|id| id.into_uuid()))
+            .bind(cmd.work_queue_id.map(|id| id.into_uuid()))
+            .bind(&cmd.name)
+            .bind(schedule_val)
+            .bind(schedules_val)
+            .bind(&cmd.parameters)
+            .bind(&cmd.parameter_schema)
+            .bind(cmd.concurrency_limit)
+            .bind(cmd.collision_strategy.as_str())
+            .bind(cmd.paused)
+            .bind(now)
+            .fetch_one(self.pool())
+            .await
+            .map_err(map_pg_err)?;
 
         row_to_deployment(&row)
     }
 
     async fn get_deployment(&self, id: DeploymentId) -> Result<Deployment> {
-        let row = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at FROM deployments WHERE id = $1",
-        )
-        .bind(id.into_uuid())
-        .fetch_optional(self.pool())
-        .await
-        .map_err(map_pg_err)?;
+        let sql = format!("SELECT {DEPLOYMENT_COLUMNS} FROM deployments WHERE id = $1");
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id.into_uuid())
+            .fetch_optional(self.pool())
+            .await
+            .map_err(map_pg_err)?;
 
         match row {
             Some(row) => row_to_deployment(&row),
@@ -106,39 +169,51 @@ impl DeploymentRepo for PostgresStorage {
         flow_id: FlowId,
         name: &str,
     ) -> Result<Option<Deployment>> {
-        let row = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at FROM deployments WHERE flow_id = $1 AND name = $2",
-        )
-        .bind(flow_id.into_uuid())
-        .bind(name)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(map_pg_err)?;
+        let sql = format!(
+            "SELECT {DEPLOYMENT_COLUMNS} FROM deployments WHERE flow_id = $1 AND name = $2"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(flow_id.into_uuid())
+            .bind(name)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(map_pg_err)?;
 
         row.as_ref().map(row_to_deployment).transpose()
     }
 
     async fn list_deployments(&self, pagination: Pagination) -> Result<Vec<Deployment>> {
-        let rows = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at FROM deployments ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2",
-        )
-        .bind(i64::from(pagination.limit))
-        .bind(i64::from(pagination.offset))
-        .fetch_all(self.pool())
-        .await
-        .map_err(map_pg_err)?;
+        let sql = format!(
+            "SELECT {DEPLOYMENT_COLUMNS} FROM deployments ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(i64::from(pagination.limit))
+            .bind(i64::from(pagination.offset))
+            .fetch_all(self.pool())
+            .await
+            .map_err(map_pg_err)?;
 
         rows.iter().map(row_to_deployment).collect()
     }
 
     async fn list_active_scheduled_deployments(&self) -> Result<Vec<Deployment>> {
-        let rows = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at FROM deployments WHERE paused = FALSE AND schedule IS NOT NULL ORDER BY created_at ASC, id ASC",
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(map_pg_err)?;
+        let sql = format!(
+            "SELECT {DEPLOYMENT_COLUMNS} FROM deployments WHERE paused = FALSE AND (schedule IS NOT NULL OR jsonb_array_length(schedules) > 0) ORDER BY created_at ASC, id ASC"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_all(self.pool())
+            .await
+            .map_err(map_pg_err)?;
 
         rows.iter().map(row_to_deployment).collect()
+    }
+
+    async fn delete_deployment(&self, id: DeploymentId) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM deployments WHERE id = $1")
+            .bind(id.into_uuid())
+            .execute(self.pool())
+            .await
+            .map_err(map_pg_err)?;
+        Ok(res.rows_affected() > 0)
     }
 }

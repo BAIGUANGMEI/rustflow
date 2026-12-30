@@ -358,6 +358,7 @@ async fn m5_deployment_backfill_idempotent_and_parameter_schema_roundtrip() {
                 "properties": { "env": { "type": "string", "default": "prod" } }
             }),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "hourly-bf")
         })
         .await
         .unwrap();

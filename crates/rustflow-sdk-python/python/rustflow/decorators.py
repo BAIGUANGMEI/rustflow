@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import enum
 import functools
 import inspect
 import json
 import os
 import threading
 import time
+import types
 import typing
 import urllib.error
 import urllib.request
@@ -53,8 +55,10 @@ def _parse_wait_seconds(scheduled_time: Optional[str], fallback: float) -> float
         return fallback
 
 
-def _annotation_to_schema(ann: Any) -> dict[str, Any]:
+def _annotation_to_schema(ann: Any, defs: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     origin = typing.get_origin(ann)
+    if ann is type(None):
+        return {"type": "null"}
     if ann is str:
         return {"type": "string"}
     if ann is bool:
@@ -64,24 +68,76 @@ def _annotation_to_schema(ann: Any) -> dict[str, Any]:
     if ann is float:
         return {"type": "number"}
     if ann is list or origin is list:
-        return {"type": "array"}
+        args = typing.get_args(ann)
+        schema: dict[str, Any] = {"type": "array"}
+        if args:
+            item_schema = _annotation_to_schema(args[0], defs)
+            if item_schema:
+                schema["items"] = item_schema
+        return schema
     if ann is dict or origin is dict:
         return {"type": "object"}
-    if origin is typing.Union:
-        args = [a for a in typing.get_args(ann) if a is not type(None)]
-        if len(args) == 1:
-            return _annotation_to_schema(args[0])
+    if origin is typing.Literal:
+        values = list(typing.get_args(ann))
+        if values:
+            base_type = None
+            if all(isinstance(v, bool) for v in values):
+                base_type = "boolean"
+            elif all(isinstance(v, int) and not isinstance(v, bool) for v in values):
+                base_type = "integer"
+            elif all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+                base_type = "number"
+            elif all(isinstance(v, str) for v in values):
+                base_type = "string"
+            lit_schema: dict[str, Any] = {"enum": values}
+            if base_type:
+                lit_schema["type"] = base_type
+            return lit_schema
+        return {}
+    if isinstance(ann, type) and issubclass(ann, enum.Enum):
+        values = [member.value for member in ann]
+        enum_schema: dict[str, Any] = {"enum": values}
+        if values and all(isinstance(v, str) for v in values):
+            enum_schema["type"] = "string"
+        elif values and all(isinstance(v, int) and not isinstance(v, bool) for v in values):
+            enum_schema["type"] = "integer"
+        return enum_schema
+    if hasattr(ann, "model_json_schema") and callable(ann.model_json_schema):
+        try:
+            model_schema = ann.model_json_schema()
+            if isinstance(model_schema, dict):
+                sub_defs = model_schema.pop("$defs", None)
+                if defs is not None and isinstance(sub_defs, dict):
+                    for k, v in sub_defs.items():
+                        defs.setdefault(k, v)
+                if defs is not None:
+                    def_name = getattr(ann, "__name__", None)
+                    if def_name:
+                        defs[def_name] = model_schema
+                        return {"$ref": f"#/$defs/{def_name}"}
+                return model_schema
+        except Exception:
+            return {"type": "object"}
+    if origin is typing.Union or isinstance(ann, types.UnionType):
+        variants = [_annotation_to_schema(a, defs) for a in typing.get_args(ann)]
+        variants = [v for v in variants if v]
+        if len(variants) == 1:
+            return variants[0]
+        if len(variants) > 1:
+            return {"anyOf": variants}
     return {}
 
 
 def build_parameter_schema(fn: Callable[..., Any]) -> dict[str, Any]:
-    """Generates a lightweight JSON Schema object describing a flow function's parameters."""
-    sig = inspect.signature(fn)
+    """Generates a JSON Schema object describing a flow function's parameters."""
+    target_fn = inspect.unwrap(fn)
+    sig = inspect.signature(target_fn)
     try:
-        hints = typing.get_type_hints(fn)
+        hints = typing.get_type_hints(target_fn)
     except Exception:
         hints = {}
 
+    defs: dict[str, Any] = {}
     properties: dict[str, Any] = {}
     required: list[str] = []
 
@@ -93,16 +149,24 @@ def build_parameter_schema(fn: Callable[..., Any]) -> dict[str, Any]:
             continue
         ann = hints.get(param_name, param.annotation)
         prop: dict[str, Any] = (
-            _annotation_to_schema(ann)
+            _annotation_to_schema(ann, defs)
             if ann is not inspect.Parameter.empty
             else {}
         )
+        allows_null = (
+            prop.get("type") == "null"
+            or any(
+                isinstance(v, dict) and v.get("type") == "null"
+                for v in prop.get("anyOf", [])
+            )
+        )
         if param.default is inspect.Parameter.empty:
-            required.append(param_name)
+            if not allows_null:
+                required.append(param_name)
         else:
             if isinstance(param.default, (str, int, float, bool, list, dict)) or param.default is None:
                 prop["default"] = param.default
-        if "type" not in prop and param.default is not inspect.Parameter.empty:
+        if "type" not in prop and "anyOf" not in prop and "$ref" not in prop and param.default is not inspect.Parameter.empty:
             if isinstance(param.default, bool):
                 prop["type"] = "boolean"
             elif isinstance(param.default, int):
@@ -121,6 +185,8 @@ def build_parameter_schema(fn: Callable[..., Any]) -> dict[str, Any]:
         "type": "object",
         "properties": properties,
     }
+    if defs:
+        schema["$defs"] = defs
     if required:
         schema["required"] = required
     return schema
@@ -304,9 +370,13 @@ def flow(
             cron: Optional[str] = None,
             interval: Optional[int] = None,
             rrule: Optional[str] = None,
+            schedules: Optional[list[dict[str, Any]]] = None,
             timezone_name: str = "UTC",
             parameters: Optional[dict[str, Any]] = None,
             work_pool: Optional[str] = None,
+            work_queue: Optional[str] = None,
+            concurrency_limit: Optional[int] = None,
+            collision_strategy: str = "enqueue",
             poll_interval: float = 0.5,
             serve_api_url: Optional[str] = None,
             serve_api_key: Optional[str] = None,
@@ -353,6 +423,7 @@ def flow(
             flow_id = matched_flow["id"]
 
             work_pool_id = None
+            work_queue_id = None
             if work_pool:
                 _, pool_resp = _http_json(
                     "POST",
@@ -366,14 +437,28 @@ def flow(
                     },
                 )
                 work_pool_id = pool_resp["work_pool"]["id"]
+                if work_queue:
+                    _, q_resp = _http_json(
+                        "POST",
+                        f"{endpoint}/api/v1/work-pools/{work_pool_id}/queues",
+                        token,
+                        body={"name": work_queue, "priority": 1, "paused": False},
+                    )
+                    work_queue_id = q_resp["work_queue"]["id"]
 
+            schedule_list: list[dict[str, Any]] = list(schedules) if schedules else []
             schedule: Optional[dict[str, Any]] = None
-            if cron:
-                schedule = {"kind": "cron", "expression": cron, "timezone": timezone_name}
-            elif interval is not None:
-                schedule = {"kind": "interval", "seconds": int(interval), "anchor_time": None}
-            elif rrule:
-                schedule = {"kind": "rrule", "rrule": rrule, "timezone": timezone_name}
+            if not schedule_list:
+                if cron:
+                    schedule = {"kind": "cron", "expression": cron, "timezone": timezone_name}
+                elif interval is not None:
+                    schedule = {"kind": "interval", "seconds": int(interval), "anchor_time": None}
+                elif rrule:
+                    schedule = {"kind": "rrule", "rrule": rrule, "timezone": timezone_name}
+                if schedule is not None:
+                    schedule_list = [schedule]
+            else:
+                schedule = schedule_list[0]
 
             _, dep_resp = _http_json(
                 "POST",
@@ -382,10 +467,14 @@ def flow(
                 body={
                     "flow_id": flow_id,
                     "work_pool_id": work_pool_id,
+                    "work_queue_id": work_queue_id,
                     "name": deployment_name,
                     "schedule": schedule,
+                    "schedules": schedule_list,
                     "parameters": parameters or {},
                     "parameter_schema": param_schema,
+                    "concurrency_limit": concurrency_limit,
+                    "collision_strategy": collision_strategy,
                     "paused": False,
                 },
             )

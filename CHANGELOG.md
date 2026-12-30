@@ -5,6 +5,11 @@ All notable changes to `rustflow` are documented in this file.
 ## [0.1.0] - 2026-12-30
 
 ### Added
+- **M6 — P1 Scheduling, Queues & Runtime Control Parity**:
+  - **Work Queues**: Added `work_queues` table (`0004` SQLite/PostgreSQL migrations), `WorkQueueRepo`, `GET/POST /api/v1/work-pools/{id}/queues`, `GET/DELETE /api/v1/work-queues/{id}`, priority-ordered atomic claiming with queue-level `concurrency_limit` & `paused` skipping (zero head-of-line blocking), and `work-queue` CLI subcommands.
+  - **Rate-Limit Decay**: Implemented fractional token-bucket `slot_decay_per_second` decay in both SQLite and PostgreSQL `LeaseRepo` (with live decayed `active_slots` reporting and non-bypassable `release_lease` / `reap_expired_leases` when decay > 0).
+  - **JSON Schema Validation**: Added zero-dependency `rustflow_core::schema` validator (`$defs`/`$ref`, `anyOf`/`oneOf`/`allOf`, `enum`/`const`, bounds, lengths, arrays, `additionalProperties`) enforced server-side on deployment trigger & backfill with object parameter merging; upgraded Python `build_parameter_schema` (`Optional`, `Literal`, `Enum`, Pydantic `BaseModel`) and Web UI client-side validation + `<select>` enum controls.
+  - **Deployment Concurrency & Multi-Schedules**: Added `concurrency_limit`, `collision_strategy` (`enqueue` | `cancel_new` | `cancel_old`), `schedules: Vec<Schedule>` (backward-compatible with `schedule`), `DELETE /api/v1/deployments/{id}`, scheduler + trigger + backfill enforcement, `flow.serve(...)` options, `deployment pause|resume|delete` CLI commands, and Web UI editors.
 - **M5 — Prefect Parity Essentials (SDK Concurrency, `serve`, Auth/Multi-Active, Results/Secrets, Management CLI)**:
   - **Storage & Atomic Buckets**: Added `0003` migrations for `deployments.parameter_schema` and `variables` table (`VariableRepo` across SQLite & PostgreSQL), plus atomic SQL `increment_or_reset_reactive_bucket` eliminating multi-replica counter races.
   - **Security & Multi-Active Controls**: Optional constant-time Bearer / `x-api-key` / `?api_key=` auth on `/api/v1/*` and all gRPC services (`server.api_keys`), AES-256-GCM at-rest secret encryption (`server.secret_key` via `ring`), `ServerRole` (`all` / `api` / `background` + `--role` CLI), cross-node cancellation relay over `EventBroker`, and `WorkPool.paused` enforcement in `PollWork`/`StreamWork`.

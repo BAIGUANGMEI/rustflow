@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::error::{Result, RustflowError};
 use crate::id::{
     AutomationId, ConcurrencyLimitId, DeploymentId, EventId, FlowId, FlowRunId, LeaseId, TaskRunId,
-    WorkPoolId, WorkerId,
+    WorkPoolId, WorkQueueId, WorkerId,
 };
 use crate::state::{RunState, StateType};
 
@@ -82,6 +82,84 @@ impl UpsertWorkPool {
     }
 }
 
+/// Priority-ordered, concurrency-bounded queue scoped to a [`WorkPool`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkQueue {
+    pub id: WorkQueueId,
+    pub work_pool_id: WorkPoolId,
+    pub name: String,
+    pub priority: i32,
+    pub concurrency_limit: Option<i64>,
+    pub paused: bool,
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Command to create or update a work queue keyed by `(work_pool_id, name)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertWorkQueue {
+    pub work_pool_id: WorkPoolId,
+    pub name: String,
+    pub priority: i32,
+    pub concurrency_limit: Option<i64>,
+    pub paused: bool,
+    pub description: Option<String>,
+}
+
+impl UpsertWorkQueue {
+    #[must_use]
+    pub fn new(work_pool_id: WorkPoolId, name: impl Into<String>) -> Self {
+        Self {
+            work_pool_id,
+            name: name.into(),
+            priority: 1,
+            concurrency_limit: None,
+            paused: false,
+            description: None,
+        }
+    }
+}
+
+/// Policy applied when a deployment reaches its `concurrency_limit`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollisionStrategy {
+    /// Keep the new run scheduled until an active run finishes.
+    #[default]
+    Enqueue,
+    /// Immediately mark the newly created run as cancelled.
+    CancelNew,
+    /// Cancel oldest active run(s) to make room for the new run.
+    CancelOld,
+}
+
+impl CollisionStrategy {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Enqueue => "enqueue",
+            Self::CancelNew => "cancel_new",
+            Self::CancelOld => "cancel_old",
+        }
+    }
+}
+
+impl std::str::FromStr for CollisionStrategy {
+    type Err = RustflowError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "enqueue" => Ok(Self::Enqueue),
+            "cancel_new" => Ok(Self::CancelNew),
+            "cancel_old" => Ok(Self::CancelOld),
+            other => Err(RustflowError::InvalidInput(format!(
+                "invalid collision_strategy `{other}` (expected enqueue, cancel_new, or cancel_old)"
+            ))),
+        }
+    }
+}
+
 /// Registered worker polling/streaming from a work pool.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Worker {
@@ -132,21 +210,41 @@ pub enum Schedule {
     },
 }
 
-/// Deployment binding a flow to a work pool, parameters, and schedule.
+/// Deployment binding a flow to a work pool, parameters, and schedule(s).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Deployment {
     pub id: DeploymentId,
     pub flow_id: FlowId,
     pub work_pool_id: Option<WorkPoolId>,
+    #[serde(default)]
+    pub work_queue_id: Option<WorkQueueId>,
     pub name: String,
     pub schedule: Option<Schedule>,
+    #[serde(default)]
+    pub schedules: Vec<Schedule>,
     pub parameters: serde_json::Value,
     #[serde(default = "default_empty_object")]
     pub parameter_schema: serde_json::Value,
+    #[serde(default)]
+    pub concurrency_limit: Option<i64>,
+    #[serde(default)]
+    pub collision_strategy: CollisionStrategy,
     pub paused: bool,
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Deployment {
+    /// Returns active schedules, preferring `schedules` and falling back to legacy `schedule`.
+    #[must_use]
+    pub fn effective_schedules(&self) -> Vec<Schedule> {
+        if !self.schedules.is_empty() {
+            self.schedules.clone()
+        } else {
+            self.schedule.iter().cloned().collect()
+        }
+    }
 }
 
 /// Command to create or update a deployment keyed by `(flow_id, name)`.
@@ -154,11 +252,19 @@ pub struct Deployment {
 pub struct UpsertDeployment {
     pub flow_id: FlowId,
     pub work_pool_id: Option<WorkPoolId>,
+    #[serde(default)]
+    pub work_queue_id: Option<WorkQueueId>,
     pub name: String,
     pub schedule: Option<Schedule>,
+    #[serde(default)]
+    pub schedules: Vec<Schedule>,
     pub parameters: serde_json::Value,
     #[serde(default = "default_empty_object")]
     pub parameter_schema: serde_json::Value,
+    #[serde(default)]
+    pub concurrency_limit: Option<i64>,
+    #[serde(default)]
+    pub collision_strategy: CollisionStrategy,
     pub paused: bool,
 }
 
@@ -168,11 +274,25 @@ impl UpsertDeployment {
         Self {
             flow_id,
             work_pool_id: None,
+            work_queue_id: None,
             name: name.into(),
             schedule: None,
+            schedules: Vec::new(),
             parameters: serde_json::Value::Object(serde_json::Map::new()),
             parameter_schema: serde_json::Value::Object(serde_json::Map::new()),
+            concurrency_limit: None,
+            collision_strategy: CollisionStrategy::Enqueue,
             paused: false,
+        }
+    }
+
+    /// Returns normalized schedules list, preferring `schedules` and falling back to `schedule`.
+    #[must_use]
+    pub fn normalized_schedules(&self) -> Vec<Schedule> {
+        if !self.schedules.is_empty() {
+            self.schedules.clone()
+        } else {
+            self.schedule.iter().cloned().collect()
         }
     }
 }
@@ -184,6 +304,8 @@ pub struct FlowRun {
     pub flow_id: FlowId,
     pub deployment_id: Option<DeploymentId>,
     pub work_pool_id: Option<WorkPoolId>,
+    #[serde(default)]
+    pub work_queue_id: Option<WorkQueueId>,
     pub parent_task_run_id: Option<TaskRunId>,
     pub root_flow_run_id: Option<FlowRunId>,
     pub name: String,
@@ -208,6 +330,8 @@ pub struct CreateFlowRun {
     pub flow_id: FlowId,
     pub deployment_id: Option<DeploymentId>,
     pub work_pool_id: Option<WorkPoolId>,
+    #[serde(default)]
+    pub work_queue_id: Option<WorkQueueId>,
     pub parent_task_run_id: Option<TaskRunId>,
     pub root_flow_run_id: Option<FlowRunId>,
     pub name: String,
@@ -223,6 +347,7 @@ impl CreateFlowRun {
             flow_id,
             deployment_id: None,
             work_pool_id: None,
+            work_queue_id: None,
             parent_task_run_id: None,
             root_flow_run_id: None,
             name: name.into(),
@@ -246,7 +371,11 @@ pub struct ApplyFlowRunState {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FlowRunFilter {
     pub flow_id: Option<FlowId>,
+    #[serde(default)]
+    pub deployment_id: Option<DeploymentId>,
     pub work_pool_id: Option<WorkPoolId>,
+    #[serde(default)]
+    pub work_queue_id: Option<WorkQueueId>,
     pub root_flow_run_id: Option<FlowRunId>,
     pub state_types: Option<Vec<StateType>>,
     pub scheduled_before: Option<DateTime<Utc>>,

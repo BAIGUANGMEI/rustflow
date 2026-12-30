@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 import json
 import os
 import socket
@@ -9,8 +10,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Literal, Optional
+
+
+class _M6Priority(enum.Enum):
+    LOW = "low"
+    HIGH = "high"
 
 import pytest
 
@@ -427,3 +435,85 @@ def test_python_m5_async_submit_map_subflows_results_variables_and_serve(
         "GET", f"{rustflow_server}/api/v1/flow-runs/{trig['flow_run']['id']}"
     )
     assert served_detail["flow_run"]["state_type"] == "completed"
+
+
+def test_python_m6_schema_validation_and_serve_p1_options(rustflow_server: str) -> None:
+    import threading
+
+    from rustflow import build_parameter_schema
+
+    @flow(name="m6-validated-flow", namespace="m6", api_url=rustflow_server)
+    def validated_flow(
+        mode: Literal["fast", "safe"],
+        count: int = 1,
+        priority: _M6Priority = _M6Priority.LOW,
+        note: Optional[str] = None,
+    ) -> str:
+        return f"{mode}:{count}:{priority.value if isinstance(priority, enum.Enum) else priority}:{note}"
+
+    schema = build_parameter_schema(validated_flow)
+    assert schema["properties"]["mode"]["enum"] == ["fast", "safe"]
+    assert schema["properties"]["priority"]["enum"] == ["low", "high"]
+    assert any(v.get("type") == "null" for v in schema["properties"]["note"]["anyOf"])
+    assert "mode" in schema["required"]
+    assert "note" not in schema.get("required", [])
+
+    stop = threading.Event()
+    serve_thread = threading.Thread(
+        target=validated_flow.serve,
+        args=("m6-served-dep",),
+        kwargs={
+            "work_pool": "m6-py-pool",
+            "work_queue": "m6-priority-q",
+            "schedules": [
+                {"kind": "interval", "seconds": 3600, "anchor_time": None},
+                {"kind": "cron", "expression": "0 2 * * *", "timezone": "UTC"},
+            ],
+            "parameters": {"mode": "fast", "count": 2, "priority": "low"},
+            "concurrency_limit": 1,
+            "collision_strategy": "cancel_new",
+            "poll_interval": 0.2,
+            "stop_event": stop,
+            "max_runs": 1,
+        },
+        daemon=True,
+    )
+    serve_thread.start()
+
+    dep = None
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        _, deps_resp = _http_json("GET", f"{rustflow_server}/api/v1/deployments")
+        dep = next((d for d in deps_resp["deployments"] if d["name"] == "m6-served-dep"), None)
+        if dep is not None:
+            break
+        time.sleep(0.1)
+    assert dep is not None
+    assert len(dep["schedules"]) == 2
+    assert dep["work_queue_id"] is not None
+    assert dep["concurrency_limit"] == 1
+    assert dep["collision_strategy"] == "cancel_new"
+
+    # Invalid Literal enum value must be rejected by server-side validator (400).
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        _http_json(
+            "POST",
+            f"{rustflow_server}/api/v1/deployments/{dep['id']}/run",
+            {"parameters": {"mode": "turbo"}},
+        )
+    assert exc_info.value.code == 400
+    bad_body = json.loads(exc_info.value.read().decode("utf-8"))
+    assert "enum" in bad_body["error"]
+
+    # Valid override executes cleanly via serve loop.
+    ok_status, ok_body = _http_json(
+        "POST",
+        f"{rustflow_server}/api/v1/deployments/{dep['id']}/run",
+        {"parameters": {"mode": "safe", "count": 4, "note": "ok"}},
+    )
+    assert ok_status == 201, ok_body
+    serve_thread.join(timeout=10.0)
+    _, detail = _http_json(
+        "GET", f"{rustflow_server}/api/v1/flow-runs/{ok_body['flow_run']['id']}"
+    )
+    assert detail["flow_run"]["state_type"] == "completed"

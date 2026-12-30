@@ -16,7 +16,7 @@ use rustflow_core::{
     FlowId, FlowRunFilter, FlowRunId, LogEntry, Pagination, RegisterWorker, RunKind, RunState,
     RustflowError, Schedule, StateType, TaskRunId, TriggerSpec, UpsertAutomation,
     UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool,
-    WorkPoolId, now_utc,
+    UpsertWorkQueue, WorkPoolId, now_utc,
 };
 use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend};
 use serde_json::json;
@@ -39,7 +39,8 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_logs_batch_and_task_cache_lookup(backend.clone()).await;
     conformance_deployments_and_workers_lifecycle(backend.clone()).await;
     conformance_events_and_automations_buckets(backend.clone()).await;
-    conformance_variables_and_atomic_reactive_bucket(backend).await;
+    conformance_variables_and_atomic_reactive_bucket(backend.clone()).await;
+    conformance_work_queues_decay_and_deployment_limits(backend).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
@@ -941,6 +942,7 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
                 "properties": { "mode": { "type": "string", "default": "full" } }
             }),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "hourly")
         })
         .await
         .expect("insert deployment");
@@ -966,6 +968,7 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
             parameters: json!({ "mode": "delta" }),
             parameter_schema: json!({}),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "hourly")
         })
         .await
         .expect("update deployment");
@@ -988,6 +991,7 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
             parameters: json!({}),
             parameter_schema: json!({}),
             paused: true,
+            ..UpsertDeployment::new(flow.id, "paused-one")
         })
         .await
         .expect("insert paused deployment");
@@ -1431,6 +1435,378 @@ async fn conformance_variables_and_atomic_reactive_bucket(backend: Arc<dyn Stora
         .await
         .expect("reset after expiry");
     assert_eq!(after_expiry.count, 1);
+}
+
+async fn conformance_work_queues_decay_and_deployment_limits(backend: Arc<dyn StorageBackend>) {
+    // 1. Work Queue priority ordering, paused queue skipping, and queue concurrency limits.
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("m6", "queue-flow"))
+        .await
+        .expect("flow");
+    let pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("m6-pool", "process"))
+        .await
+        .expect("pool");
+
+    let q_high = backend
+        .work_queues()
+        .upsert_work_queue(UpsertWorkQueue {
+            work_pool_id: pool.id,
+            name: "high".to_string(),
+            priority: 1,
+            concurrency_limit: Some(1),
+            paused: false,
+            description: Some("high priority capped".to_string()),
+        })
+        .await
+        .expect("q_high");
+    let q_low = backend
+        .work_queues()
+        .upsert_work_queue(UpsertWorkQueue {
+            work_pool_id: pool.id,
+            name: "low".to_string(),
+            priority: 5,
+            concurrency_limit: None,
+            paused: false,
+            description: None,
+        })
+        .await
+        .expect("q_low");
+    let q_paused = backend
+        .work_queues()
+        .upsert_work_queue(UpsertWorkQueue {
+            work_pool_id: pool.id,
+            name: "paused".to_string(),
+            priority: 1,
+            concurrency_limit: None,
+            paused: true,
+            description: None,
+        })
+        .await
+        .expect("q_paused");
+
+    let listed = backend
+        .work_queues()
+        .list_work_queues_by_pool(pool.id)
+        .await
+        .expect("list queues");
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[0].priority, 1);
+
+    let t0 = now_utc();
+    let mk_run = |name: &str, queue_id: Option<_>, dep_id: Option<_>| CreateFlowRun {
+        flow_id: flow.id,
+        deployment_id: dep_id,
+        work_pool_id: Some(pool.id),
+        work_queue_id: queue_id,
+        parent_task_run_id: None,
+        root_flow_run_id: None,
+        name: name.to_string(),
+        initial_state: RunState::scheduled(Some(t0 - Duration::seconds(5))),
+        parameters: json!({}),
+        idempotency_key: None,
+    };
+
+    let r_unqueued = backend
+        .flow_runs()
+        .create_flow_run(mk_run("unqueued", None, None))
+        .await
+        .expect("unqueued");
+    let r_paused = backend
+        .flow_runs()
+        .create_flow_run(mk_run("paused-run", Some(q_paused.id), None))
+        .await
+        .expect("paused");
+    let r_low = backend
+        .flow_runs()
+        .create_flow_run(mk_run("low-run", Some(q_low.id), None))
+        .await
+        .expect("low");
+    let r_high1 = backend
+        .flow_runs()
+        .create_flow_run(mk_run("high-1", Some(q_high.id), None))
+        .await
+        .expect("high1");
+    let r_high2 = backend
+        .flow_runs()
+        .create_flow_run(mk_run("high-2", Some(q_high.id), None))
+        .await
+        .expect("high2");
+
+    // Claiming 3 runs must pick: high-1 (prio 1), low-run (prio 5; high-2 blocked by cap=1), unqueued (prio 1000).
+    // Paused queue run must NOT be claimed.
+    let claimed = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool.id, 3, t0)
+        .await
+        .expect("claim 3");
+    let claimed_ids: Vec<_> = claimed.iter().map(|r| r.id).collect();
+    assert_eq!(
+        claimed_ids,
+        vec![r_high1.id, r_low.id, r_unqueued.id],
+        "expected priority order with queue cap skipping and paused skip"
+    );
+
+    // Filter by work_queue_id.
+    let high_runs = backend
+        .flow_runs()
+        .list_flow_runs(
+            &FlowRunFilter {
+                work_queue_id: Some(q_high.id),
+                ..Default::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("filter by queue");
+    assert_eq!(high_runs.len(), 2);
+
+    // Completing high-1 frees the queue slot so high-2 can be claimed.
+    backend
+        .flow_runs()
+        .apply_flow_run_state(ApplyFlowRunState {
+            flow_run_id: r_high1.id,
+            expected_version: claimed[0].version,
+            state: RunState::completed().with_message("done"),
+            reason: None,
+        })
+        .await
+        .expect("complete high-1");
+    let claimed2 = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool.id, 2, t0)
+        .await
+        .expect("claim remaining");
+    assert_eq!(claimed2.len(), 1);
+    assert_eq!(claimed2[0].id, r_high2.id);
+
+    // Verify paused run is still scheduled.
+    assert_eq!(
+        backend
+            .flow_runs()
+            .get_flow_run(r_paused.id)
+            .await
+            .expect("get paused")
+            .state_type,
+        StateType::Scheduled
+    );
+
+    // 2. Multi-schedule deployment, deployment concurrency limit, active lookup, delete.
+    let multi_dep = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            name: "multi-capped".to_string(),
+            schedule: None,
+            schedules: vec![
+                Schedule::Interval {
+                    seconds: 300,
+                    anchor_time: None,
+                },
+                Schedule::Cron {
+                    expression: "0 * * * *".to_string(),
+                    timezone: "UTC".to_string(),
+                },
+            ],
+            parameters: json!({}),
+            parameter_schema: json!({}),
+            concurrency_limit: Some(1),
+            collision_strategy: rustflow_core::CollisionStrategy::CancelNew,
+            paused: false,
+        })
+        .await
+        .expect("multi dep");
+    assert_eq!(multi_dep.schedules.len(), 2);
+    assert!(multi_dep.schedule.is_some());
+    assert_eq!(multi_dep.concurrency_limit, Some(1));
+    assert_eq!(
+        multi_dep.collision_strategy,
+        rustflow_core::CollisionStrategy::CancelNew
+    );
+
+    let d1 = backend
+        .flow_runs()
+        .create_flow_run(mk_run("dep-1", None, Some(multi_dep.id)))
+        .await
+        .expect("d1");
+    let d2 = backend
+        .flow_runs()
+        .create_flow_run(mk_run("dep-2", None, Some(multi_dep.id)))
+        .await
+        .expect("d2");
+    let dep_claim = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool.id, 5, t0)
+        .await
+        .expect("dep claim");
+    assert_eq!(dep_claim.len(), 1);
+    assert_eq!(dep_claim[0].id, d1.id);
+    let active_dep = backend
+        .flow_runs()
+        .list_active_runs_by_deployment(multi_dep.id)
+        .await
+        .expect("active dep runs");
+    assert_eq!(active_dep.len(), 1);
+    assert_eq!(active_dep[0].id, d1.id);
+
+    // Filter by deployment_id.
+    let by_dep = backend
+        .flow_runs()
+        .list_flow_runs(
+            &FlowRunFilter {
+                deployment_id: Some(multi_dep.id),
+                ..Default::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("filter by dep");
+    assert_eq!(by_dep.len(), 2);
+
+    backend
+        .flow_runs()
+        .apply_flow_run_state(ApplyFlowRunState {
+            flow_run_id: d1.id,
+            expected_version: dep_claim[0].version,
+            state: RunState::completed().with_message("done"),
+            reason: None,
+        })
+        .await
+        .expect("complete d1");
+    let dep_claim2 = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool.id, 5, t0)
+        .await
+        .expect("dep claim 2");
+    assert_eq!(dep_claim2.len(), 1);
+    assert_eq!(dep_claim2[0].id, d2.id);
+
+    assert!(
+        backend
+            .deployments()
+            .delete_deployment(multi_dep.id)
+            .await
+            .expect("delete deployment")
+    );
+    assert!(
+        !backend
+            .deployments()
+            .delete_deployment(multi_dep.id)
+            .await
+            .expect("delete missing deployment")
+    );
+    assert!(
+        backend
+            .work_queues()
+            .delete_work_queue(q_paused.id)
+            .await
+            .expect("delete queue")
+    );
+
+    // 3. Rate-limit decay (token bucket) via slot_decay_per_second.
+    let mut decay_cmd = UpsertConcurrencyLimit::new("rate-limit-m6", 2);
+    decay_cmd.slot_decay_per_second = 1.0;
+    backend
+        .leases()
+        .upsert_concurrency_limit(decay_cmd)
+        .await
+        .expect("upsert decay limit");
+
+    let base = now_utc();
+    let req = |holder: &str| AcquireLeaseRequest {
+        tag: "rate-limit-m6".to_string(),
+        holder_id: holder.to_string(),
+        slots: 1,
+        ttl_ms: 10_000,
+    };
+
+    let l1 = match backend
+        .leases()
+        .acquire_lease(req("h1"), base)
+        .await
+        .expect("acq 1")
+    {
+        AcquireLeaseOutcome::Acquired(l) => l,
+        other => panic!("expected acquired, got {other:?}"),
+    };
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(req("h2"), base)
+            .await
+            .expect("acq 2"),
+        AcquireLeaseOutcome::Acquired(_)
+    ));
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(req("h3"), base)
+            .await
+            .expect("acq 3 exhausted"),
+        AcquireLeaseOutcome::Exhausted { max_slots: 2, .. }
+    ));
+
+    // Releasing early MUST NOT bypass time-based decay.
+    assert!(backend.leases().release_lease(l1.id).await.expect("rel l1"));
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(req("h3"), base)
+            .await
+            .expect("still exhausted after release"),
+        AcquireLeaseOutcome::Exhausted { .. }
+    ));
+
+    // 0.5s later only 0.5 slots decayed -> 1.5 + 1.0 > 2.0 -> still exhausted.
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(req("h3"), base + Duration::milliseconds(500))
+            .await
+            .expect("still exhausted at 0.5s"),
+        AcquireLeaseOutcome::Exhausted { .. }
+    ));
+
+    // 1.0s later 1.0 slot decayed -> 1.0 + 1.0 <= 2.0 -> succeeds.
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(req("h3"), base + Duration::seconds(1))
+            .await
+            .expect("acquired after 1s decay"),
+        AcquireLeaseOutcome::Acquired(_)
+    ));
+
+    // Long idle period clamps effective occupied slots to 0 (no excess burst > max_slots).
+    let far_future = base + Duration::seconds(100);
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(req("h4"), far_future)
+            .await
+            .expect("burst 1"),
+        AcquireLeaseOutcome::Acquired(_)
+    ));
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(req("h5"), far_future)
+            .await
+            .expect("burst 2"),
+        AcquireLeaseOutcome::Acquired(_)
+    ));
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(req("h6"), far_future)
+            .await
+            .expect("burst 3 capped"),
+        AcquireLeaseOutcome::Exhausted { .. }
+    ));
 }
 
 #[tokio::test]

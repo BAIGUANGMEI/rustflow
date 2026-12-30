@@ -226,6 +226,7 @@ impl OrchestrationService for OrchestrationGrpcService {
                 flow_id,
                 deployment_id,
                 work_pool_id,
+                work_queue_id: None,
                 parent_task_run_id,
                 root_flow_run_id,
                 name: req.name,
@@ -306,7 +307,9 @@ impl OrchestrationService for OrchestrationGrpcService {
 
         let filter = FlowRunFilter {
             flow_id: parse_opt_id(req.flow_id, "flow_id")?,
+            deployment_id: None,
             work_pool_id: parse_opt_id(req.work_pool_id, "work_pool_id")?,
+            work_queue_id: None,
             root_flow_run_id: parse_opt_id(req.root_flow_run_id, "root_flow_run_id")?,
             state_types,
             scheduled_before,

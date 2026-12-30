@@ -15,10 +15,11 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use rustflow_core::{
-    ActionSpec, CreateFlowRun, DeploymentId, Event, EventFilter, EventId, FlowId, FlowRunFilter,
-    FlowRunId, Pagination, RunKind, RunState, RustflowError, Schedule, StateType, TriggerSpec,
-    UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment, UpsertVariable, UpsertWorkPool,
-    Variable, WorkPoolId, now_utc,
+    ActionSpec, CollisionStrategy, CreateFlowRun, DeploymentId, Event, EventFilter, EventId,
+    FlowId, FlowRunFilter, FlowRunId, Pagination, RunKind, RunState, RustflowError, Schedule,
+    StateType, TriggerSpec, UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment,
+    UpsertVariable, UpsertWorkPool, UpsertWorkQueue, Variable, WorkPoolId, WorkQueueId,
+    merge_parameters, now_utc, validate_parameters,
 };
 use rustflow_events::EventIngestor;
 use rustflow_messaging::EventBroker;
@@ -55,6 +56,9 @@ pub(crate) struct HttpState {
 #[derive(Debug, Deserialize)]
 struct ListFlowRunsQuery {
     flow_id: Option<String>,
+    deployment_id: Option<String>,
+    work_pool_id: Option<String>,
+    work_queue_id: Option<String>,
     root_flow_run_id: Option<String>,
     state_type: Option<String>,
     limit: Option<u32>,
@@ -97,15 +101,36 @@ struct UpsertWorkPoolRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct UpsertWorkQueueRequest {
+    name: String,
+    #[serde(default = "default_priority")]
+    priority: i32,
+    concurrency_limit: Option<i64>,
+    #[serde(default)]
+    paused: bool,
+    description: Option<String>,
+}
+
+const fn default_priority() -> i32 {
+    1
+}
+
+#[derive(Debug, Deserialize)]
 struct UpsertDeploymentRequest {
     flow_id: String,
     work_pool_id: Option<String>,
+    work_queue_id: Option<String>,
     name: String,
     schedule: Option<Schedule>,
+    #[serde(default)]
+    schedules: Vec<Schedule>,
     #[serde(default = "default_empty_obj")]
     parameters: serde_json::Value,
     #[serde(default = "default_empty_obj")]
     parameter_schema: serde_json::Value,
+    concurrency_limit: Option<i64>,
+    #[serde(default)]
+    collision_strategy: CollisionStrategy,
     #[serde(default)]
     paused: bool,
 }
@@ -215,8 +240,20 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
         )
         .route("/api/v1/work-pools/{id}/workers", get(list_workers))
         .route(
+            "/api/v1/work-pools/{id}/queues",
+            get(list_work_queues).post(upsert_work_queue),
+        )
+        .route(
+            "/api/v1/work-queues/{id}",
+            get(get_work_queue).delete(delete_work_queue),
+        )
+        .route(
             "/api/v1/deployments",
             get(list_deployments).post(upsert_deployment),
+        )
+        .route(
+            "/api/v1/deployments/{id}",
+            axum::routing::delete(delete_deployment),
         )
         .route("/api/v1/deployments/{id}/run", post(trigger_deployment))
         .route(
@@ -354,6 +391,42 @@ async fn list_flow_runs(
         None => None,
     };
 
+    let deployment_id = match q.deployment_id {
+        Some(raw) => match DeploymentId::from_str(&raw) {
+            Ok(id) => Some(id),
+            Err(err) => {
+                return error_response(RustflowError::InvalidInput(format!(
+                    "invalid deployment_id: {err}"
+                )));
+            }
+        },
+        None => None,
+    };
+
+    let work_pool_id = match q.work_pool_id {
+        Some(raw) => match WorkPoolId::from_str(&raw) {
+            Ok(id) => Some(id),
+            Err(err) => {
+                return error_response(RustflowError::InvalidInput(format!(
+                    "invalid work_pool_id: {err}"
+                )));
+            }
+        },
+        None => None,
+    };
+
+    let work_queue_id = match q.work_queue_id {
+        Some(raw) => match WorkQueueId::from_str(&raw) {
+            Ok(id) => Some(id),
+            Err(err) => {
+                return error_response(RustflowError::InvalidInput(format!(
+                    "invalid work_queue_id: {err}"
+                )));
+            }
+        },
+        None => None,
+    };
+
     let root_flow_run_id = match q.root_flow_run_id {
         Some(raw) => match FlowRunId::from_str(&raw) {
             Ok(id) => Some(id),
@@ -376,6 +449,9 @@ async fn list_flow_runs(
 
     let filter = FlowRunFilter {
         flow_id,
+        deployment_id,
+        work_pool_id,
+        work_queue_id,
         root_flow_run_id,
         state_types,
         ..FlowRunFilter::default()
@@ -600,6 +676,132 @@ async fn list_workers(State(state): State<HttpState>, Path(id): Path<String>) ->
     }
 }
 
+async fn list_work_queues(State(state): State<HttpState>, Path(id): Path<String>) -> Response {
+    let pool_id = match WorkPoolId::from_str(&id) {
+        Ok(id) => id,
+        Err(err) => {
+            return error_response(RustflowError::InvalidInput(format!(
+                "invalid work_pool_id: {err}"
+            )));
+        }
+    };
+    match state
+        .coordinator
+        .storage()
+        .work_queues()
+        .list_work_queues_by_pool(pool_id)
+        .await
+    {
+        Ok(queues) => (StatusCode::OK, Json(json!({ "work_queues": queues }))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn upsert_work_queue(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpsertWorkQueueRequest>,
+) -> Response {
+    let pool_id = match WorkPoolId::from_str(&id) {
+        Ok(id) => id,
+        Err(err) => {
+            return error_response(RustflowError::InvalidInput(format!(
+                "invalid work_pool_id: {err}"
+            )));
+        }
+    };
+    if let Err(err) = state
+        .coordinator
+        .storage()
+        .work_pools()
+        .get_work_pool(pool_id)
+        .await
+    {
+        return error_response(err);
+    }
+
+    match state
+        .coordinator
+        .storage()
+        .work_queues()
+        .upsert_work_queue(UpsertWorkQueue {
+            work_pool_id: pool_id,
+            name: req.name,
+            priority: req.priority,
+            concurrency_limit: req.concurrency_limit,
+            paused: req.paused,
+            description: req.description,
+        })
+        .await
+    {
+        Ok(queue) => (StatusCode::OK, Json(json!({ "work_queue": queue }))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn get_work_queue(State(state): State<HttpState>, Path(id): Path<String>) -> Response {
+    let queue_id = match WorkQueueId::from_str(&id) {
+        Ok(id) => id,
+        Err(err) => {
+            return error_response(RustflowError::InvalidInput(format!(
+                "invalid work_queue_id: {err}"
+            )));
+        }
+    };
+    match state
+        .coordinator
+        .storage()
+        .work_queues()
+        .get_work_queue(queue_id)
+        .await
+    {
+        Ok(queue) => (StatusCode::OK, Json(json!({ "work_queue": queue }))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn delete_work_queue(State(state): State<HttpState>, Path(id): Path<String>) -> Response {
+    let queue_id = match WorkQueueId::from_str(&id) {
+        Ok(id) => id,
+        Err(err) => {
+            return error_response(RustflowError::InvalidInput(format!(
+                "invalid work_queue_id: {err}"
+            )));
+        }
+    };
+    match state
+        .coordinator
+        .storage()
+        .work_queues()
+        .delete_work_queue(queue_id)
+        .await
+    {
+        Ok(deleted) => (StatusCode::OK, Json(json!({ "deleted": deleted }))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn delete_deployment(State(state): State<HttpState>, Path(id): Path<String>) -> Response {
+    let deployment_id = match DeploymentId::from_str(&id) {
+        Ok(id) => id,
+        Err(err) => {
+            return error_response(RustflowError::InvalidInput(format!(
+                "invalid deployment_id: {err}"
+            )));
+        }
+    };
+    match state
+        .coordinator
+        .storage()
+        .deployments()
+        .delete_deployment(deployment_id)
+        .await
+    {
+        Ok(deleted) => (StatusCode::OK, Json(json!({ "deleted": deleted }))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
 async fn list_deployments(
     State(state): State<HttpState>,
     Query(q): Query<PaginationQuery>,
@@ -642,6 +844,22 @@ async fn upsert_deployment(
         },
         None => None,
     };
+    let work_queue_id = match req.work_queue_id {
+        Some(raw) => match WorkQueueId::from_str(&raw) {
+            Ok(id) => Some(id),
+            Err(err) => {
+                return error_response(RustflowError::InvalidInput(format!(
+                    "invalid work_queue_id: {err}"
+                )));
+            }
+        },
+        None => None,
+    };
+    if !req.parameter_schema.is_null() && !req.parameter_schema.is_object() {
+        return error_response(RustflowError::InvalidInput(
+            "parameter_schema must be a JSON object".to_string(),
+        ));
+    }
 
     match state
         .coordinator
@@ -650,10 +868,14 @@ async fn upsert_deployment(
         .upsert_deployment(UpsertDeployment {
             flow_id,
             work_pool_id,
+            work_queue_id,
             name: req.name,
             schedule: req.schedule,
+            schedules: req.schedules,
             parameters: req.parameters,
             parameter_schema: req.parameter_schema,
+            concurrency_limit: req.concurrency_limit,
+            collision_strategy: req.collision_strategy,
             paused: req.paused,
         })
         .await
@@ -689,22 +911,76 @@ async fn trigger_deployment(
     };
 
     let req = body.map(|Json(b)| b);
-    let parameters = req
-        .as_ref()
-        .and_then(|r| r.parameters.clone())
-        .unwrap_or_else(|| dep.parameters.clone());
+    let parameters = merge_parameters(
+        &dep.parameters,
+        req.as_ref().and_then(|r| r.parameters.as_ref()),
+    );
+    if let Err(err) = validate_parameters(&dep.parameter_schema, &parameters) {
+        return error_response(err);
+    }
+
     let run_name = req
         .and_then(|r| r.name)
         .unwrap_or_else(|| format!("{}-manual", dep.name));
+
+    let mut initial_state = RunState::scheduled(Some(now_utc()));
+    if let Some(limit) = dep.concurrency_limit {
+        let active = match state
+            .coordinator
+            .storage()
+            .flow_runs()
+            .list_active_runs_by_deployment(dep.id)
+            .await
+        {
+            Ok(runs) => runs,
+            Err(err) => return error_response(err),
+        };
+        if active.len() as i64 >= limit {
+            match dep.collision_strategy {
+                CollisionStrategy::Enqueue => {}
+                CollisionStrategy::CancelNew => {
+                    initial_state = RunState::cancelled().with_message(
+                        "deployment concurrency limit reached (collision_strategy=cancel_new)",
+                    );
+                }
+                CollisionStrategy::CancelOld => {
+                    let to_cancel = (active.len() as i64 + 1 - limit).max(0) as usize;
+                    for old_run in active.into_iter().take(to_cancel) {
+                        let reason =
+                            "superseded by newer manual run (collision_strategy=cancel_old)"
+                                .to_string();
+                        let target_state = if old_run.state_type == StateType::Running {
+                            RunState::cancelling().with_message(&reason)
+                        } else {
+                            RunState::cancelled().with_message(&reason)
+                        };
+                        if let Err(err) = state
+                            .coordinator
+                            .propose_flow_run_state(
+                                old_run.id,
+                                old_run.version,
+                                target_state,
+                                Some(reason),
+                            )
+                            .await
+                        {
+                            tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let cmd = CreateFlowRun {
         flow_id: dep.flow_id,
         deployment_id: Some(dep.id),
         work_pool_id: dep.work_pool_id,
+        work_queue_id: dep.work_queue_id,
         parent_task_run_id: None,
         root_flow_run_id: None,
         name: run_name,
-        initial_state: RunState::scheduled(Some(now_utc())),
+        initial_state,
         parameters,
         idempotency_key: None,
     };
@@ -717,7 +993,9 @@ async fn trigger_deployment(
         .await
     {
         Ok(run) => {
-            if let Some(pool_id) = run.work_pool_id {
+            if run.state_type == StateType::Scheduled
+                && let Some(pool_id) = run.work_pool_id
+            {
                 state.work_hub.notify_pool(pool_id);
             }
             state.metrics.inc_flow_runs_created();
@@ -771,37 +1049,50 @@ async fn backfill_deployment(
         Err(err) => return error_response(err),
     };
 
-    let Some(ref schedule) = dep.schedule else {
+    let schedules = dep.effective_schedules();
+    if schedules.is_empty() {
         return error_response(RustflowError::InvalidInput(format!(
             "deployment `{}` has no schedule to backfill",
             dep.name
         )));
-    };
+    }
+
+    let params = merge_parameters(&dep.parameters, req.parameters.as_ref());
+    if let Err(err) = validate_parameters(&dep.parameter_schema, &params) {
+        return error_response(err);
+    }
 
     let max_runs = req.max_runs.unwrap_or(50).clamp(1, 500);
-    let occurrences = match upcoming_occurrences_anchored(
-        schedule,
-        req.start_time,
-        req.end_time,
-        max_runs,
-        Some(dep.created_at),
-    ) {
-        Ok(occ) => occ,
-        Err(err) => return error_response(err),
-    };
+    let mut merged_occurrences = std::collections::BTreeSet::new();
+    for schedule in &schedules {
+        match upcoming_occurrences_anchored(
+            schedule,
+            req.start_time,
+            req.end_time,
+            max_runs,
+            Some(dep.created_at),
+        ) {
+            Ok(occ) => {
+                for ts in occ {
+                    merged_occurrences.insert(ts);
+                }
+            }
+            Err(err) => return error_response(err),
+        }
+    }
 
     let now = now_utc();
-    let params = req.parameters.unwrap_or_else(|| dep.parameters.clone());
     let prefix = req
         .name_prefix
         .unwrap_or_else(|| format!("{}-backfill", dep.name));
-    let mut created_runs = Vec::with_capacity(occurrences.len());
+    let mut created_runs = Vec::with_capacity(merged_occurrences.len().min(max_runs));
 
-    for ts in occurrences {
+    for ts in merged_occurrences.into_iter().take(max_runs) {
         let cmd = CreateFlowRun {
             flow_id: dep.flow_id,
             deployment_id: Some(dep.id),
             work_pool_id: dep.work_pool_id,
+            work_queue_id: dep.work_queue_id,
             parent_task_run_id: None,
             root_flow_run_id: None,
             name: format!("{prefix}-{}", ts.format("%Y%m%dT%H%M%SZ")),

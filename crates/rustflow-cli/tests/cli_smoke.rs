@@ -170,9 +170,43 @@ log_format = "json"
     let pools = run_cli(&["work-pool", "list"]);
     assert_eq!(pools["work_pools"].as_array().unwrap().len(), 1);
 
-    // Concurrency set / list.
-    let set_lim = run_cli(&["concurrency", "set", "cli-gpu", "--max-slots", "5"]);
+    // Work queue create / list / pause / resume / delete (accepting pool name).
+    let created_q = run_cli(&[
+        "work-queue",
+        "create",
+        "--pool",
+        "cli-pool",
+        "--name",
+        "priority-q",
+        "--priority",
+        "2",
+        "--concurrency-limit",
+        "4",
+    ]);
+    let q_id = created_q["work_queue"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created_q["work_queue"]["priority"], 2);
+    assert_eq!(created_q["work_queue"]["concurrency_limit"], 4);
+    let listed_q = run_cli(&["work-queue", "list", "--pool", "cli-pool"]);
+    assert_eq!(listed_q["work_queues"].as_array().unwrap().len(), 1);
+    let paused_q = run_cli(&["work-queue", "pause", &q_id]);
+    assert_eq!(paused_q["work_queue"]["paused"], true);
+    let resumed_q = run_cli(&["work-queue", "resume", &q_id]);
+    assert_eq!(resumed_q["work_queue"]["paused"], false);
+    let deleted_q = run_cli(&["work-queue", "delete", &q_id]);
+    assert_eq!(deleted_q["deleted"], true);
+
+    // Concurrency set (with rate-limit decay) / list.
+    let set_lim = run_cli(&[
+        "concurrency",
+        "set",
+        "cli-gpu",
+        "--max-slots",
+        "5",
+        "--decay",
+        "1.5",
+    ]);
     assert_eq!(set_lim["limit"]["max_slots"], 5);
+    assert_eq!(set_lim["limit"]["slot_decay_per_second"], 1.5);
     let lims = run_cli(&["concurrency", "list"]);
     assert_eq!(lims["limits"].as_array().unwrap().len(), 1);
 
@@ -193,6 +227,14 @@ log_format = "json"
     assert_eq!(got_var["variable"]["value"], "top-secret-42");
     let del_var = run_cli(&["variable", "delete", "cli_secret"]);
     assert_eq!(del_var["deleted"], true);
+
+    // Deployment delete route wiring & auth check.
+    let del_dep = run_cli(&[
+        "deployment",
+        "delete",
+        "01950000-0000-7000-8000-000000000001",
+    ]);
+    assert_eq!(del_dep["deleted"], false);
 
     let _ = srv.kill();
     let _ = srv.wait();

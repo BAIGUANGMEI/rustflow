@@ -211,45 +211,48 @@ fn spawn_background_services(
     shutdown: &CancellationToken,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     let notify_hub = state.work_hub.clone();
+    let sched_signals = state.signals.clone();
+    let sched_events = state.events.clone();
+    let cancel_cb: Arc<dyn Fn(rustflow_core::FlowRunId, String) + Send + Sync> =
+        Arc::new(move |flow_run_id, reason| {
+            let signal = rustflow_proto::v1::ControlSignal {
+                signal_id: uuid::Uuid::now_v7().to_string(),
+                flow_run_id: flow_run_id.to_string(),
+                signal_type: "cancel".to_string(),
+                reason: reason.clone(),
+                emitted_at: Some(rustflow_proto::convert::datetime_to_proto(
+                    rustflow_core::now_utc(),
+                )),
+            };
+            sched_signals.publish(flow_run_id, signal);
+            let events = sched_events.clone();
+            tokio::spawn(async move {
+                let now = rustflow_core::now_utc();
+                let _ = events
+                    .ingest(rustflow_core::Event {
+                        id: rustflow_core::EventId::new(),
+                        name: "rustflow.flow-run.cancelling".to_string(),
+                        resource_id: flow_run_id.to_string(),
+                        resource_kind: "flow_run".to_string(),
+                        payload: serde_json::json!({ "reason": reason }),
+                        occurred_at: now,
+                        received_at: now,
+                    })
+                    .await;
+            });
+        });
     let scheduler = SchedulerService::new(state.storage.clone(), state.scheduler_config)
-        .with_work_notifier(Arc::new(move |pool_id| notify_hub.notify_pool(pool_id)));
+        .with_work_notifier(Arc::new(move |pool_id| notify_hub.notify_pool(pool_id)))
+        .with_cancel_notifier(cancel_cb.clone());
     let reaper = LeaseReaperService::new(state.storage.clone(), state.reaper_config);
 
     let action_work_hub = state.work_hub.clone();
-    let action_signals = state.signals.clone();
-    let action_events = state.events.clone();
     let executor = Arc::new(
         DefaultActionExecutor::new(state.storage.clone())
             .with_work_notifier(Arc::new(move |pool_id| {
                 action_work_hub.notify_pool(pool_id)
             }))
-            .with_cancel_handler(Arc::new(move |flow_run_id, reason| {
-                let signal = rustflow_proto::v1::ControlSignal {
-                    signal_id: uuid::Uuid::now_v7().to_string(),
-                    flow_run_id: flow_run_id.to_string(),
-                    signal_type: "cancel".to_string(),
-                    reason: reason.clone(),
-                    emitted_at: Some(rustflow_proto::convert::datetime_to_proto(
-                        rustflow_core::now_utc(),
-                    )),
-                };
-                action_signals.publish(flow_run_id, signal);
-                let events = action_events.clone();
-                tokio::spawn(async move {
-                    let now = rustflow_core::now_utc();
-                    let _ = events
-                        .ingest(rustflow_core::Event {
-                            id: rustflow_core::EventId::new(),
-                            name: "rustflow.flow-run.cancelling".to_string(),
-                            resource_id: flow_run_id.to_string(),
-                            resource_kind: "flow_run".to_string(),
-                            payload: serde_json::json!({ "reason": reason }),
-                            occurred_at: now,
-                            received_at: now,
-                        })
-                        .await;
-                });
-            })),
+            .with_cancel_handler(cancel_cb),
     );
     let auto_metrics = state.metrics.clone();
     let automation_engine =

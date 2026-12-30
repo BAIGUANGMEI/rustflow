@@ -131,7 +131,7 @@ enum Commands {
         command: RunCommands,
     },
 
-    /// List, trigger, and backfill deployments.
+    /// List, trigger, backfill, pause, resume, and delete deployments.
     Deployment {
         #[command(subcommand)]
         command: DeploymentCommands,
@@ -141,6 +141,12 @@ enum Commands {
     WorkPool {
         #[command(subcommand)]
         command: WorkPoolCommands,
+    },
+
+    /// Manage priority/concurrency-limited work queues inside a work pool.
+    WorkQueue {
+        #[command(subcommand)]
+        command: WorkQueueCommands,
     },
 
     /// Manage global concurrency limits.
@@ -225,6 +231,70 @@ enum DeploymentCommands {
         max_runs: usize,
         #[arg(long)]
         params: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Pause a deployment so the scheduler skips creating new runs.
+    Pause {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Resume a paused deployment.
+    Resume {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Delete a deployment by ID.
+    Delete {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WorkQueueCommands {
+    /// List work queues belonging to a work pool (ID or name).
+    List {
+        #[arg(long)]
+        pool: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Create or update a work queue inside a work pool.
+    Create {
+        #[arg(long)]
+        pool: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value_t = 1)]
+        priority: i32,
+        #[arg(long)]
+        concurrency_limit: Option<i64>,
+        #[arg(long)]
+        paused: bool,
+        #[arg(long)]
+        description: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Pause a work queue by ID.
+    Pause {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Resume a paused work queue by ID.
+    Resume {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Delete a work queue by ID.
+    Delete {
+        id: String,
         #[command(flatten)]
         api: ApiOpts,
     },
@@ -423,6 +493,89 @@ fn print_output(val: &Value, json_mode: bool) {
             serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string())
         );
     }
+}
+
+async fn resolve_work_pool_id(api: &ApiOpts, pool_ref: &str) -> Result<String> {
+    if pool_ref.parse::<rustflow_core::WorkPoolId>().is_ok() {
+        return Ok(pool_ref.to_string());
+    }
+    let list = api
+        .client()
+        .request_json(Method::GET, "/api/v1/work-pools?limit=200", None)
+        .await?;
+    list["work_pools"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["name"].as_str() == Some(pool_ref)))
+        .and_then(|p| p["id"].as_str())
+        .map(ToString::to_string)
+        .ok_or_else(|| RustflowError::NotFound {
+            entity: "work_pool",
+            id: pool_ref.to_string(),
+        })
+}
+
+async fn set_deployment_paused(api: &ApiOpts, id: &str, paused: bool) -> Result<()> {
+    let client = api.client();
+    let list = client
+        .request_json(Method::GET, "/api/v1/deployments?limit=200", None)
+        .await?;
+    let dep = list["deployments"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|d| d["id"].as_str() == Some(id)))
+        .cloned()
+        .ok_or_else(|| RustflowError::NotFound {
+            entity: "deployment",
+            id: id.to_string(),
+        })?;
+    let body = json!({
+        "flow_id": dep["flow_id"],
+        "work_pool_id": dep["work_pool_id"],
+        "work_queue_id": dep["work_queue_id"],
+        "name": dep["name"],
+        "schedule": dep["schedule"],
+        "schedules": dep["schedules"],
+        "parameters": dep["parameters"],
+        "parameter_schema": dep["parameter_schema"],
+        "concurrency_limit": dep["concurrency_limit"],
+        "collision_strategy": dep["collision_strategy"],
+        "paused": paused,
+    });
+    let updated = client
+        .request_json(Method::POST, "/api/v1/deployments", Some(&body))
+        .await?;
+    print_output(&updated, api.json);
+    Ok(())
+}
+
+async fn set_work_queue_paused(api: &ApiOpts, id: &str, paused: bool) -> Result<()> {
+    let client = api.client();
+    let fetched = client
+        .request_json(
+            Method::GET,
+            &format!("/api/v1/work-queues/{}", encode_path_segment(id)),
+            None,
+        )
+        .await?;
+    let q = &fetched["work_queue"];
+    let pool_id = q["work_pool_id"].as_str().ok_or_else(|| {
+        RustflowError::Internal("work_queue response missing work_pool_id".to_string())
+    })?;
+    let body = json!({
+        "name": q["name"],
+        "priority": q["priority"],
+        "concurrency_limit": q["concurrency_limit"],
+        "paused": paused,
+        "description": q["description"],
+    });
+    let updated = client
+        .request_json(
+            Method::POST,
+            &format!("/api/v1/work-pools/{}/queues", encode_path_segment(pool_id)),
+            Some(&body),
+        )
+        .await?;
+    print_output(&updated, api.json);
+    Ok(())
 }
 
 async fn set_work_pool_paused(api: &ApiOpts, name: &str, paused: bool) -> Result<()> {
@@ -768,6 +921,20 @@ async fn run() -> Result<()> {
                 print_output(&res, api.json);
                 Ok(())
             }
+            DeploymentCommands::Pause { id, api } => set_deployment_paused(&api, &id, true).await,
+            DeploymentCommands::Resume { id, api } => set_deployment_paused(&api, &id, false).await,
+            DeploymentCommands::Delete { id, api } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::DELETE,
+                        &format!("/api/v1/deployments/{}", encode_path_segment(&id)),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
         },
         Commands::WorkPool { command } => match command {
             WorkPoolCommands::List { api } => {
@@ -806,6 +973,69 @@ async fn run() -> Result<()> {
             WorkPoolCommands::Pause { name, api } => set_work_pool_paused(&api, &name, true).await,
             WorkPoolCommands::Resume { name, api } => {
                 set_work_pool_paused(&api, &name, false).await
+            }
+        },
+        Commands::WorkQueue { command } => match command {
+            WorkQueueCommands::List { pool, api } => {
+                let pool_id = resolve_work_pool_id(&api, &pool).await?;
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::GET,
+                        &format!(
+                            "/api/v1/work-pools/{}/queues",
+                            encode_path_segment(&pool_id)
+                        ),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            WorkQueueCommands::Create {
+                pool,
+                name,
+                priority,
+                concurrency_limit,
+                paused,
+                description,
+                api,
+            } => {
+                let pool_id = resolve_work_pool_id(&api, &pool).await?;
+                let body = json!({
+                    "name": name,
+                    "priority": priority,
+                    "concurrency_limit": concurrency_limit,
+                    "paused": paused,
+                    "description": description,
+                });
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::POST,
+                        &format!(
+                            "/api/v1/work-pools/{}/queues",
+                            encode_path_segment(&pool_id)
+                        ),
+                        Some(&body),
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            WorkQueueCommands::Pause { id, api } => set_work_queue_paused(&api, &id, true).await,
+            WorkQueueCommands::Resume { id, api } => set_work_queue_paused(&api, &id, false).await,
+            WorkQueueCommands::Delete { id, api } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::DELETE,
+                        &format!("/api/v1/work-queues/{}", encode_path_segment(&id)),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
             }
         },
         Commands::Concurrency { command } => match command {

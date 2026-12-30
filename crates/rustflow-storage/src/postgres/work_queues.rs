@@ -1,0 +1,135 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use rustflow_core::{
+    Result, RustflowError, UpsertWorkQueue, WorkPoolId, WorkQueue, WorkQueueId, now_utc,
+};
+use sqlx::Row;
+use sqlx::postgres::PgRow;
+use uuid::Uuid;
+
+use super::{PostgresStorage, map_pg_err};
+use crate::traits::WorkQueueRepo;
+
+fn row_to_work_queue(row: &PgRow) -> WorkQueue {
+    WorkQueue {
+        id: WorkQueueId::from_uuid(row.get::<Uuid, _>("id")),
+        work_pool_id: WorkPoolId::from_uuid(row.get::<Uuid, _>("work_pool_id")),
+        name: row.get("name"),
+        priority: row.get("priority"),
+        concurrency_limit: row.get("concurrency_limit"),
+        paused: row.get("paused"),
+        description: row.get("description"),
+        created_at: row.get::<DateTime<Utc>, _>("created_at"),
+        updated_at: row.get::<DateTime<Utc>, _>("updated_at"),
+    }
+}
+
+#[async_trait]
+impl WorkQueueRepo for PostgresStorage {
+    async fn upsert_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue> {
+        let name = cmd.name.trim();
+        if name.is_empty() {
+            return Err(RustflowError::InvalidInput(
+                "work queue name must not be empty".to_string(),
+            ));
+        }
+        if cmd.priority < 1 {
+            return Err(RustflowError::InvalidInput(
+                "work queue priority must be >= 1".to_string(),
+            ));
+        }
+        if cmd.concurrency_limit.is_some_and(|n| n < 0) {
+            return Err(RustflowError::InvalidInput(
+                "work queue concurrency_limit must be >= 0".to_string(),
+            ));
+        }
+
+        let now = now_utc();
+        let id = WorkQueueId::new().into_uuid();
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO work_queues (
+                id, work_pool_id, name, priority, concurrency_limit, paused, description, created_at, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+            ON CONFLICT (work_pool_id, name) DO UPDATE SET
+                priority = EXCLUDED.priority,
+                concurrency_limit = EXCLUDED.concurrency_limit,
+                paused = EXCLUDED.paused,
+                description = EXCLUDED.description,
+                updated_at = EXCLUDED.updated_at
+            RETURNING id, work_pool_id, name, priority, concurrency_limit, paused, description, created_at, updated_at
+            "#,
+        )
+        .bind(id)
+        .bind(cmd.work_pool_id.into_uuid())
+        .bind(name)
+        .bind(cmd.priority)
+        .bind(cmd.concurrency_limit)
+        .bind(cmd.paused)
+        .bind(&cmd.description)
+        .bind(now)
+        .fetch_one(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(row_to_work_queue(&row))
+    }
+
+    async fn get_work_queue(&self, id: WorkQueueId) -> Result<WorkQueue> {
+        let row = sqlx::query(
+            "SELECT id, work_pool_id, name, priority, concurrency_limit, paused, description, created_at, updated_at FROM work_queues WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        match row {
+            Some(row) => Ok(row_to_work_queue(&row)),
+            None => Err(RustflowError::NotFound {
+                entity: "work_queue",
+                id: id.to_string(),
+            }),
+        }
+    }
+
+    async fn get_work_queue_by_name(
+        &self,
+        work_pool_id: WorkPoolId,
+        name: &str,
+    ) -> Result<Option<WorkQueue>> {
+        let row = sqlx::query(
+            "SELECT id, work_pool_id, name, priority, concurrency_limit, paused, description, created_at, updated_at FROM work_queues WHERE work_pool_id = $1 AND name = $2",
+        )
+        .bind(work_pool_id.into_uuid())
+        .bind(name)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(row.as_ref().map(row_to_work_queue))
+    }
+
+    async fn list_work_queues_by_pool(&self, work_pool_id: WorkPoolId) -> Result<Vec<WorkQueue>> {
+        let rows = sqlx::query(
+            "SELECT id, work_pool_id, name, priority, concurrency_limit, paused, description, created_at, updated_at FROM work_queues WHERE work_pool_id = $1 ORDER BY priority ASC, name ASC",
+        )
+        .bind(work_pool_id.into_uuid())
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(rows.iter().map(row_to_work_queue).collect())
+    }
+
+    async fn delete_work_queue(&self, id: WorkQueueId) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM work_queues WHERE id = $1")
+            .bind(id.into_uuid())
+            .execute(self.pool())
+            .await
+            .map_err(map_pg_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+}

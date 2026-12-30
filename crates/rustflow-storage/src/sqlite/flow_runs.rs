@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -5,7 +6,7 @@ use chrono::{DateTime, Utc};
 use rustflow_core::{
     ApplyFlowRunState, CreateFlowRun, DeploymentId, FlowId, FlowRun, FlowRunFilter, FlowRunId,
     Pagination, Result, RunKind, RustflowError, StateTransition, StateTransitionId, StateType,
-    TaskRunId, WorkPoolId, now_utc,
+    TaskRunId, WorkPoolId, WorkQueueId, now_utc,
 };
 use sea_query::{Expr, ExprTrait, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -40,6 +41,8 @@ fn row_to_flow_run(row: &SqliteRow) -> Result<FlowRun> {
             .map(DeploymentId::from_uuid),
         work_pool_id: opt_uuid(row.get("work_pool_id"), "flow_runs.work_pool_id")?
             .map(WorkPoolId::from_uuid),
+        work_queue_id: opt_uuid(row.get("work_queue_id"), "flow_runs.work_queue_id")?
+            .map(WorkQueueId::from_uuid),
         parent_task_run_id: opt_uuid(
             row.get("parent_task_run_id"),
             "flow_runs.parent_task_run_id",
@@ -109,7 +112,7 @@ impl FlowRunRepo for SqliteStorage {
             let existing = sqlx::query(
                 r#"
                 SELECT
-                    id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
+                    id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
                     name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 FROM flow_runs
@@ -139,13 +142,13 @@ impl FlowRunRepo for SqliteStorage {
         let row = sqlx::query(
             r#"
             INSERT INTO flow_runs (
-                id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?18)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 1, ?19, ?19)
             RETURNING
-                id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             "#,
@@ -154,6 +157,7 @@ impl FlowRunRepo for SqliteStorage {
         .bind(encode_uuid(cmd.flow_id.into_uuid()))
         .bind(cmd.deployment_id.map(|v| encode_uuid(v.into_uuid())))
         .bind(cmd.work_pool_id.map(|v| encode_uuid(v.into_uuid())))
+        .bind(cmd.work_queue_id.map(|v| encode_uuid(v.into_uuid())))
         .bind(cmd.parent_task_run_id.map(|v| encode_uuid(v.into_uuid())))
         .bind(cmd.root_flow_run_id.map(|v| encode_uuid(v.into_uuid())))
         .bind(&cmd.name)
@@ -198,7 +202,7 @@ impl FlowRunRepo for SqliteStorage {
         let row = sqlx::query(
             r#"
             SELECT
-                id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
@@ -230,6 +234,7 @@ impl FlowRunRepo for SqliteStorage {
             FlowRunsCol::FlowId,
             FlowRunsCol::DeploymentId,
             FlowRunsCol::WorkPoolId,
+            FlowRunsCol::WorkQueueId,
             FlowRunsCol::ParentTaskRunId,
             FlowRunsCol::RootFlowRunId,
             FlowRunsCol::Name,
@@ -252,9 +257,19 @@ impl FlowRunRepo for SqliteStorage {
         if let Some(flow_id) = filter.flow_id {
             stmt.and_where(Expr::col(FlowRunsCol::FlowId).eq(encode_uuid(flow_id.into_uuid())));
         }
+        if let Some(deployment_id) = filter.deployment_id {
+            stmt.and_where(
+                Expr::col(FlowRunsCol::DeploymentId).eq(encode_uuid(deployment_id.into_uuid())),
+            );
+        }
         if let Some(work_pool_id) = filter.work_pool_id {
             stmt.and_where(
                 Expr::col(FlowRunsCol::WorkPoolId).eq(encode_uuid(work_pool_id.into_uuid())),
+            );
+        }
+        if let Some(work_queue_id) = filter.work_queue_id {
+            stmt.and_where(
+                Expr::col(FlowRunsCol::WorkQueueId).eq(encode_uuid(work_queue_id.into_uuid())),
             );
         }
         if let Some(root_flow_run_id) = filter.root_flow_run_id {
@@ -346,7 +361,7 @@ impl FlowRunRepo for SqliteStorage {
                 updated_at = ?9
             WHERE id = ?10 AND version = ?11
             RETURNING
-                id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             "#,
@@ -420,6 +435,29 @@ impl FlowRunRepo for SqliteStorage {
         rows.iter().map(row_to_transition).collect()
     }
 
+    async fn list_active_runs_by_deployment(
+        &self,
+        deployment_id: DeploymentId,
+    ) -> Result<Vec<FlowRun>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
+                idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
+            FROM flow_runs
+            WHERE deployment_id = ?1 AND state_type IN ('pending', 'running')
+            ORDER BY created_at ASC, id ASC
+            "#,
+        )
+        .bind(encode_uuid(deployment_id.into_uuid()))
+        .fetch_all(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_flow_run).collect()
+    }
+
     async fn claim_pending_flow_runs(
         &self,
         work_pool_id: WorkPoolId,
@@ -435,69 +473,157 @@ impl FlowRunRepo for SqliteStorage {
         let committed_us = encode_ts(now_utc());
         let pool_id_str = encode_uuid(work_pool_id.into_uuid());
 
-        let candidate_rows = sqlx::query(
-            r#"
-            SELECT id
-            FROM flow_runs
-            WHERE work_pool_id = ?1
-              AND state_type = 'scheduled'
-              AND (scheduled_start_time IS NULL OR scheduled_start_time <= ?2)
-            ORDER BY COALESCE(scheduled_start_time, created_at) ASC, id ASC
-            LIMIT ?3
-            "#,
+        let queue_rows =
+            sqlx::query("SELECT id, concurrency_limit FROM work_queues WHERE work_pool_id = ?1")
+                .bind(&pool_id_str)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_err)?;
+        let mut queue_limits: HashMap<String, i64> = HashMap::new();
+        for row in queue_rows {
+            if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
+                queue_limits.insert(row.get::<String, _>("id"), cap);
+            }
+        }
+
+        let dep_rows = sqlx::query(
+            "SELECT id, concurrency_limit FROM deployments WHERE work_pool_id = ?1 AND concurrency_limit IS NOT NULL",
         )
         .bind(&pool_id_str)
-        .bind(cutoff_us)
-        .bind(i64::from(limit))
         .fetch_all(&mut *tx)
         .await
         .map_err(map_sqlx_err)?;
-
-        if candidate_rows.is_empty() {
-            tx.commit().await.map_err(map_sqlx_err)?;
-            return Ok(Vec::new());
+        let mut dep_limits: HashMap<String, i64> = HashMap::new();
+        for row in dep_rows {
+            if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
+                dep_limits.insert(row.get::<String, _>("id"), cap);
+            }
         }
 
-        let mut claimed = Vec::with_capacity(candidate_rows.len());
-        for candidate in candidate_rows {
-            let id_str: String = candidate.get("id");
-            let updated = sqlx::query(
+        let mut queue_active: HashMap<String, i64> = HashMap::new();
+        let mut dep_active: HashMap<String, i64> = HashMap::new();
+        if !queue_limits.is_empty() || !dep_limits.is_empty() {
+            let active_rows = sqlx::query(
+                "SELECT work_queue_id, deployment_id FROM flow_runs WHERE work_pool_id = ?1 AND state_type IN ('pending', 'running')",
+            )
+            .bind(&pool_id_str)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+            for row in active_rows {
+                if let Some(qid) = row.get::<Option<String>, _>("work_queue_id") {
+                    *queue_active.entry(qid).or_insert(0) += 1;
+                }
+                if let Some(did) = row.get::<Option<String>, _>("deployment_id") {
+                    *dep_active.entry(did).or_insert(0) += 1;
+                }
+            }
+        }
+
+        let page_size = std::cmp::max(i64::from(limit) * 16, 128);
+        let mut offset = 0i64;
+        let mut claimed = Vec::with_capacity(limit as usize);
+
+        while claimed.len() < limit as usize {
+            let candidate_rows = sqlx::query(
                 r#"
-                UPDATE flow_runs
-                SET state_type = 'pending',
-                    state_name = 'Pending',
-                    state_message = 'claimed by worker pool',
-                    version = version + 1,
-                    updated_at = ?1
-                WHERE id = ?2 AND state_type = 'scheduled'
-                RETURNING
-                    id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
-                    idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
+                SELECT fr.id, fr.work_queue_id, fr.deployment_id
+                FROM flow_runs fr
+                LEFT JOIN work_queues q ON q.id = fr.work_queue_id
+                WHERE fr.work_pool_id = ?1
+                  AND fr.state_type = 'scheduled'
+                  AND (fr.scheduled_start_time IS NULL OR fr.scheduled_start_time <= ?2)
+                  AND (q.id IS NULL OR q.paused = 0)
+                ORDER BY COALESCE(q.priority, 1000) ASC, COALESCE(fr.scheduled_start_time, fr.created_at) ASC, fr.id ASC
+                LIMIT ?3 OFFSET ?4
                 "#,
             )
-            .bind(committed_us)
-            .bind(&id_str)
-            .fetch_optional(&mut *tx)
+            .bind(&pool_id_str)
+            .bind(cutoff_us)
+            .bind(page_size)
+            .bind(offset)
+            .fetch_all(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
 
-            if let Some(row) = updated {
-                sqlx::query(
+            if candidate_rows.is_empty() {
+                break;
+            }
+            let fetched = candidate_rows.len();
+            let mut skipped_in_page = 0i64;
+
+            for candidate in candidate_rows {
+                if claimed.len() >= limit as usize {
+                    break;
+                }
+                let id_str: String = candidate.get("id");
+                let qid: Option<String> = candidate.get("work_queue_id");
+                let did: Option<String> = candidate.get("deployment_id");
+
+                if let Some(ref q) = qid
+                    && let Some(&cap) = queue_limits.get(q)
+                    && *queue_active.get(q).unwrap_or(&0) >= cap
+                {
+                    skipped_in_page += 1;
+                    continue;
+                }
+                if let Some(ref d) = did
+                    && let Some(&cap) = dep_limits.get(d)
+                    && *dep_active.get(d).unwrap_or(&0) >= cap
+                {
+                    skipped_in_page += 1;
+                    continue;
+                }
+
+                let updated = sqlx::query(
                     r#"
-                    INSERT INTO state_transitions (id, run_kind, run_id, from_state, to_state, state_name, reason, details_json, occurred_at)
-                    VALUES (?1, 'flow', ?2, 'scheduled', 'pending', 'Pending', 'claimed by worker pool', '{}', ?3)
+                    UPDATE flow_runs
+                    SET state_type = 'pending',
+                        state_name = 'Pending',
+                        state_message = 'claimed by worker pool',
+                        version = version + 1,
+                        updated_at = ?1
+                    WHERE id = ?2 AND state_type = 'scheduled'
+                    RETURNING
+                        id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                        name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
+                        idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                     "#,
                 )
-                .bind(encode_uuid(StateTransitionId::new().into_uuid()))
-                .bind(&id_str)
                 .bind(committed_us)
-                .execute(&mut *tx)
+                .bind(&id_str)
+                .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_sqlx_err)?;
 
-                claimed.push(row_to_flow_run(&row)?);
+                if let Some(row) = updated {
+                    sqlx::query(
+                        r#"
+                        INSERT INTO state_transitions (id, run_kind, run_id, from_state, to_state, state_name, reason, details_json, occurred_at)
+                        VALUES (?1, 'flow', ?2, 'scheduled', 'pending', 'Pending', 'claimed by worker pool', '{}', ?3)
+                        "#,
+                    )
+                    .bind(encode_uuid(StateTransitionId::new().into_uuid()))
+                    .bind(&id_str)
+                    .bind(committed_us)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_err)?;
+
+                    if let Some(q) = qid {
+                        *queue_active.entry(q).or_insert(0) += 1;
+                    }
+                    if let Some(d) = did {
+                        *dep_active.entry(d).or_insert(0) += 1;
+                    }
+                    claimed.push(row_to_flow_run(&row)?);
+                }
             }
+
+            if fetched < page_size as usize {
+                break;
+            }
+            offset += skipped_in_page;
         }
 
         tx.commit().await.map_err(map_sqlx_err)?;

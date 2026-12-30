@@ -270,21 +270,21 @@ impl ActionExecutor for DefaultActionExecutor {
                     .deployments()
                     .get_deployment(*deployment_id)
                     .await?;
-                let merged_params = if parameters.is_null()
-                    || parameters
-                        .as_object()
-                        .is_some_and(serde_json::Map::is_empty)
-                {
-                    dep.parameters.clone()
-                } else {
-                    parameters.clone()
-                };
+                let merged_params = rustflow_core::merge_parameters(
+                    &dep.parameters,
+                    (!parameters.is_null()
+                        && !parameters
+                            .as_object()
+                            .is_some_and(serde_json::Map::is_empty))
+                    .then_some(parameters),
+                );
                 let prefix = name_prefix.as_deref().unwrap_or(&ctx.automation_name);
                 let run_name = format!("{prefix}-{}", dep.name);
                 let cmd = CreateFlowRun {
                     flow_id: dep.flow_id,
                     deployment_id: Some(dep.id),
                     work_pool_id: dep.work_pool_id,
+                    work_queue_id: dep.work_queue_id,
                     parent_task_run_id: None,
                     root_flow_run_id: None,
                     name: run_name,

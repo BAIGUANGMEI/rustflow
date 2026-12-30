@@ -8,8 +8,8 @@ use rustflow_core::{
     CreateTaskRun, Deployment, DeploymentId, Event, EventFilter, Flow, FlowId, FlowRun,
     FlowRunFilter, FlowRunId, LeaseId, LogEntry, Pagination, ReapLeasesSummary, RegisterWorker,
     Result, RunKind, StateTransition, TaskRun, TaskRunId, UpsertAutomation, UpsertConcurrencyLimit,
-    UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool, Variable, WorkPool, WorkPoolId,
-    Worker, WorkerId,
+    UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool, UpsertWorkQueue, Variable,
+    WorkPool, WorkPoolId, WorkQueue, WorkQueueId, Worker, WorkerId,
 };
 use uuid::Uuid;
 
@@ -30,6 +30,9 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
 
     /// Work pool repository.
     fn work_pools(&self) -> &dyn WorkPoolRepo;
+
+    /// Work queue repository scoped to work pools.
+    fn work_queues(&self) -> &dyn WorkQueueRepo;
 
     /// Flow run lifecycle & atomic claiming repository.
     fn flow_runs(&self) -> &dyn FlowRunRepo;
@@ -91,6 +94,29 @@ pub trait WorkPoolRepo: Send + Sync {
     async fn list_work_pools(&self, pagination: Pagination) -> Result<Vec<WorkPool>>;
 }
 
+/// Priority/concurrency-limited work queue persistence scoped to a work pool.
+#[async_trait]
+pub trait WorkQueueRepo: Send + Sync {
+    /// Creates or updates a work queue keyed by `(work_pool_id, name)`.
+    async fn upsert_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue>;
+
+    /// Retrieves a work queue by its primary identifier.
+    async fn get_work_queue(&self, id: WorkQueueId) -> Result<WorkQueue>;
+
+    /// Retrieves a work queue by `(work_pool_id, name)`.
+    async fn get_work_queue_by_name(
+        &self,
+        work_pool_id: WorkPoolId,
+        name: &str,
+    ) -> Result<Option<WorkQueue>>;
+
+    /// Lists work queues belonging to `work_pool_id` ordered by `(priority ASC, name ASC)`.
+    async fn list_work_queues_by_pool(&self, work_pool_id: WorkPoolId) -> Result<Vec<WorkQueue>>;
+
+    /// Deletes a work queue by ID. Returns `true` if a row was deleted.
+    async fn delete_work_queue(&self, id: WorkQueueId) -> Result<bool>;
+}
+
 /// Flow run persistence, atomic CAS transitions, and worker claiming.
 #[async_trait]
 pub trait FlowRunRepo: Send + Sync {
@@ -117,6 +143,12 @@ pub trait FlowRunRepo: Send + Sync {
         run_kind: RunKind,
         run_id: Uuid,
     ) -> Result<Vec<StateTransition>>;
+
+    /// Lists active (`pending` or `running`) flow runs belonging to a deployment, ordered oldest first.
+    async fn list_active_runs_by_deployment(
+        &self,
+        deployment_id: DeploymentId,
+    ) -> Result<Vec<FlowRun>>;
 
     /// Atomically claims up to `limit` ready `Scheduled` flow runs belonging to
     /// `work_pool_id`, transitioning them to `Pending` without duplicate assignment.
@@ -183,6 +215,9 @@ pub trait DeploymentRepo: Send + Sync {
 
     /// Lists unpaused deployments that define a schedule.
     async fn list_active_scheduled_deployments(&self) -> Result<Vec<Deployment>>;
+
+    /// Deletes a deployment by ID. Returns `true` if a row was deleted.
+    async fn delete_deployment(&self, id: DeploymentId) -> Result<bool>;
 }
 
 /// Worker registration and heartbeat tracking.

@@ -104,6 +104,10 @@ define_id!(
     WorkPoolId
 );
 define_id!(
+    /// Identifier for a priority/rate-limited queue inside a work pool.
+    WorkQueueId
+);
+define_id!(
     /// Identifier for a worker agent registered to a work pool.
     WorkerId
 );

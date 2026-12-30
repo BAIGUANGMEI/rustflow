@@ -14,7 +14,39 @@ use super::SqliteStorage;
 use super::codec::{decode_ts, decode_uuid, encode_ts, encode_uuid, map_sqlx_err};
 use crate::traits::LeaseRepo;
 
+fn decayed_slots(
+    decay_slots: f64,
+    rate: f64,
+    last_decay_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> f64 {
+    let anchor = last_decay_at.unwrap_or(updated_at);
+    let elapsed_secs = (now - anchor).num_microseconds().unwrap_or(0).max(0) as f64 / 1_000_000.0;
+    (decay_slots - elapsed_secs * rate).max(0.0)
+}
+
 fn row_to_limit(row: &SqliteRow) -> Result<ConcurrencyLimit> {
+    let slot_decay_per_second: f64 = row.get("slot_decay_per_second");
+    let updated_at = decode_ts(row.get("updated_at"), "concurrency_limits.updated_at")?;
+    let active_slots = if slot_decay_per_second > 0.0 {
+        let decay_slots: f64 = row.get("decay_slots");
+        let last_decay_at = row
+            .get::<Option<i64>, _>("last_decay_at")
+            .map(|v| decode_ts(v, "concurrency_limits.last_decay_at"))
+            .transpose()?;
+        decayed_slots(
+            decay_slots,
+            slot_decay_per_second,
+            last_decay_at,
+            updated_at,
+            now_utc(),
+        )
+        .ceil() as i64
+    } else {
+        row.get("active_slots")
+    };
+
     Ok(ConcurrencyLimit {
         id: ConcurrencyLimitId::from_uuid(decode_uuid(
             &row.get::<String, _>("id"),
@@ -22,11 +54,11 @@ fn row_to_limit(row: &SqliteRow) -> Result<ConcurrencyLimit> {
         )?),
         tag: row.get("tag"),
         max_slots: row.get("max_slots"),
-        active_slots: row.get("active_slots"),
-        slot_decay_per_second: row.get("slot_decay_per_second"),
+        active_slots,
+        slot_decay_per_second,
         active: row.get::<i64, _>("active") != 0,
         created_at: decode_ts(row.get("created_at"), "concurrency_limits.created_at")?,
-        updated_at: decode_ts(row.get("updated_at"), "concurrency_limits.updated_at")?,
+        updated_at,
     })
 }
 
@@ -58,20 +90,35 @@ impl LeaseRepo for SqliteStorage {
                 "max_slots must be >= 0".to_string(),
             ));
         }
+        if !cmd.slot_decay_per_second.is_finite() || cmd.slot_decay_per_second < 0.0 {
+            return Err(RustflowError::InvalidInput(
+                "slot_decay_per_second must be finite and >= 0".to_string(),
+            ));
+        }
 
         let now = encode_ts(now_utc());
         let id = encode_uuid(ConcurrencyLimitId::new().into_uuid());
 
         let row = sqlx::query(
             r#"
-            INSERT INTO concurrency_limits (id, tag, max_slots, active_slots, slot_decay_per_second, active, created_at, updated_at)
-            VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?6)
+            INSERT INTO concurrency_limits (id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at)
+            VALUES (?1, ?2, ?3, 0, ?4, 0.0, NULL, ?5, ?6, ?6)
             ON CONFLICT (tag) DO UPDATE SET
                 max_slots = excluded.max_slots,
+                decay_slots = CASE
+                    WHEN concurrency_limits.slot_decay_per_second <= 0.0 AND excluded.slot_decay_per_second > 0.0
+                    THEN CAST(concurrency_limits.active_slots AS REAL)
+                    ELSE concurrency_limits.decay_slots
+                END,
+                last_decay_at = CASE
+                    WHEN concurrency_limits.slot_decay_per_second <= 0.0 AND excluded.slot_decay_per_second > 0.0
+                    THEN excluded.updated_at
+                    ELSE concurrency_limits.last_decay_at
+                END,
                 slot_decay_per_second = excluded.slot_decay_per_second,
                 active = excluded.active,
                 updated_at = excluded.updated_at
-            RETURNING id, tag, max_slots, active_slots, slot_decay_per_second, active, created_at, updated_at
+            RETURNING id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at
             "#,
         )
         .bind(id)
@@ -89,7 +136,7 @@ impl LeaseRepo for SqliteStorage {
 
     async fn get_concurrency_limit_by_tag(&self, tag: &str) -> Result<Option<ConcurrencyLimit>> {
         let row = sqlx::query(
-            "SELECT id, tag, max_slots, active_slots, slot_decay_per_second, active, created_at, updated_at FROM concurrency_limits WHERE tag = ?1",
+            "SELECT id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at FROM concurrency_limits WHERE tag = ?1",
         )
         .bind(tag)
         .fetch_optional(self.read_pool())
@@ -104,7 +151,7 @@ impl LeaseRepo for SqliteStorage {
         pagination: Pagination,
     ) -> Result<Vec<ConcurrencyLimit>> {
         let rows = sqlx::query(
-            "SELECT id, tag, max_slots, active_slots, slot_decay_per_second, active, created_at, updated_at FROM concurrency_limits ORDER BY tag ASC LIMIT ?1 OFFSET ?2",
+            "SELECT id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at FROM concurrency_limits ORDER BY tag ASC LIMIT ?1 OFFSET ?2",
         )
         .bind(i64::from(pagination.limit))
         .bind(i64::from(pagination.offset))
@@ -134,7 +181,7 @@ impl LeaseRepo for SqliteStorage {
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
 
         let limit_row = sqlx::query(
-            "SELECT id, max_slots, active_slots, active FROM concurrency_limits WHERE tag = ?1",
+            "SELECT id, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, updated_at, active FROM concurrency_limits WHERE tag = ?1",
         )
         .bind(&req.tag)
         .fetch_optional(&mut *tx)
@@ -155,14 +202,35 @@ impl LeaseRepo for SqliteStorage {
         let limit_id_str: String = limit_row.get("id");
         let max_slots: i64 = limit_row.get("max_slots");
         let active_slots: i64 = limit_row.get("active_slots");
+        let decay_rate: f64 = limit_row.get("slot_decay_per_second");
 
-        if active_slots + req.slots > max_slots {
-            tx.commit().await.map_err(map_sqlx_err)?;
-            return Ok(AcquireLeaseOutcome::Exhausted {
-                active_slots,
-                max_slots,
-            });
-        }
+        let next_decay_state = if decay_rate > 0.0 {
+            let decay_slots: f64 = limit_row.get("decay_slots");
+            let updated_at =
+                decode_ts(limit_row.get("updated_at"), "concurrency_limits.updated_at")?;
+            let last_decay_at = limit_row
+                .get::<Option<i64>, _>("last_decay_at")
+                .map(|v| decode_ts(v, "concurrency_limits.last_decay_at"))
+                .transpose()?;
+            let effective = decayed_slots(decay_slots, decay_rate, last_decay_at, updated_at, now);
+            if effective + (req.slots as f64) > (max_slots as f64) + 1e-9 {
+                tx.commit().await.map_err(map_sqlx_err)?;
+                return Ok(AcquireLeaseOutcome::Exhausted {
+                    active_slots: effective.ceil() as i64,
+                    max_slots,
+                });
+            }
+            Some(effective + (req.slots as f64))
+        } else {
+            if active_slots + req.slots > max_slots {
+                tx.commit().await.map_err(map_sqlx_err)?;
+                return Ok(AcquireLeaseOutcome::Exhausted {
+                    active_slots,
+                    max_slots,
+                });
+            }
+            None
+        };
 
         let lease_id_str = encode_uuid(LeaseId::new().into_uuid());
         let acquired_at = encode_ts(now);
@@ -185,15 +253,28 @@ impl LeaseRepo for SqliteStorage {
         .await
         .map_err(map_sqlx_err)?;
 
-        sqlx::query(
-            "UPDATE concurrency_limits SET active_slots = active_slots + ?1, updated_at = ?2 WHERE id = ?3",
-        )
-        .bind(req.slots)
-        .bind(acquired_at)
-        .bind(&limit_id_str)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_sqlx_err)?;
+        if let Some(new_decay) = next_decay_state {
+            sqlx::query(
+                "UPDATE concurrency_limits SET active_slots = ?1, decay_slots = ?2, last_decay_at = ?3, updated_at = ?3 WHERE id = ?4",
+            )
+            .bind(new_decay.ceil() as i64)
+            .bind(new_decay)
+            .bind(acquired_at)
+            .bind(&limit_id_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        } else {
+            sqlx::query(
+                "UPDATE concurrency_limits SET active_slots = active_slots + ?1, updated_at = ?2 WHERE id = ?3",
+            )
+            .bind(req.slots)
+            .bind(acquired_at)
+            .bind(&limit_id_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        }
 
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(AcquireLeaseOutcome::Acquired(row_to_lease(&lease_row)?))
@@ -276,7 +357,7 @@ impl LeaseRepo for SqliteStorage {
         let now = encode_ts(now_utc());
 
         sqlx::query(
-            "UPDATE concurrency_limits SET active_slots = MAX(0, active_slots - ?1), updated_at = ?2 WHERE id = ?3",
+            "UPDATE concurrency_limits SET active_slots = MAX(0, active_slots - ?1), updated_at = ?2 WHERE id = ?3 AND slot_decay_per_second <= 0.0",
         )
         .bind(slots)
         .bind(now)
@@ -313,7 +394,7 @@ impl LeaseRepo for SqliteStorage {
 
         for (limit_id, slots) in released_by_limit {
             sqlx::query(
-                "UPDATE concurrency_limits SET active_slots = MAX(0, active_slots - ?1), updated_at = ?2 WHERE id = ?3",
+                "UPDATE concurrency_limits SET active_slots = MAX(0, active_slots - ?1), updated_at = ?2 WHERE id = ?3 AND slot_decay_per_second <= 0.0",
             )
             .bind(slots)
             .bind(now_us)

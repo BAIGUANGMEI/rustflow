@@ -466,6 +466,7 @@
     deployments: [],
     pools: [],
     workersByPool: {},
+    queuesByPool: {},
     limits: [],
     automations: [],
     variables: [],
@@ -854,17 +855,30 @@
         state.liveEvents = eventsRes.events.slice(0, 250);
       }
 
-      const workerEntries = await Promise.all(
-        state.pools.map(async (p) => {
-          try {
-            const w = await apiFetch(`/api/v1/work-pools/${encodeURIComponent(p.id)}/workers`);
-            return [p.id, w.workers || []];
-          } catch {
-            return [p.id, []];
-          }
-        })
-      );
+      const [workerEntries, queueEntries] = await Promise.all([
+        Promise.all(
+          state.pools.map(async (p) => {
+            try {
+              const w = await apiFetch(`/api/v1/work-pools/${encodeURIComponent(p.id)}/workers`);
+              return [p.id, w.workers || []];
+            } catch {
+              return [p.id, []];
+            }
+          })
+        ),
+        Promise.all(
+          state.pools.map(async (p) => {
+            try {
+              const q = await apiFetch(`/api/v1/work-pools/${encodeURIComponent(p.id)}/queues`);
+              return [p.id, q.work_queues || []];
+            } catch {
+              return [p.id, []];
+            }
+          })
+        ),
+      ]);
       state.workersByPool = Object.fromEntries(workerEntries);
+      state.queuesByPool = Object.fromEntries(queueEntries);
 
       renderSidebar();
       renderMain();
@@ -1472,6 +1486,21 @@
       </div>`;
   }
 
+  function findQueueById(queueId) {
+    if (!queueId) return null;
+    for (const queues of Object.values(state.queuesByPool)) {
+      const hit = queues.find((q) => q.id === queueId);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function effectiveSchedules(dep) {
+    if (Array.isArray(dep?.schedules) && dep.schedules.length > 0) return dep.schedules;
+    if (dep?.schedule) return [dep.schedule];
+    return [];
+  }
+
   function renderDeploymentsView() {
     const depRows = state.deployments.length
       ? `<table class="data-table">
@@ -1488,16 +1517,28 @@
           </thead>
           <tbody>
             ${state.deployments
-              .map(
-                (d) => `
+              .map((d) => {
+                const q = findQueueById(d.work_queue_id);
+                const scheds = effectiveSchedules(d);
+                const capBadge = d.concurrency_limit
+                  ? `<div class="cell-secondary"><span class="badge badge-warn mono">cap=${escHtml(d.concurrency_limit)} · ${escHtml(d.collision_strategy || 'enqueue')}</span></div>`
+                  : '';
+                const schedHtml = scheds.length > 1
+                  ? `${formatSchedule(scheds[0])}<div class="cell-secondary"><span class="badge badge-info">+${scheds.length - 1} more (${scheds.length} total)</span></div>`
+                  : formatSchedule(scheds[0] || null);
+                return `
                 <tr>
                   <td>
                     <div class="cell-primary">${escHtml(d.name)}</div>
                     <div class="cell-secondary">${idChip(d.id)}</div>
+                    ${capBadge}
                   </td>
                   <td class="mono">${escHtml(flowLabel(d.flow_id))}</td>
-                  <td><span class="pill-tag">${escHtml(poolLabel(d.work_pool_id))}</span></td>
-                  <td>${formatSchedule(d.schedule)}</td>
+                  <td>
+                    <span class="pill-tag">${escHtml(poolLabel(d.work_pool_id))}</span>
+                    ${q ? `<div class="cell-secondary"><span class="badge badge-neutral mono">Q: ${escHtml(q.name)} (P${escHtml(q.priority)})</span></div>` : ''}
+                  </td>
+                  <td>${schedHtml}</td>
                   <td>
                     <button type="button" class="switch ${!d.paused ? 'on' : ''}" data-action="toggle-deployment" data-id="${escHtml(d.id)}" aria-label="Toggle active"></button>
                   </td>
@@ -1505,12 +1546,13 @@
                   <td>
                     <div class="row-actions">
                       <button type="button" class="btn btn-sm btn-primary" data-action="open-trigger-modal" data-id="${escHtml(d.id)}">${ICONS.play}<span>${escHtml(t('btn.run'))}</span></button>
-                      ${d.schedule ? `<button type="button" class="btn btn-sm btn-ghost" data-action="open-backfill-modal" data-id="${escHtml(d.id)}">${escHtml(t('btn.backfill'))}</button>` : ''}
+                      ${scheds.length > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-action="open-backfill-modal" data-id="${escHtml(d.id)}">${escHtml(t('btn.backfill'))}</button>` : ''}
                       <button type="button" class="btn btn-sm btn-ghost" data-action="open-dep-modal" data-id="${escHtml(d.id)}">${escHtml(t('btn.edit'))}</button>
+                      <button type="button" class="btn btn-sm btn-danger" data-action="delete-dep" data-id="${escHtml(d.id)}">Delete</button>
                     </div>
                   </td>
-                </tr>`
-              )
+                </tr>`;
+              })
               .join('')}
           </tbody>
         </table>`
@@ -1572,7 +1614,29 @@
           ${state.pools
             .map((p) => {
               const workers = state.workersByPool[p.id] || [];
+              const queues = state.queuesByPool[p.id] || [];
               const online = workers.filter((w) => w.status === 'online').length;
+              const queuesHtml = queues.length
+                ? `<div class="pool-workers-box">
+                    ${queues
+                      .map(
+                        (q) => `
+                        <div class="pool-worker-row" style="gap:8px">
+                          <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap">
+                            <span class="badge badge-info mono">P${escHtml(q.priority)}</span>
+                            <span class="mono truncate" style="font-weight:600">${escHtml(q.name)}</span>
+                            ${q.concurrency_limit !== null && q.concurrency_limit !== undefined ? `<span class="badge badge-neutral mono">cap=${escHtml(q.concurrency_limit)}</span>` : ''}
+                            ${q.paused ? `<span class="badge badge-warn">${escHtml(t('paused'))}</span>` : ''}
+                          </div>
+                          <div class="row-actions" style="flex-shrink:0">
+                            <button type="button" class="btn btn-sm btn-ghost" data-action="toggle-queue" data-id="${escHtml(q.id)}">${q.paused ? 'Resume' : 'Pause'}</button>
+                            <button type="button" class="btn btn-sm btn-danger" data-action="delete-queue" data-id="${escHtml(q.id)}">Delete</button>
+                          </div>
+                        </div>`
+                      )
+                      .join('')}
+                   </div>`
+                : `<div class="muted" style="font-size:12px">No work queues yet (runs use default priority P1000).</div>`;
               const workerHtml = workers.length
                 ? `<div class="pool-workers-box">
                     ${workers
@@ -1606,7 +1670,12 @@
                       <button type="button" class="btn btn-sm btn-ghost" data-action="open-pool-modal" data-id="${escHtml(p.id)}">${escHtml(t('btn.edit'))}</button>
                     </div>
                   </div>
-                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px">
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;margin-top:2px">
+                    <span class="text-secondary">Work Queues (${queues.length})</span>
+                    <button type="button" class="btn btn-sm btn-ghost" data-action="open-queue-modal" data-pool-id="${escHtml(p.id)}">+ Queue</button>
+                  </div>
+                  ${queuesHtml}
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;margin-top:4px">
                     <span class="text-secondary">${escHtml(t('workers'))}</span>
                     <span class="badge ${online > 0 ? 'badge-ok' : 'badge-neutral'} tnum">${online}/${workers.length} ${escHtml(t('online'))}</span>
                   </div>
@@ -2386,6 +2455,11 @@
             toast(t('invalidJson'), 'bad');
             return;
           }
+          const validationErrs = validateSchemaParamsClient(dep.parameter_schema, params);
+          if (validationErrs.length > 0) {
+            toast(`Validation failed: ${validationErrs[0]}`, 'bad');
+            return;
+          }
           try {
             const res = await apiFetch(`/api/v1/deployments/${encodeURIComponent(dep.id)}/backfill`, {
               method: 'POST',
@@ -2407,27 +2481,92 @@
     });
   }
 
+  function resolveSchemaProp(rawSpec) {
+    if (!rawSpec || typeof rawSpec !== 'object') return { type: 'string', nullable: false, enumVals: null };
+    let nullable = false;
+    let spec = rawSpec;
+    if (Array.isArray(rawSpec.anyOf)) {
+      nullable = rawSpec.anyOf.some((v) => v && v.type === 'null');
+      const nonNull = rawSpec.anyOf.find((v) => v && v.type !== 'null');
+      if (nonNull) spec = nonNull;
+    }
+    const enumVals = Array.isArray(spec.enum) ? spec.enum : null;
+    const type = Array.isArray(spec.type) ? (spec.type.find((x) => x !== 'null') || 'string') : (spec.type || 'string');
+    if (Array.isArray(spec.type) && spec.type.includes('null')) nullable = true;
+    return {
+      type,
+      nullable,
+      enumVals,
+      minimum: spec.minimum,
+      maximum: spec.maximum,
+      minLength: spec.minLength,
+      maxLength: spec.maxLength,
+    };
+  }
+
+  function validateSchemaParamsClient(schema, params) {
+    if (!schema || typeof schema !== 'object' || !schema.properties) return [];
+    const errs = [];
+    const required = Array.isArray(schema.required) ? schema.required : [];
+    for (const k of required) {
+      if (!(k in params) || params[k] === undefined || params[k] === '') {
+        errs.push(`missing required field: ${k}`);
+      }
+    }
+    for (const [k, rawSpec] of Object.entries(schema.properties)) {
+      if (!(k in params) || params[k] === undefined) continue;
+      const val = params[k];
+      const info = resolveSchemaProp(rawSpec);
+      if (val === null) {
+        if (!info.nullable) errs.push(`${k}: cannot be null`);
+        continue;
+      }
+      if (info.enumVals && !info.enumVals.some((candidate) => candidate === val)) {
+        errs.push(`${k}: must be one of [${info.enumVals.join(', ')}]`);
+      }
+      if (info.type === 'integer' && (typeof val !== 'number' || !Number.isInteger(val))) {
+        errs.push(`${k}: must be an integer`);
+      }
+      if ((info.type === 'integer' || info.type === 'number') && typeof val === 'number') {
+        if (info.minimum !== undefined && val < info.minimum) errs.push(`${k}: must be >= ${info.minimum}`);
+        if (info.maximum !== undefined && val > info.maximum) errs.push(`${k}: must be <= ${info.maximum}`);
+      }
+      if (info.type === 'string' && typeof val === 'string') {
+        if (info.minLength !== undefined && val.length < info.minLength) errs.push(`${k}: length must be >= ${info.minLength}`);
+        if (info.maxLength !== undefined && val.length > info.maxLength) errs.push(`${k}: length must be <= ${info.maxLength}`);
+      }
+    }
+    return errs;
+  }
+
   function openTriggerModal(depId) {
     const dep = state.deployments.find((d) => d.id === depId);
     if (!dep) return;
     const schemaProps = dep.parameter_schema && typeof dep.parameter_schema === 'object' ? dep.parameter_schema.properties || null : null;
+    const requiredSet = new Set(Array.isArray(dep.parameter_schema?.required) ? dep.parameter_schema.required : []);
     const hasSchema = schemaProps && Object.keys(schemaProps).length > 0;
     const schemaFormHtml = hasSchema
       ? `<div id="schemaFormWrap" class="form-grid">
           ${Object.entries(schemaProps)
-            .map(([k, spec]) => {
-              const defVal = dep.parameters?.[k] !== undefined ? dep.parameters[k] : spec.default;
-              const pType = spec.type || 'string';
-              if (pType === 'boolean') {
-                return `<div class="field"><label class="checkbox-row"><input type="checkbox" data-schema-key="${escHtml(k)}" data-schema-type="boolean" ${defVal ? 'checked' : ''} /><span>${escHtml(k)}</span></label></div>`;
+            .map(([k, rawSpec]) => {
+              const defVal = dep.parameters?.[k] !== undefined ? dep.parameters[k] : rawSpec?.default;
+              const info = resolveSchemaProp(rawSpec);
+              const reqMark = requiredSet.has(k) ? '<span style="color:var(--bad)"> *</span>' : '';
+              if (info.enumVals) {
+                return `<div class="field"><label>${escHtml(k)}${reqMark}</label><select class="select-control" data-schema-key="${escHtml(k)}" data-schema-type="enum">${info.nullable ? `<option value="" ${defVal == null ? 'selected' : ''}>(null)</option>` : ''}${info.enumVals.map((v) => `<option value="${escHtml(JSON.stringify(v))}" ${defVal === v ? 'selected' : ''}>${escHtml(String(v))}</option>`).join('')}</select></div>`;
               }
-              if (pType === 'integer' || pType === 'number') {
-                return `<div class="field"><label>${escHtml(k)} <span class="muted">(${escHtml(pType)})</span></label><input type="number" step="${pType === 'integer' ? '1' : 'any'}" class="input-control mono" data-schema-key="${escHtml(k)}" data-schema-type="${escHtml(pType)}" value="${escHtml(defVal ?? '')}" /></div>`;
+              if (info.type === 'boolean') {
+                return `<div class="field"><label class="checkbox-row"><input type="checkbox" data-schema-key="${escHtml(k)}" data-schema-type="boolean" ${defVal ? 'checked' : ''} /><span>${escHtml(k)}${reqMark}</span></label></div>`;
               }
-              if (pType === 'object' || pType === 'array') {
-                return `<div class="field full"><label>${escHtml(k)} <span class="muted">(JSON ${escHtml(pType)})</span></label><textarea class="textarea-control mono" rows="2" data-schema-key="${escHtml(k)}" data-schema-type="json">${escHtml(JSON.stringify(defVal ?? (pType === 'array' ? [] : {})))}</textarea></div>`;
+              if (info.type === 'integer' || info.type === 'number') {
+                const minAttr = info.minimum !== undefined ? `min="${escHtml(info.minimum)}"` : '';
+                const maxAttr = info.maximum !== undefined ? `max="${escHtml(info.maximum)}"` : '';
+                return `<div class="field"><label>${escHtml(k)}${reqMark} <span class="muted">(${escHtml(info.type)}${info.nullable ? '?' : ''})</span></label><input type="number" step="${info.type === 'integer' ? '1' : 'any'}" ${minAttr} ${maxAttr} class="input-control mono" data-schema-key="${escHtml(k)}" data-schema-type="${escHtml(info.type)}" data-nullable="${info.nullable ? '1' : '0'}" value="${escHtml(defVal ?? '')}" /></div>`;
               }
-              return `<div class="field"><label>${escHtml(k)}</label><input type="text" class="input-control" data-schema-key="${escHtml(k)}" data-schema-type="string" value="${escHtml(defVal ?? '')}" /></div>`;
+              if (info.type === 'object' || info.type === 'array') {
+                return `<div class="field full"><label>${escHtml(k)}${reqMark} <span class="muted">(JSON ${escHtml(info.type)})</span></label><textarea class="textarea-control mono" rows="2" data-schema-key="${escHtml(k)}" data-schema-type="json">${escHtml(JSON.stringify(defVal ?? (info.type === 'array' ? [] : {})))}</textarea></div>`;
+              }
+              return `<div class="field"><label>${escHtml(k)}${reqMark}${info.nullable ? ' <span class="muted">(optional)</span>' : ''}</label><input type="text" class="input-control" data-schema-key="${escHtml(k)}" data-schema-type="string" data-nullable="${info.nullable ? '1' : '0'}" value="${escHtml(defVal ?? '')}" /></div>`;
             })
             .join('')}
         </div>`
@@ -2454,12 +2593,15 @@
             document.querySelectorAll('[data-schema-key]').forEach((el) => {
               const k = el.dataset.schemaKey;
               const tp = el.dataset.schemaType;
+              const isNull = el.dataset.nullable === '1';
               if (tp === 'boolean') out[k] = el.checked;
-              else if (tp === 'integer') out[k] = el.value === '' ? null : parseInt(el.value, 10);
-              else if (tp === 'number') out[k] = el.value === '' ? null : parseFloat(el.value);
+              else if (tp === 'enum') out[k] = el.value === '' ? null : JSON.parse(el.value);
+              else if (tp === 'integer') out[k] = el.value === '' ? (isNull ? null : undefined) : Number(el.value);
+              else if (tp === 'number') out[k] = el.value === '' ? (isNull ? null : undefined) : Number(el.value);
               else if (tp === 'json') {
                 try { out[k] = JSON.parse(el.value); } catch { out[k] = el.value; }
-              } else out[k] = el.value;
+              } else out[k] = el.value === '' && isNull ? null : el.value;
+              if (out[k] === undefined) delete out[k];
             });
             $('#trigParams').value = JSON.stringify(out, null, 2);
           };
@@ -2474,6 +2616,11 @@
             params = JSON.parse($('#trigParams').value || '{}');
           } catch {
             toast(t('invalidJson'), 'bad');
+            return;
+          }
+          const validationErrs = validateSchemaParamsClient(dep.parameter_schema, params);
+          if (validationErrs.length > 0) {
+            toast(`Validation failed: ${validationErrs[0]}`, 'bad');
             return;
           }
           try {
@@ -2496,17 +2643,32 @@
     });
   }
 
+  function scheduleRowHtml(sched = null) {
+    const kind = sched?.kind || 'cron';
+    const val = kind === 'cron' ? (sched?.expression || '') : kind === 'interval' ? String(sched?.seconds || '') : (sched?.rrule || '');
+    const tz = sched?.timezone || 'UTC';
+    return `
+      <div class="sched-row" style="display:grid;grid-template-columns:130px 1fr 110px auto;gap:8px;align-items:center;margin-bottom:6px">
+        <select class="select-control" data-sched-kind>
+          <option value="cron" ${kind === 'cron' ? 'selected' : ''}>Cron</option>
+          <option value="interval" ${kind === 'interval' ? 'selected' : ''}>Interval (s)</option>
+          <option value="rrule" ${kind === 'rrule' ? 'selected' : ''}>RRule</option>
+        </select>
+        <input type="text" class="input-control mono" data-sched-val value="${escHtml(val)}" placeholder="0 2 * * * or 3600" />
+        <input type="text" class="input-control mono" data-sched-tz value="${escHtml(tz)}" placeholder="UTC" />
+        <button type="button" class="btn btn-sm btn-danger" data-remove-sched>×</button>
+      </div>`;
+  }
+
   function openDeploymentModal(depId = null) {
     const dep = depId ? state.deployments.find((d) => d.id === depId) : null;
-    const schedKind = dep?.schedule?.kind || 'none';
-    const schedVal =
-      schedKind === 'cron'
-        ? dep.schedule.expression
-        : schedKind === 'interval'
-          ? String(dep.schedule.seconds)
-          : schedKind === 'rrule'
-            ? dep.schedule.rrule
-            : '';
+    const initialPoolId = dep?.work_pool_id || '';
+    const initScheds = effectiveSchedules(dep);
+
+    const queueOptionsHtml = (poolId, selectedQueueId) => {
+      const qs = poolId ? (state.queuesByPool[poolId] || []) : [];
+      return `<option value="">(Default P1000)</option>${qs.map((q) => `<option value="${escHtml(q.id)}" ${selectedQueueId === q.id ? 'selected' : ''}>${escHtml(q.name)} (P${escHtml(q.priority)})</option>`).join('')}`;
+    };
 
     openModal({
       title: t('modal.depTitle'),
@@ -2527,29 +2689,35 @@
             <label for="depPool">Work Pool</label>
             <select id="depPool" class="select-control">
               <option value="">(None)</option>
-              ${state.pools.map((p) => `<option value="${escHtml(p.id)}" ${dep?.work_pool_id === p.id ? 'selected' : ''}>${escHtml(p.name)} (${escHtml(p.pool_type)})</option>`).join('')}
+              ${state.pools.map((p) => `<option value="${escHtml(p.id)}" ${initialPoolId === p.id ? 'selected' : ''}>${escHtml(p.name)} (${escHtml(p.pool_type)})</option>`).join('')}
             </select>
           </div>
           <div class="field">
-            <label for="depSchedKind">Schedule Type</label>
-            <select id="depSchedKind" class="select-control">
-              <option value="none" ${schedKind === 'none' ? 'selected' : ''}>Manual</option>
-              <option value="cron" ${schedKind === 'cron' ? 'selected' : ''}>Cron</option>
-              <option value="interval" ${schedKind === 'interval' ? 'selected' : ''}>Interval (seconds)</option>
-              <option value="rrule" ${schedKind === 'rrule' ? 'selected' : ''}>RRule</option>
+            <label for="depQueue">Work Queue</label>
+            <select id="depQueue" class="select-control">${queueOptionsHtml(initialPoolId, dep?.work_queue_id || '')}</select>
+          </div>
+          <div class="field">
+            <label for="depCap">Concurrency Limit (optional)</label>
+            <input type="number" id="depCap" class="input-control mono" min="1" value="${escHtml(dep?.concurrency_limit ?? '')}" placeholder="unlimited" />
+          </div>
+          <div class="field">
+            <label for="depCollision">Collision Strategy</label>
+            <select id="depCollision" class="select-control">
+              <option value="enqueue" ${(dep?.collision_strategy || 'enqueue') === 'enqueue' ? 'selected' : ''}>enqueue (wait)</option>
+              <option value="cancel_new" ${dep?.collision_strategy === 'cancel_new' ? 'selected' : ''}>cancel_new (skip new)</option>
+              <option value="cancel_old" ${dep?.collision_strategy === 'cancel_old' ? 'selected' : ''}>cancel_old (supersede)</option>
             </select>
           </div>
-          <div class="field">
-            <label for="depSchedVal">Schedule Value</label>
-            <input type="text" id="depSchedVal" class="input-control mono" value="${escHtml(schedVal)}" placeholder="0 2 * * * or 3600" />
-          </div>
-          <div class="field">
-            <label for="depTz">Timezone (cron / rrule)</label>
-            <input type="text" id="depTz" class="input-control mono" value="${escHtml(dep?.schedule?.timezone || 'UTC')}" />
+          <div class="field full">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+              <label style="margin:0">Schedules (multiple allowed, merged &amp; deduplicated)</label>
+              <button type="button" class="btn btn-sm btn-ghost" id="addSchedRowBtn">+ Add Schedule</button>
+            </div>
+            <div id="schedRowsWrap">${initScheds.map((s) => scheduleRowHtml(s)).join('')}</div>
           </div>
           <div class="field full">
             <label for="depParams">Default Parameters (JSON)</label>
-            <textarea id="depParams" class="textarea-control mono" rows="5">${escHtml(JSON.stringify(dep?.parameters ?? {}, null, 2))}</textarea>
+            <textarea id="depParams" class="textarea-control mono" rows="4">${escHtml(JSON.stringify(dep?.parameters ?? {}, null, 2))}</textarea>
           </div>
           <div class="field full">
             <label class="checkbox-row">
@@ -2562,6 +2730,19 @@
         <button type="button" class="btn btn-ghost" data-action="close-modal">${escHtml(t('btn.close'))}</button>
         <button type="button" class="btn btn-primary" id="saveDepBtn">${escHtml(t('btn.save'))}</button>`,
       onMount: () => {
+        const bindRemove = (container) => {
+          container.querySelectorAll('[data-remove-sched]').forEach((btn) => {
+            btn.onclick = () => btn.closest('.sched-row')?.remove();
+          });
+        };
+        bindRemove($('#schedRowsWrap'));
+        $('#addSchedRowBtn').addEventListener('click', () => {
+          $('#schedRowsWrap').insertAdjacentHTML('beforeend', scheduleRowHtml());
+          bindRemove($('#schedRowsWrap'));
+        });
+        $('#depPool').addEventListener('change', (ev) => {
+          $('#depQueue').innerHTML = queueOptionsHtml(ev.target.value, '');
+        });
         $('#saveDepBtn').addEventListener('click', async () => {
           let parameters;
           try {
@@ -2570,13 +2751,18 @@
             toast(t('invalidJson'), 'bad');
             return;
           }
-          const kind = $('#depSchedKind').value;
-          const val = $('#depSchedVal').value.trim();
-          const tz = $('#depTz').value.trim() || 'UTC';
-          let schedule = null;
-          if (kind === 'cron' && val) schedule = { kind: 'cron', expression: val, timezone: tz };
-          else if (kind === 'interval' && val) schedule = { kind: 'interval', seconds: Number(val), anchor_time: null };
-          else if (kind === 'rrule' && val) schedule = { kind: 'rrule', rrule: val, timezone: tz };
+          const schedules = [];
+          document.querySelectorAll('#schedRowsWrap .sched-row').forEach((row) => {
+            const kind = row.querySelector('[data-sched-kind]').value;
+            const val = row.querySelector('[data-sched-val]').value.trim();
+            const tz = row.querySelector('[data-sched-tz]').value.trim() || 'UTC';
+            if (!val) return;
+            if (kind === 'cron') schedules.push({ kind: 'cron', expression: val, timezone: tz });
+            else if (kind === 'interval') schedules.push({ kind: 'interval', seconds: Number(val), anchor_time: null });
+            else if (kind === 'rrule') schedules.push({ kind: 'rrule', rrule: val, timezone: tz });
+          });
+          const capRaw = $('#depCap').value.trim();
+          const concurrency_limit = capRaw === '' ? null : Number(capRaw);
 
           try {
             await apiFetch('/api/v1/deployments', {
@@ -2584,14 +2770,76 @@
               body: JSON.stringify({
                 flow_id: $('#depFlow').value,
                 work_pool_id: $('#depPool').value || null,
+                work_queue_id: $('#depQueue').value || null,
                 name: $('#depName').value.trim(),
-                schedule,
+                schedule: schedules[0] || null,
+                schedules,
                 parameters,
                 parameter_schema: dep?.parameter_schema ?? {},
+                concurrency_limit,
+                collision_strategy: $('#depCollision').value,
                 paused: $('#depPaused').checked,
               }),
             });
             toast(t('saved'), 'ok');
+            closeModal();
+            await refreshAll(true);
+          } catch (err) {
+            toast(`Save failed: ${err.message}`, 'bad');
+          }
+        });
+      },
+    });
+  }
+
+  function openQueueModal(poolId) {
+    const pool = state.pools.find((p) => p.id === poolId);
+    if (!pool) return;
+    openModal({
+      title: `New Work Queue — ${pool.name}`,
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="field">
+            <label for="qName">Queue Name</label>
+            <input type="text" id="qName" class="input-control mono" placeholder="critical" />
+          </div>
+          <div class="field">
+            <label for="qPriority">Priority (1 = highest)</label>
+            <input type="number" id="qPriority" class="input-control mono" min="1" value="1" />
+          </div>
+          <div class="field">
+            <label for="qCap">Concurrency Limit (optional)</label>
+            <input type="number" id="qCap" class="input-control mono" min="0" placeholder="unlimited" />
+          </div>
+          <div class="field">
+            <label for="qDesc">Description</label>
+            <input type="text" id="qDesc" class="input-control" placeholder="Low-latency priority queue" />
+          </div>
+          <div class="field full">
+            <label class="checkbox-row">
+              <input type="checkbox" id="qPaused" />
+              <span>Paused</span>
+            </label>
+          </div>
+        </div>`,
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" data-action="close-modal">${escHtml(t('btn.close'))}</button>
+        <button type="button" class="btn btn-primary" id="saveQueueBtn">${escHtml(t('btn.save'))}</button>`,
+      onMount: () => {
+        $('#saveQueueBtn').addEventListener('click', async () => {
+          const capRaw = $('#qCap').value.trim();
+          try {
+            await apiFetch(`/api/v1/work-pools/${encodeURIComponent(pool.id)}/queues`, {
+              method: 'POST',
+              body: JSON.stringify({
+                name: $('#qName').value.trim(),
+                priority: Number($('#qPriority').value || 1),
+                concurrency_limit: capRaw === '' ? null : Number(capRaw),
+                paused: $('#qPaused').checked,
+                description: $('#qDesc').value.trim() || null,
+              }),
+            });
+            toast('Queue saved', 'ok');
             closeModal();
             await refreshAll(true);
           } catch (err) {
@@ -2880,7 +3128,7 @@
     if (!actionEl) return;
     const action = actionEl.dataset.action;
 
-    if (['copy', 'cancel-run', 'toggle-deployment', 'toggle-pool', 'toggle-limit', 'toggle-automation', 'open-trigger-modal', 'open-backfill-modal', 'open-dep-modal', 'open-pool-modal', 'open-limit-modal', 'open-auto-modal', 'reveal-var', 'open-var-modal', 'delete-var'].includes(action)) {
+    if (['copy', 'cancel-run', 'toggle-deployment', 'delete-dep', 'toggle-pool', 'open-queue-modal', 'toggle-queue', 'delete-queue', 'toggle-limit', 'toggle-automation', 'open-trigger-modal', 'open-backfill-modal', 'open-dep-modal', 'open-pool-modal', 'open-limit-modal', 'open-auto-modal', 'reveal-var', 'open-var-modal', 'delete-var'].includes(action)) {
       e.stopPropagation();
     }
 
@@ -2958,10 +3206,14 @@
           body: JSON.stringify({
             flow_id: dep.flow_id,
             work_pool_id: dep.work_pool_id,
+            work_queue_id: dep.work_queue_id ?? null,
             name: dep.name,
             schedule: dep.schedule,
+            schedules: effectiveSchedules(dep),
             parameters: dep.parameters ?? {},
             parameter_schema: dep.parameter_schema ?? {},
+            concurrency_limit: dep.concurrency_limit ?? null,
+            collision_strategy: dep.collision_strategy ?? 'enqueue',
             paused: !dep.paused,
           }),
         });
@@ -2969,6 +3221,43 @@
         await refreshAll(true);
       } catch (err) {
         toast(`Update failed: ${err.message}`, 'bad');
+      }
+    } else if (action === 'delete-dep') {
+      try {
+        await apiFetch(`/api/v1/deployments/${encodeURIComponent(actionEl.dataset.id)}`, { method: 'DELETE' });
+        toast('Deployment deleted', 'ok');
+        await refreshAll(true);
+      } catch (err) {
+        toast(`Delete failed: ${err.message}`, 'bad');
+      }
+    } else if (action === 'open-queue-modal') {
+      openQueueModal(actionEl.dataset.poolId);
+    } else if (action === 'toggle-queue') {
+      const q = findQueueById(actionEl.dataset.id);
+      if (!q) return;
+      try {
+        await apiFetch(`/api/v1/work-pools/${encodeURIComponent(q.work_pool_id)}/queues`, {
+          method: 'POST',
+          body: JSON.stringify({
+            name: q.name,
+            priority: q.priority,
+            concurrency_limit: q.concurrency_limit ?? null,
+            paused: !q.paused,
+            description: q.description ?? null,
+          }),
+        });
+        toast(t('saved'), 'ok');
+        await refreshAll(true);
+      } catch (err) {
+        toast(`Update failed: ${err.message}`, 'bad');
+      }
+    } else if (action === 'delete-queue') {
+      try {
+        await apiFetch(`/api/v1/work-queues/${encodeURIComponent(actionEl.dataset.id)}`, { method: 'DELETE' });
+        toast('Queue deleted', 'ok');
+        await refreshAll(true);
+      } catch (err) {
+        toast(`Delete failed: ${err.message}`, 'bad');
       }
     } else if (action === 'open-pool-modal') {
       openPoolModal(actionEl.dataset.id || null);

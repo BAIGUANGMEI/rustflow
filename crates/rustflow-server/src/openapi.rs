@@ -86,6 +86,27 @@ fn build_openapi_spec() -> Value {
             "schema": { "type": "string", "format": "uuid" }
         }),
         json!({
+            "name": "deployment_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter runs belonging to this deployment UUID.",
+            "schema": { "type": "string", "format": "uuid" }
+        }),
+        json!({
+            "name": "work_pool_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter runs belonging to this work pool UUID.",
+            "schema": { "type": "string", "format": "uuid" }
+        }),
+        json!({
+            "name": "work_queue_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter runs belonging to this work queue UUID.",
+            "schema": { "type": "string", "format": "uuid" }
+        }),
+        json!({
             "name": "root_flow_run_id",
             "in": "query",
             "required": false,
@@ -539,6 +560,29 @@ fn build_paths(
         }),
     );
     map.insert(
+        "/api/v1/deployments/{id}".to_string(),
+        json!({
+            "delete": {
+                "operationId": "deleteDeployment",
+                "tags": ["Deployments"],
+                "summary": "Delete a deployment",
+                "parameters": [path_id_param("id", "Deployment UUID.")],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Deletion result", json!({
+                            "type": "object",
+                            "required": ["deleted"],
+                            "properties": {
+                                "deleted": { "type": "boolean" }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
         "/api/v1/deployments/{id}/run".to_string(),
         json!({
             "post": {
@@ -709,6 +753,96 @@ fn build_paths(
                 "responses": merge_responses(
                     json!({
                         "200": json_response("Variable deleted", json!({
+                            "type": "object",
+                            "required": ["deleted"],
+                            "properties": {
+                                "deleted": { "type": "boolean" }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/work-pools/{id}/queues".to_string(),
+        json!({
+            "get": {
+                "operationId": "listWorkQueues",
+                "tags": ["Work Pools"],
+                "summary": "List work queues in a work pool",
+                "parameters": [path_id_param("id", "Work pool UUID.")],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("List of work queues ordered by priority", json!({
+                            "type": "object",
+                            "required": ["work_queues"],
+                            "properties": {
+                                "work_queues": { "type": "array", "items": schema_ref("WorkQueue") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            },
+            "post": {
+                "operationId": "upsertWorkQueue",
+                "tags": ["Work Pools"],
+                "summary": "Create or update a work queue in a work pool",
+                "parameters": [path_id_param("id", "Work pool UUID.")],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": schema_ref("UpsertWorkQueueRequest")
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Upserted work queue", json!({
+                            "type": "object",
+                            "required": ["work_queue"],
+                            "properties": {
+                                "work_queue": schema_ref("WorkQueue")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/work-queues/{id}".to_string(),
+        json!({
+            "get": {
+                "operationId": "getWorkQueue",
+                "tags": ["Work Pools"],
+                "summary": "Get a work queue by ID",
+                "parameters": [path_id_param("id", "Work queue UUID.")],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Work queue details", json!({
+                            "type": "object",
+                            "required": ["work_queue"],
+                            "properties": {
+                                "work_queue": schema_ref("WorkQueue")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            },
+            "delete": {
+                "operationId": "deleteWorkQueue",
+                "tags": ["Work Pools"],
+                "summary": "Delete a work queue",
+                "parameters": [path_id_param("id", "Work queue UUID.")],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Deletion result", json!({
                             "type": "object",
                             "required": ["deleted"],
                             "properties": {
@@ -1112,6 +1246,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "flow_id": { "type": "string", "format": "uuid" },
                 "deployment_id": { "type": ["string", "null"], "format": "uuid" },
                 "work_pool_id": { "type": ["string", "null"], "format": "uuid" },
+                "work_queue_id": { "type": ["string", "null"], "format": "uuid" },
                 "parent_task_run_id": { "type": ["string", "null"], "format": "uuid" },
                 "root_flow_run_id": { "type": ["string", "null"], "format": "uuid" },
                 "name": { "type": "string" },
@@ -1245,10 +1380,14 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "id": { "type": "string", "format": "uuid" },
                 "flow_id": { "type": "string", "format": "uuid" },
                 "work_pool_id": { "type": ["string", "null"], "format": "uuid" },
+                "work_queue_id": { "type": ["string", "null"], "format": "uuid" },
                 "name": { "type": "string" },
                 "schedule": { "oneOf": [schema_ref("Schedule"), { "type": "null" }] },
+                "schedules": { "type": "array", "items": schema_ref("Schedule") },
                 "parameters": { "type": "object", "additionalProperties": true },
                 "parameter_schema": { "type": "object", "additionalProperties": true },
+                "concurrency_limit": { "type": ["integer", "null"], "minimum": 1 },
+                "collision_strategy": { "type": "string", "enum": ["enqueue", "cancel_new", "cancel_old"] },
                 "paused": { "type": "boolean" },
                 "version": { "type": "integer" },
                 "created_at": { "type": "string", "format": "date-time" },
@@ -1264,11 +1403,47 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
             "properties": {
                 "flow_id": { "type": "string", "format": "uuid" },
                 "work_pool_id": { "type": ["string", "null"], "format": "uuid" },
+                "work_queue_id": { "type": ["string", "null"], "format": "uuid" },
                 "name": { "type": "string" },
                 "schedule": { "oneOf": [schema_ref("Schedule"), { "type": "null" }] },
+                "schedules": { "type": "array", "items": schema_ref("Schedule") },
                 "parameters": { "type": "object", "additionalProperties": true },
                 "parameter_schema": { "type": "object", "additionalProperties": true },
+                "concurrency_limit": { "type": ["integer", "null"], "minimum": 1 },
+                "collision_strategy": { "type": "string", "enum": ["enqueue", "cancel_new", "cancel_old"], "default": "enqueue" },
                 "paused": { "type": "boolean", "default": false }
+            }
+        }),
+    );
+    map.insert(
+        "WorkQueue".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "work_pool_id", "name", "priority", "paused", "created_at", "updated_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "work_pool_id": { "type": "string", "format": "uuid" },
+                "name": { "type": "string" },
+                "priority": { "type": "integer", "minimum": 1 },
+                "concurrency_limit": { "type": ["integer", "null"], "minimum": 0 },
+                "paused": { "type": "boolean" },
+                "description": { "type": ["string", "null"] },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "UpsertWorkQueueRequest".to_string(),
+        json!({
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": { "type": "string" },
+                "priority": { "type": "integer", "minimum": 1, "default": 1 },
+                "concurrency_limit": { "type": ["integer", "null"], "minimum": 0 },
+                "paused": { "type": "boolean", "default": false },
+                "description": { "type": ["string", "null"] }
             }
         }),
     );
@@ -1543,10 +1718,13 @@ mod tests {
         ("/api/v1/flow-runs/{id}/logs", &["get"]),
         ("/api/v1/flow-runs/{id}/cancel", &["post"]),
         ("/api/v1/deployments", &["get", "post"]),
+        ("/api/v1/deployments/{id}", &["delete"]),
         ("/api/v1/deployments/{id}/run", &["post"]),
         ("/api/v1/deployments/{id}/backfill", &["post"]),
         ("/api/v1/work-pools", &["get", "post"]),
         ("/api/v1/work-pools/{id}/workers", &["get"]),
+        ("/api/v1/work-pools/{id}/queues", &["get", "post"]),
+        ("/api/v1/work-queues/{id}", &["get", "delete"]),
         ("/api/v1/concurrency-limits", &["get", "post"]),
         ("/api/v1/events", &["get"]),
         ("/api/v1/events/stream", &["get"]),
