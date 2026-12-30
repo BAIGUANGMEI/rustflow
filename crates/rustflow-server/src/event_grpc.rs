@@ -10,6 +10,7 @@ use rustflow_proto::v1;
 use rustflow_proto::v1::event_service_server::EventService;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
 
 use crate::grpc::map_err_to_status;
@@ -21,12 +22,23 @@ const SUBSCRIBER_BUFFER: usize = 256;
 pub struct EventGrpcService {
     ingestor: Arc<EventIngestor>,
     broker: Arc<dyn EventBroker>,
+    shutdown: CancellationToken,
 }
 
 impl EventGrpcService {
     #[must_use]
     pub fn new(ingestor: Arc<EventIngestor>, broker: Arc<dyn EventBroker>) -> Self {
-        Self { ingestor, broker }
+        Self {
+            ingestor,
+            broker,
+            shutdown: CancellationToken::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_shutdown(mut self, shutdown: CancellationToken) -> Self {
+        self.shutdown = shutdown;
+        self
     }
 }
 
@@ -77,10 +89,12 @@ impl EventService for EventGrpcService {
 
         let mut stream = self.broker.subscribe().await.map_err(map_err_to_status)?;
         let (tx, rx) = mpsc::channel(SUBSCRIBER_BUFFER);
+        let shutdown = self.shutdown.clone();
 
         tokio::spawn(async move {
             loop {
                 tokio::select! {
+                    () = shutdown.cancelled() => break,
                     () = tx.closed() => break,
                     maybe_event = stream.next() => {
                         match maybe_event {

@@ -15,6 +15,7 @@ use rustflow_proto::v1;
 use rustflow_proto::v1::orchestration_service_server::OrchestrationService;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
@@ -28,6 +29,7 @@ const LOG_BATCH_SIZE: usize = 128;
 pub struct OrchestrationGrpcService {
     coordinator: OrchestrationCoordinator,
     work_hub: Arc<WorkNotifyHub>,
+    shutdown: CancellationToken,
 }
 
 impl OrchestrationGrpcService {
@@ -36,7 +38,14 @@ impl OrchestrationGrpcService {
         Self {
             coordinator,
             work_hub,
+            shutdown: CancellationToken::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_shutdown(mut self, shutdown: CancellationToken) -> Self {
+        self.shutdown = shutdown;
+        self
     }
 }
 
@@ -578,16 +587,23 @@ impl OrchestrationService for OrchestrationGrpcService {
             let _ = tx.send(Ok(initial_signal)).await;
         }
 
+        let shutdown = self.shutdown.clone();
         tokio::spawn(async move {
             loop {
-                match rx.recv().await {
-                    Ok(signal) => {
-                        if tx.send(Ok(signal)).await.is_err() {
-                            break;
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    () = tx.closed() => break,
+                    msg = rx.recv() => {
+                        match msg {
+                            Ok(signal) => {
+                                if tx.send(Ok(signal)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         });

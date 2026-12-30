@@ -26,6 +26,8 @@ async fn docker_driver_runs_container_captures_logs_and_cleans_up() {
         env,
         image: Some("python:3.12-slim".to_string()),
         network_mode: None,
+        namespace: None,
+        service_account: None,
     };
 
     let report = driver
@@ -55,6 +57,8 @@ async fn docker_driver_runs_container_captures_logs_and_cleans_up() {
         env: HashMap::new(),
         image: Some("python:3.12-slim".to_string()),
         network_mode: None,
+        namespace: None,
+        service_account: None,
     };
 
     let fail_report = driver

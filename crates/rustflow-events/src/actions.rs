@@ -18,9 +18,12 @@ use rustflow_core::{
     RustflowError, WorkPoolId, now_utc,
 };
 use rustflow_storage::StorageBackend;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
 use serde::Serialize;
 use serde_json::json;
 use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
 
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -43,12 +46,28 @@ pub trait ActionExecutor: Send + Sync + fmt::Debug {
     async fn execute(&self, action: &ActionSpec, ctx: &ActionContext) -> Result<()>;
 }
 
-/// Default action executor supporting deployments, cancellation, HTTP webhooks, and log alerts.
+/// Builds the default `rustls` TLS client configuration backed by Mozilla root CAs
+/// (`webpki-roots`) and the `ring` crypto provider.
+#[allow(deprecated)] // Stay on `ring` (shared with sqlx/kube/async-nats) to avoid requiring cmake/NASM for `aws-lc-rs`.
+pub fn default_tls_config() -> Result<Arc<ClientConfig>> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| RustflowError::Internal(format!("failed to configure TLS versions: {err}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+/// Default action executor supporting deployments, cancellation, HTTP/HTTPS webhooks, and log alerts.
 #[derive(Clone)]
 pub struct DefaultActionExecutor {
     storage: Arc<dyn StorageBackend>,
     work_notifier: Option<Arc<dyn Fn(WorkPoolId) + Send + Sync>>,
     cancel_handler: Option<Arc<dyn Fn(FlowRunId, String) + Send + Sync>>,
+    tls_config: Option<Arc<ClientConfig>>,
 }
 
 impl fmt::Debug for DefaultActionExecutor {
@@ -57,6 +76,7 @@ impl fmt::Debug for DefaultActionExecutor {
             .field("storage", &self.storage.backend_name())
             .field("has_work_notifier", &self.work_notifier.is_some())
             .field("has_cancel_handler", &self.cancel_handler.is_some())
+            .field("has_custom_tls", &self.tls_config.is_some())
             .finish()
     }
 }
@@ -68,6 +88,7 @@ impl DefaultActionExecutor {
             storage,
             work_notifier: None,
             cancel_handler: None,
+            tls_config: None,
         }
     }
 
@@ -86,25 +107,37 @@ impl DefaultActionExecutor {
         self
     }
 
+    #[must_use]
+    pub fn with_tls_config(mut self, tls_config: Arc<ClientConfig>) -> Self {
+        self.tls_config = Some(tls_config);
+        self
+    }
+
     async fn send_webhook(
         url: &str,
         headers: &std::collections::HashMap<String, String>,
         ctx: &ActionContext,
+        tls_config: Option<&Arc<ClientConfig>>,
     ) -> Result<()> {
         let uri = Uri::from_str(url).map_err(|err| {
             RustflowError::InvalidInput(format!("invalid webhook URL `{url}`: {err}"))
         })?;
         let scheme = uri.scheme_str().unwrap_or("http");
-        if scheme != "http" {
-            return Err(RustflowError::InvalidInput(format!(
-                "unsupported webhook URL scheme `{scheme}` (only `http://` is supported in DefaultActionExecutor)"
-            )));
-        }
+        let is_https = match scheme {
+            "http" => false,
+            "https" => true,
+            other => {
+                return Err(RustflowError::InvalidInput(format!(
+                    "unsupported webhook URL scheme `{other}` (expected `http` or `https`)"
+                )));
+            }
+        };
 
         let host = uri.host().ok_or_else(|| {
             RustflowError::InvalidInput(format!("webhook URL missing host: `{url}`"))
         })?;
-        let port = uri.port_u16().unwrap_or(80);
+        let default_port = if is_https { 443 } else { 80 };
+        let port = uri.port_u16().unwrap_or(default_port);
         let addr = format!("{host}:{port}");
         let host_header = if uri.port_u16().is_some() {
             addr.clone()
@@ -155,20 +188,60 @@ impl DefaultActionExecutor {
             let stream = TcpStream::connect(&addr).await.map_err(|err| {
                 RustflowError::Internal(format!("webhook connect to {addr} failed: {err}"))
             })?;
-            let io = TokioIo::new(stream);
-            let (mut sender, conn) = http1::handshake(io).await.map_err(|err| {
-                RustflowError::Internal(format!("webhook handshake failed: {err}"))
-            })?;
-            tokio::spawn(async move {
-                if let Err(err) = conn.await {
-                    tracing::debug!(error = %err, "webhook connection closed with error");
-                }
-            });
-            let resp = sender
-                .send_request(req)
-                .await
-                .map_err(|err| RustflowError::Internal(format!("webhook request failed: {err}")))?;
-            let status = resp.status();
+
+            let status = if is_https {
+                let owned_cfg;
+                let cfg_ref = match tls_config {
+                    Some(cfg) => cfg,
+                    None => {
+                        owned_cfg = default_tls_config()?;
+                        &owned_cfg
+                    }
+                };
+                let server_name = ServerName::try_from(host.to_string()).map_err(|err| {
+                    RustflowError::InvalidInput(format!("invalid TLS server name `{host}`: {err}"))
+                })?;
+                let tls_stream = TlsConnector::from(cfg_ref.clone())
+                    .connect(server_name, stream)
+                    .await
+                    .map_err(|err| {
+                        RustflowError::Internal(format!("webhook TLS handshake failed: {err}"))
+                    })?;
+                let io = TokioIo::new(tls_stream);
+                let (mut sender, conn) = http1::handshake(io).await.map_err(|err| {
+                    RustflowError::Internal(format!("webhook handshake failed: {err}"))
+                })?;
+                tokio::spawn(async move {
+                    if let Err(err) = conn.await {
+                        tracing::debug!(error = %err, "HTTPS webhook connection closed with error");
+                    }
+                });
+                sender
+                    .send_request(req)
+                    .await
+                    .map_err(|err| {
+                        RustflowError::Internal(format!("webhook request failed: {err}"))
+                    })?
+                    .status()
+            } else {
+                let io = TokioIo::new(stream);
+                let (mut sender, conn) = http1::handshake(io).await.map_err(|err| {
+                    RustflowError::Internal(format!("webhook handshake failed: {err}"))
+                })?;
+                tokio::spawn(async move {
+                    if let Err(err) = conn.await {
+                        tracing::debug!(error = %err, "HTTP webhook connection closed with error");
+                    }
+                });
+                sender
+                    .send_request(req)
+                    .await
+                    .map_err(|err| {
+                        RustflowError::Internal(format!("webhook request failed: {err}"))
+                    })?
+                    .status()
+            };
+
             if !status.is_success() {
                 return Err(RustflowError::Internal(format!(
                     "webhook `{url}` returned non-success status {status}"
@@ -265,7 +338,9 @@ impl ActionExecutor for DefaultActionExecutor {
                 }
                 Ok(())
             }
-            ActionSpec::Webhook { url, headers } => Self::send_webhook(url, headers, ctx).await,
+            ActionSpec::Webhook { url, headers } => {
+                Self::send_webhook(url, headers, ctx, self.tls_config.as_ref()).await
+            }
             ActionSpec::LogAlert { level, message } => {
                 match level.to_ascii_lowercase().as_str() {
                     "error" => tracing::error!(
@@ -290,5 +365,85 @@ impl ActionExecutor for DefaultActionExecutor {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    fn sample_context() -> ActionContext {
+        ActionContext {
+            automation_id: AutomationId::new(),
+            automation_name: "tls-test".to_string(),
+            trigger_kind: "reactive".to_string(),
+            reason: "threshold met".to_string(),
+            resource_id: "res-1".to_string(),
+            resource_kind: "flow_run".to_string(),
+            event: None,
+            triggered_at: now_utc(),
+        }
+    }
+
+    #[test]
+    fn default_tls_config_initializes_with_webpki_roots() {
+        let cfg = default_tls_config().expect("default rustls client config");
+        assert!(cfg.alpn_protocols.is_empty());
+    }
+
+    #[tokio::test]
+    async fn webhook_rejects_unsupported_scheme() {
+        let ctx = sample_context();
+        let err = DefaultActionExecutor::send_webhook(
+            "ftp://example.com/hook",
+            &HashMap::new(),
+            &ctx,
+            None,
+        )
+        .await;
+        assert!(matches!(err, Err(RustflowError::InvalidInput(_))));
+    }
+
+    #[tokio::test]
+    async fn webhook_posts_json_and_handles_non_2xx() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept ok req");
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.expect("read req");
+            let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            assert!(req_text.contains("POST /hook HTTP/1.1"));
+            assert!(req_text.to_ascii_lowercase().contains("x-sig: abc123"));
+            assert!(req_text.contains("\"automation_name\":\"tls-test\""));
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .expect("write 200");
+
+            let (mut sock2, _) = listener.accept().await.expect("accept fail req");
+            let _ = sock2.read(&mut buf).await.expect("read req 2");
+            sock2
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .expect("write 500");
+        });
+
+        let ctx = sample_context();
+        let headers = HashMap::from([("x-sig".to_string(), "abc123".to_string())]);
+        let url = format!("http://{addr}/hook");
+
+        DefaultActionExecutor::send_webhook(&url, &headers, &ctx, None)
+            .await
+            .expect("200 webhook succeeds");
+
+        let err = DefaultActionExecutor::send_webhook(&url, &headers, &ctx, None).await;
+        assert!(matches!(err, Err(RustflowError::Internal(_))));
+
+        server_task.await.expect("server task");
     }
 }

@@ -23,6 +23,10 @@ struct JobTemplate {
     image: Option<String>,
     #[serde(default)]
     network_mode: Option<String>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    service_account: Option<String>,
 }
 
 /// Renders a work pool's JSON `base_job_template` against `flow_run` metadata and `api_url`.
@@ -120,6 +124,20 @@ pub fn render_job_template(
         .transpose()?
         .filter(|s| !s.trim().is_empty());
 
+    let namespace = raw_template
+        .namespace
+        .as_deref()
+        .map(|tpl| render_field(tpl, "namespace"))
+        .transpose()?
+        .filter(|s| !s.trim().is_empty());
+
+    let service_account = raw_template
+        .service_account
+        .as_deref()
+        .map(|tpl| render_field(tpl, "service_account"))
+        .transpose()?
+        .filter(|s| !s.trim().is_empty());
+
     if command.is_empty() && image.is_none() {
         return Err(RustflowError::InvalidInput(
             "rendered job template must specify a non-empty `command` or `image`".to_string(),
@@ -132,6 +150,8 @@ pub fn render_job_template(
         env,
         image,
         network_mode,
+        namespace,
+        service_account,
     })
 }
 
@@ -218,5 +238,23 @@ mod tests {
         .expect("image-only template");
         assert_eq!(image_only.image.as_deref(), Some("alpine:latest"));
         assert!(image_only.command.is_empty());
+    }
+
+    #[test]
+    fn renders_kubernetes_namespace_and_service_account() {
+        let tpl = r#"{
+            "image": "ghcr.io/example/worker:v1",
+            "namespace": "batch-{{ flow_run.parameters.env }}",
+            "service_account": "rustflow-runner",
+            "command": ["python", "{{ flow_run.parameters.script }}"],
+            "env": { "MODE": "k8s" }
+        }"#;
+        let job = render_job_template(tpl, &sample_flow_run(), "http://127.0.0.1:4200")
+            .expect("render kubernetes template");
+        assert_eq!(job.image.as_deref(), Some("ghcr.io/example/worker:v1"));
+        assert_eq!(job.namespace.as_deref(), Some("batch-prod"));
+        assert_eq!(job.service_account.as_deref(), Some("rustflow-runner"));
+        assert_eq!(job.command, vec!["python", "pipeline.py"]);
+        assert_eq!(job.env.get("MODE").map(String::as_str), Some("k8s"));
     }
 }

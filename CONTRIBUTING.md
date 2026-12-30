@@ -1,0 +1,50 @@
+# Contributing to rustflow
+
+Thank you for contributing to `rustflow`.
+
+## Prerequisites
+
+- Rust `>= 1.95` (Edition 2024)
+- Optional for integration tests: Docker (PostgreSQL 17, Redis 7, NATS 2 JetStream, `python:3.12-slim`)
+- Optional for Python SDK: Python `>= 3.11`, `maturin`, `pytest`
+
+No system `protoc` is required (`protoc-bin-vendored` handles code generation).
+
+## Engineering Standards
+
+- Keep `unsafe_code = "forbid"`, `missing_debug_implementations = "warn"`, and `clippy::all = "warn"` clean.
+- Avoid hardcoding business lists, paths, or environment-specific endpoints; prefer traits and `figment` configuration.
+- Write real tests against SQLite/PostgreSQL/Redis/Docker/NATS rather than mocking out core storage or protocol behavior.
+
+## Local Checks Before Opening a PR
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-features --all-targets -- -D warnings
+cargo test --workspace
+cargo test --workspace --all-features
+```
+
+### Live Infrastructure Tests
+
+```bash
+# PostgreSQL 17 conformance (10 scenarios)
+RUSTFLOW_TEST_POSTGRES_URL=postgres://rustflow:rustflow@127.0.0.1:5432/rustflow_test \
+  cargo test -p rustflow-storage --test conformance postgres_conformance -- --ignored --nocapture
+
+# Redis 7 Streams
+RUSTFLOW_TEST_REDIS_URL=redis://127.0.0.1:6379 \
+  cargo test -p rustflow-messaging --test redis_integration -- --ignored --nocapture
+
+# NATS 2 JetStream
+RUSTFLOW_TEST_NATS_URL=nats://127.0.0.1:4222 \
+  cargo test -p rustflow-messaging --features nats --test nats_integration -- --ignored --nocapture
+
+# Docker driver
+cargo test -p rustflow-worker --test docker_driver -- --ignored --nocapture
+```
+
+## License
+
+Contributions are dual-licensed under `Apache-2.0 OR MIT`.

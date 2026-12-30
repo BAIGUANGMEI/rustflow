@@ -678,3 +678,46 @@ async fn m3_single_port_grpc_event_service_sse_metrics_and_web_ui() {
         .await
         .expect("server graceful shutdown timed out");
 }
+
+#[tokio::test]
+async fn m4_graceful_shutdown_drains_open_sse_and_grpc_streams() {
+    let srv = M3TestServer::start().await;
+
+    // Keep an SSE stream open.
+    let sse_stream = TcpStream::connect(srv.addr).await.expect("sse tcp connect");
+    let sse_io = TokioIo::new(sse_stream);
+    let (mut sse_sender, sse_conn) = http1::handshake(sse_io).await.expect("sse handshake");
+    tokio::spawn(async move {
+        let _ = sse_conn.await;
+    });
+    let sse_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/events/stream")
+        .header(http::header::HOST, srv.addr.to_string())
+        .body(Full::new(Bytes::new()))
+        .expect("sse req");
+    let _sse_resp = sse_sender.send_request(sse_req).await.expect("sse send");
+
+    // Keep a gRPC SubscribeEvents stream open.
+    let channel = Endpoint::from_shared(srv.api_url())
+        .expect("endpoint")
+        .connect()
+        .await
+        .expect("grpc connect");
+    let mut event_client = EventServiceClient::new(channel);
+    let _grpc_sub = event_client
+        .subscribe_events(v1::SubscribeEventsRequest {
+            event_name_prefixes: vec![],
+            resource_kinds: vec![],
+        })
+        .await
+        .expect("subscribe events")
+        .into_inner();
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // Intentionally do NOT drop `_sse_resp` or `_grpc_sub`: server shutdown must still finish promptly.
+    tokio::time::timeout(Duration::from_secs(2), srv.shutdown())
+        .await
+        .expect("server failed to drain open SSE and gRPC streams during graceful shutdown");
+}

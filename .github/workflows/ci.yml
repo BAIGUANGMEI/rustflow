@@ -30,6 +30,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      - run: cargo test -p rustflow-worker --all-features
+      - run: cargo test -p rustflow-events
+      - run: cargo test -p rustflow-bench
 
   test-postgres:
     name: PostgreSQL 17 Conformance
@@ -76,6 +79,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p rustflow-messaging --test redis_integration -- --ignored --nocapture
+
+  test-nats:
+    name: NATS 2 JetStream Integration
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLOW_TEST_NATS_URL: nats://127.0.0.1:4222
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start NATS JetStream
+        run: |
+          docker run -d --name rustflow-ci-nats -p 127.0.0.1:4222:4222 nats:2-alpine -js
+          for i in $(seq 1 20); do
+            if nc -z 127.0.0.1 4222; then break; fi
+            sleep 0.5
+          done
+      - run: cargo test -p rustflow-messaging --features nats --test nats_integration -- --ignored --nocapture
+      - name: Stop NATS JetStream
+        if: always()
+        run: docker rm -f rustflow-ci-nats || true
 
   test-python-sdk:
     name: PyO3 Python SDK E2E

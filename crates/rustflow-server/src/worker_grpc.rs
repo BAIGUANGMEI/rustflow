@@ -16,6 +16,7 @@ use rustflow_storage::StorageBackend;
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
 
 use crate::grpc::{flow_run_to_proto, map_err_to_status};
@@ -32,6 +33,7 @@ pub struct WorkerGrpcService {
     work_hub: Arc<WorkNotifyHub>,
     events: Option<Arc<EventIngestor>>,
     metrics: Option<Arc<MetricsRegistry>>,
+    shutdown: CancellationToken,
 }
 
 impl WorkerGrpcService {
@@ -42,7 +44,14 @@ impl WorkerGrpcService {
             work_hub,
             events: None,
             metrics: None,
+            shutdown: CancellationToken::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_shutdown(mut self, shutdown: CancellationToken) -> Self {
+        self.shutdown = shutdown;
+        self
     }
 
     #[must_use]
@@ -216,11 +225,12 @@ impl WorkerService for WorkerGrpcService {
 
         let notify = self.work_hub.notifier(pool_id);
         let storage = self.storage.clone();
+        let shutdown = self.shutdown.clone();
         let (tx, rx) = mpsc::channel(batch_limit.max(8) as usize);
 
         tokio::spawn(async move {
             loop {
-                if tx.is_closed() {
+                if shutdown.is_cancelled() || tx.is_closed() {
                     break;
                 }
 
@@ -253,6 +263,7 @@ impl WorkerService for WorkerGrpcService {
                 }
 
                 tokio::select! {
+                    () = shutdown.cancelled() => break,
                     () = tx.closed() => break,
                     () = notified => {}
                     () = tokio::time::sleep(STREAM_PULL_FALLBACK_INTERVAL) => {}

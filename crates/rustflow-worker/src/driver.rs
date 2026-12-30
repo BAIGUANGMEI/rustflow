@@ -16,6 +16,8 @@ pub struct RenderedJob {
     pub env: HashMap<String, String>,
     pub image: Option<String>,
     pub network_mode: Option<String>,
+    pub namespace: Option<String>,
+    pub service_account: Option<String>,
 }
 
 /// Summary captured after a driver completes executing a job.

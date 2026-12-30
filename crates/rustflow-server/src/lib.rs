@@ -124,6 +124,12 @@ impl ServerState {
 
 /// Builds the multiplexed Axum + Tonic router listening on a single TCP port.
 pub fn build_router(state: ServerState) -> Router {
+    build_router_with_shutdown(state, CancellationToken::new())
+}
+
+/// Builds the multiplexed Axum + Tonic router wired to `shutdown` so long-lived
+/// SSE and gRPC streams terminate promptly on graceful shutdown.
+pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToken) -> Router {
     let coordinator = state.coordinator();
     let http_router = http::build_http_router(
         coordinator.clone(),
@@ -131,21 +137,23 @@ pub fn build_router(state: ServerState) -> Router {
         state.broker.clone(),
         state.events.clone(),
         state.metrics.clone(),
+        shutdown.child_token(),
     );
 
     let mut routes = Routes::builder();
     routes.add_service(OrchestrationServiceServer::new(
-        OrchestrationGrpcService::new(coordinator, state.work_hub.clone()),
+        OrchestrationGrpcService::new(coordinator, state.work_hub.clone())
+            .with_shutdown(shutdown.child_token()),
     ));
     routes.add_service(WorkerServiceServer::new(
         WorkerGrpcService::new(state.storage, state.work_hub)
             .with_events(state.events.clone())
-            .with_metrics(state.metrics),
+            .with_metrics(state.metrics)
+            .with_shutdown(shutdown.child_token()),
     ));
-    routes.add_service(EventServiceServer::new(EventGrpcService::new(
-        state.events,
-        state.broker,
-    )));
+    routes.add_service(EventServiceServer::new(
+        EventGrpcService::new(state.events, state.broker).with_shutdown(shutdown),
+    ));
     let grpc_router = routes.routes().prepare().into_axum_router();
 
     http_router.merge(grpc_router)
@@ -197,7 +205,7 @@ pub async fn serve(
         None
     };
 
-    let router = build_router(state);
+    let router = build_router_with_shutdown(state, shutdown.child_token());
     let serve_result = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown.cancelled_owned())
         .await

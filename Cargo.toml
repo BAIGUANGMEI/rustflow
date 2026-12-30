@@ -12,6 +12,7 @@ members = [
     "crates/rustflow-server",
     "crates/rustflow-sdk-core",
     "crates/rustflow-sdk-rust",
+    "crates/rustflow-bench",
     "crates/rustflow-cli",
 ]
 exclude = ["crates/rustflow-sdk-python"]
@@ -19,7 +20,7 @@ exclude = ["crates/rustflow-sdk-python"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "Apache-2.0 OR MIT"
 authors = ["rustflow contributors"]
 repository = "https://github.com/BAIGUANGMEI/rustflow"
@@ -104,12 +105,18 @@ sea-query-sqlx = { version = "0.9", features = [
     "with-json",
 ] }
 
-# Messaging & container runtime (M3)
+# Messaging, TLS & container/orchestrator runtime (M3/M4)
 redis = { version = "1.8", default-features = false, features = ["tokio-comp", "streams"] }
 async-nats = { version = "0.53", default-features = false, features = ["ring", "jetstream"] }
 bollard = "0.22"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1.0"
+kube = { version = "5.3", default-features = false, features = ["client", "rustls-tls", "ring"] }
+k8s-openapi = { version = "0.29", features = ["latest"] }
 
-# Testing
+# Testing & benchmarks
+criterion = "0.8"
 proptest = "1.12"
 tempfile = "3.27"
 

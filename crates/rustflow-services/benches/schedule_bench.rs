@@ -1,0 +1,47 @@
+use std::hint::black_box;
+
+use chrono::{Duration, TimeZone, Utc};
+use criterion::{Criterion, criterion_group, criterion_main};
+use rustflow_core::Schedule;
+use rustflow_services::schedule::upcoming_occurrences;
+
+fn bench_schedule_evaluation(c: &mut Criterion) {
+    let start = Utc.with_ymd_and_hms(2026, 12, 30, 0, 0, 0).unwrap();
+    let end = start + Duration::days(7);
+
+    let cron_utc = Schedule::Cron {
+        expression: "*/15 * * * *".to_string(),
+        timezone: "UTC".to_string(),
+    };
+    let cron_tz = Schedule::Cron {
+        expression: "0 9 * * *".to_string(),
+        timezone: "Asia/Shanghai".to_string(),
+    };
+    let interval = Schedule::Interval {
+        seconds: 300,
+        anchor_time: Some(start),
+    };
+    let rrule = Schedule::RRule {
+        rrule: "FREQ=HOURLY;INTERVAL=6;COUNT=20".to_string(),
+        timezone: "UTC".to_string(),
+    };
+
+    c.bench_function("schedule/cron_utc_20_runs", |b| {
+        b.iter(|| black_box(upcoming_occurrences(&cron_utc, start, end, 20).unwrap()));
+    });
+
+    c.bench_function("schedule/cron_asia_shanghai_7_runs", |b| {
+        b.iter(|| black_box(upcoming_occurrences(&cron_tz, start, end, 7).unwrap()));
+    });
+
+    c.bench_function("schedule/interval_anchored_20_runs", |b| {
+        b.iter(|| black_box(upcoming_occurrences(&interval, start, end, 20).unwrap()));
+    });
+
+    c.bench_function("schedule/rrule_20_runs", |b| {
+        b.iter(|| black_box(upcoming_occurrences(&rrule, start, end, 20).unwrap()));
+    });
+}
+
+criterion_group!(benches, bench_schedule_evaluation);
+criterion_main!(benches);

@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-cli:
+    name: Build CLI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release -p rustflow-cli --features docker,kubernetes --target ${{ matrix.target }}
+      - name: Package archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/rustflow" dist/
+          tar -czf "rustflow-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" -C dist rustflow
+          sha256sum "rustflow-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" > "rustflow-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256"
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\rustflow.exe" dist\
+          $zip = "rustflow-${{ github.ref_name }}-${{ matrix.target }}.zip"
+          Compress-Archive -Path dist\rustflow.exe -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Out-File -Encoding ascii "$zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustflow-${{ matrix.target }}
+          path: |
+            rustflow-${{ github.ref_name }}-${{ matrix.target }}.tar.gz*
+            rustflow-${{ github.ref_name }}-${{ matrix.target }}.zip*
+
+  build-python-wheel:
+    name: Build Python SDK Wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: crates/rustflow-sdk-python
+          args: --release --out dist --compatibility manylinux_2_28
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheels
+          path: crates/rustflow-sdk-python/dist/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-cli, build-python-wheel]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

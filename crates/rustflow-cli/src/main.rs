@@ -111,13 +111,17 @@ enum WorkerCommands {
         #[arg(long, default_value_t = 4)]
         max_concurrent: usize,
 
-        /// Execution driver backend (`process` or `docker`).
+        /// Execution driver backend (`process`, `docker`, or `kubernetes`).
         #[arg(long, default_value = "process")]
         driver: String,
 
-        /// Default Docker image when using `--driver docker` and template omits `image`.
+        /// Default container image when using `--driver docker|kubernetes` and template omits `image`.
         #[arg(long)]
         default_image: Option<String>,
+
+        /// Default Kubernetes namespace when using `--driver kubernetes`.
+        #[arg(long, default_value = "default")]
+        namespace: String,
     },
 }
 
@@ -282,6 +286,7 @@ async fn run() -> Result<()> {
                 max_concurrent,
                 driver,
                 default_image,
+                namespace,
             } => {
                 init_tracing(&ObservabilityConfig::default());
                 let infra_driver: Arc<dyn InfraDriver> = match driver.as_str() {
@@ -300,9 +305,28 @@ async fn run() -> Result<()> {
                             ));
                         }
                     }
+                    "kubernetes" => {
+                        #[cfg(feature = "kubernetes")]
+                        {
+                            let cfg = rustflow_worker::KubernetesDriverConfig {
+                                default_namespace: namespace,
+                                default_image,
+                                ..rustflow_worker::KubernetesDriverConfig::default()
+                            };
+                            Arc::new(rustflow_worker::KubernetesDriver::connect_default(cfg).await?)
+                        }
+                        #[cfg(not(feature = "kubernetes"))]
+                        {
+                            let _ = (default_image, namespace);
+                            return Err(RustflowError::Config(
+                                "kubernetes driver requires compiling with `--features kubernetes`"
+                                    .to_string(),
+                            ));
+                        }
+                    }
                     other => {
                         return Err(RustflowError::Config(format!(
-                            "unsupported worker driver `{other}` (expected `process` or `docker`)"
+                            "unsupported worker driver `{other}` (expected `process`, `docker`, or `kubernetes`)"
                         )));
                     }
                 };
@@ -325,7 +349,7 @@ async fn run() -> Result<()> {
         },
         Commands::Version => {
             println!(
-                "rustflow {} (storage: sqlite, postgres | brokers: in_memory, redis, nats[opt] | drivers: process, docker)",
+                "rustflow {} (storage: sqlite, postgres | brokers: in_memory, redis, nats[opt] | drivers: process, docker, kubernetes[opt])",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(())

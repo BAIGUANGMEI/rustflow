@@ -24,6 +24,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 
 use crate::coordinator::OrchestrationCoordinator;
 use crate::metrics::MetricsRegistry;
@@ -39,6 +40,7 @@ pub(crate) struct HttpState {
     pub(crate) broker: Arc<dyn EventBroker>,
     pub(crate) events: Arc<EventIngestor>,
     pub(crate) metrics: Arc<MetricsRegistry>,
+    pub(crate) shutdown: CancellationToken,
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,6 +157,7 @@ pub(crate) fn build_http_router(
     broker: Arc<dyn EventBroker>,
     events: Arc<EventIngestor>,
     metrics: Arc<MetricsRegistry>,
+    shutdown: CancellationToken,
 ) -> Router {
     let state = HttpState {
         coordinator,
@@ -162,6 +165,7 @@ pub(crate) fn build_http_router(
         broker,
         events,
         metrics,
+        shutdown,
     };
     Router::new()
         .route("/", get(index_html))
@@ -663,10 +667,12 @@ async fn stream_events(
     let (tx, rx) = mpsc::channel::<Result<SseEvent, Infallible>>(SSE_BUFFER);
     let name_prefix = q.name_prefix;
     let resource_kind = q.resource_kind;
+    let shutdown = state.shutdown;
 
     tokio::spawn(async move {
         loop {
             tokio::select! {
+                () = shutdown.cancelled() => break,
                 () = tx.closed() => break,
                 maybe_event = sub.next() => {
                     match maybe_event {

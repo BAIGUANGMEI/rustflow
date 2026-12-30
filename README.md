@@ -16,17 +16,18 @@ rustflow/
     ├── rustflow-services/      # Cron/Interval/RRule evaluator, SchedulerService, LeaseReaperService
     ├── rustflow-messaging/     # Pluggable EventBroker (InMemory, Redis Streams, optional NATS)
     ├── rustflow-events/        # EventIngestor, ActionExecutor, Reactive & Proactive AutomationEngine
-    ├── rustflow-worker/        # MiniJinja job renderer, ProcessDriver, DockerDriver (bollard)
+    ├── rustflow-worker/        # MiniJinja job renderer, Process / Docker / Kubernetes drivers
     ├── rustflow-server/        # Single-port Axum (HTTP/JSON + SSE + Web UI + /metrics) + Tonic gRPC
     ├── rustflow-sdk-core/      # Shared cross-language gRPC client, LeaseGuard, LogBatcher
     ├── rustflow-sdk-rust/      # Ergonomic async Rust SDK (FlowRunner, FlowContext, TaskContext)
     ├── rustflow-sdk-python/    # Thin PyO3 0.30 + maturin Python SDK (@flow, @task, get_run_logger)
+    ├── rustflow-bench/         # End-to-end throughput & p50/p95/p99 latency benchmark CLI
     └── rustflow-cli/           # Single binary CLI (init-config, db, server start, worker start, version)
 ```
 
 ## M0 Deliverables
 
-- **Workspace & Tooling**: Rust Edition 2024 (`rustc >= 1.94`), `unsafe_code = "forbid"`, CI matrix for `fmt`, `clippy`, SQLite, and PostgreSQL 17.
+- **Workspace & Tooling**: Rust Edition 2024 (`rustc >= 1.95`), `unsafe_code = "forbid"`, CI matrix for `fmt`, `clippy`, SQLite, PostgreSQL 17, Redis 7, NATS 2 JetStream, and Python SDK E2E.
 - **`rustflow-core`**:
   - Monotonic `UUIDv7` strongly-typed IDs (`FlowId`, `FlowRunId`, `TaskRunId`, `LeaseId`, etc.).
   - Microsecond-normalized UTC timestamps so SQLite and PostgreSQL preserve identical precision.
@@ -68,6 +69,15 @@ rustflow/
 - **`rustflow-events`**: Durable `EventIngestor`, `ActionExecutor` (`TriggerDeployment`, `CancelFlowRun`, real HTTP `Webhook`, `LogAlert`), and `AutomationEngine` supporting sliding-window **Reactive** triggers and `DelayQueue`-backed **Proactive** SLA timers with crash recovery via `recover_pending_buckets()`.
 - **`rustflow-server` Observability, Events & Web UI**: Single-port `EventService` gRPC (`IngestEvents` / `SubscribeEvents`), `POST /webhooks/{slug}`, `GET /api/v1/events`, `GET /api/v1/events/stream` (SSE), `GET/POST /api/v1/automations`, `GET /metrics` (Prometheus text exposition), `GET /api/v1/stats`, and zero-CDN embedded dark-mode Web UI (`GET /`).
 - **`rustflow-worker` & CLI**: Added `DockerDriver` via `bollard 0.22` (MiniJinja `image` & `network_mode` rendering, bounded stdout/stderr log capture, guaranteed container cleanup), `--driver process|docker` and `--default-image` flags on `rustflow worker start`, and `open_broker(&cfg.messaging)` wiring in `rustflow server start`.
+
+## M4 Deliverables (`v0.1.0` Release Readiness)
+
+- **Graceful Stream Shutdown**: Coordinated `CancellationToken` shutdown threaded into SSE (`GET /api/v1/events/stream`), `EventService::SubscribeEvents`, `WorkerService::StreamWork`, and `OrchestrationService::SubscribeSignals`, verified by live E2E test.
+- **HTTPS / TLS Outbound Webhooks**: `DefaultActionExecutor` now supports `https://` webhooks via `rustls` (`ring` + `webpki-roots`) alongside `http://`, with unit tests covering TLS config init, scheme validation, and HTTP status handling.
+- **Kubernetes Driver (`--features kubernetes`)**: Added `KubernetesDriver` (`kube 5.3` + `k8s-openapi 0.29`) with MiniJinja `namespace`/`service_account` rendering, `build_job_manifest`, `evaluate_job_status`, pod log tailing, cleanup deletion, and CLI `--driver kubernetes` / `--namespace` flags.
+- **NATS JetStream Integration Test**: Added live test in `crates/rustflow-messaging/tests/nats_integration.rs` and wired into `.github/workflows/ci.yml`.
+- **Benchmarks**: Added `criterion` micro-benchmarks (`rustflow-orchestration`, `rustflow-services`) and end-to-end async benchmark CLI `rustflow-bench` (real measured results in [docs/benchmarks.md](docs/benchmarks.md)).
+- **Open-Source Packaging**: Multi-stage `Dockerfile`, updated `docker-compose.yml`, `LICENSE-MIT`, `LICENSE-APACHE`, [docs/architecture.md](docs/architecture.md), [docs/deployment.md](docs/deployment.md), [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and cross-platform [release.yml](.github/workflows/release.yml).
 
 ## Quickstart
 
@@ -133,8 +143,16 @@ def pipeline():
 - **M1 (Done)**: `rustflow-orchestration` rule pipeline, single-port gRPC/HTTP server, `rustflow-sdk-core` & `rustflow-sdk-rust`, full E2E closure.
 - **M2 (Done)**: Deployments, Scheduler (Cron/Interval/RRule), LeaseReaper, `WorkerService` Hybrid Push+Pull, `ProcessDriver` Worker, and PyO3 Python SDK.
 - **M3 (Done)**: EventBus (InMemory + Redis Streams + optional NATS), Reactive/Proactive Automations with crash recovery, `EventService` gRPC, Webhooks, SSE, Prometheus `/metrics`, embedded Web UI, and `DockerDriver`.
-- **M4**: Benchmarks, Kubernetes driver, docs, and `v0.1.0` open-source release.
+- **M4 (Done)**: Graceful stream shutdown, HTTPS webhooks, `KubernetesDriver`, NATS integration test, `criterion` & `rustflow-bench` benchmarks, Docker packaging, documentation, and `v0.1.0` release workflow.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Deployment Guide](docs/deployment.md)
+- [Benchmarks](docs/benchmarks.md)
+- [Changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md)
 
 ## License
 
-Dual-licensed under `Apache-2.0 OR MIT`.
+Dual-licensed under [Apache-2.0](LICENSE-APACHE) OR [MIT](LICENSE-MIT).

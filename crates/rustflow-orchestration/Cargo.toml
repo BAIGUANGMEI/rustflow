@@ -17,4 +17,9 @@ serde_json.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "pipeline_bench"
+harness = false

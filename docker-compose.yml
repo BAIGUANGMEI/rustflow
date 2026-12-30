@@ -16,5 +16,73 @@ services:
     volumes:
       - rustflow_pg_data:/var/lib/postgresql/data
 
+  redis:
+    image: redis:7-alpine
+    container_name: rustflow-redis
+    ports:
+      - "${RUSTFLOW_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  nats:
+    image: nats:2-alpine
+    container_name: rustflow-nats
+    profiles: ["nats"]
+    command: ["-js"]
+    ports:
+      - "${RUSTFLOW_NATS_PORT:-4222}:4222"
+
+  rustflow-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rustflow-server
+    profiles: ["app"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      RUSTFLOW_SERVER__HOST: 0.0.0.0
+      RUSTFLOW_SERVER__PORT: 4200
+      RUSTFLOW_STORAGE__BACKEND: postgres
+      RUSTFLOW_STORAGE__URL: postgres://${RUSTFLOW_PG_USER:-rustflow}:${RUSTFLOW_PG_PASSWORD:-rustflow}@postgres:5432/${RUSTFLOW_PG_DB:-rustflow_test}
+      RUSTFLOW_STORAGE__MAX_CONNECTIONS: 20
+      RUSTFLOW_STORAGE__MIN_CONNECTIONS: 2
+      RUSTFLOW_STORAGE__ACQUIRE_TIMEOUT_SECS: 10
+      RUSTFLOW_MESSAGING__BACKEND: redis
+      RUSTFLOW_MESSAGING__URL: redis://redis:6379
+      RUSTFLOW_MESSAGING__STREAM_PREFIX: rustflow:events
+      RUSTFLOW_OBSERVABILITY__LOG_LEVEL: info
+      RUSTFLOW_OBSERVABILITY__LOG_FORMAT: json
+    ports:
+      - "${RUSTFLOW_PORT:-4200}:4200"
+
+  rustflow-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rustflow-worker
+    profiles: ["app"]
+    depends_on:
+      - rustflow-server
+    command:
+      [
+        "worker",
+        "start",
+        "--pool",
+        "${RUSTFLOW_WORKER_POOL:-default}",
+        "--name",
+        "${RUSTFLOW_WORKER_NAME:-compose-worker}",
+        "--api-url",
+        "http://rustflow-server:4200",
+        "--driver",
+        "process",
+      ]
+
 volumes:
   rustflow_pg_data:
