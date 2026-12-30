@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use rustflow_core::{
     AcquireLeaseOutcome, AcquireLeaseRequest, ConcurrencyLease, ConcurrencyLimit,
-    ConcurrencyLimitId, LeaseId, ReapLeasesSummary, Result, RustflowError, UpsertConcurrencyLimit,
-    now_utc, truncate_micros,
+    ConcurrencyLimitId, LeaseId, Pagination, ReapLeasesSummary, Result, RustflowError,
+    UpsertConcurrencyLimit, now_utc, truncate_micros,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -88,6 +88,22 @@ impl LeaseRepo for PostgresStorage {
         .map_err(map_pg_err)?;
 
         Ok(row.as_ref().map(row_to_limit))
+    }
+
+    async fn list_concurrency_limits(
+        &self,
+        pagination: Pagination,
+    ) -> Result<Vec<ConcurrencyLimit>> {
+        let rows = sqlx::query(
+            "SELECT id, tag, max_slots, active_slots, slot_decay_per_second, active, created_at, updated_at FROM concurrency_limits ORDER BY tag ASC LIMIT $1 OFFSET $2",
+        )
+        .bind(i64::from(pagination.limit))
+        .bind(i64::from(pagination.offset))
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(rows.iter().map(row_to_limit).collect())
     }
 
     async fn acquire_lease(

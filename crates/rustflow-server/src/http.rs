@@ -31,6 +31,8 @@ use crate::metrics::MetricsRegistry;
 use crate::work_hub::WorkNotifyHub;
 
 const EMBEDDED_UI_HTML: &str = include_str!("ui/index.html");
+const EMBEDDED_UI_CSS: &str = include_str!("ui/app.css");
+const EMBEDDED_UI_JS: &str = include_str!("ui/app.js");
 const SSE_BUFFER: usize = 128;
 
 #[derive(Clone, Debug)]
@@ -169,6 +171,8 @@ pub(crate) fn build_http_router(
     };
     Router::new()
         .route("/", get(index_html))
+        .route("/assets/app.css", get(ui_css))
+        .route("/assets/app.js", get(ui_js))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(prometheus_metrics))
@@ -182,7 +186,10 @@ pub(crate) fn build_http_router(
         )
         .route("/api/v1/flow-runs/{id}/logs", get(list_flow_run_logs))
         .route("/api/v1/flow-runs/{id}/cancel", post(cancel_flow_run))
-        .route("/api/v1/concurrency-limits", post(upsert_concurrency_limit))
+        .route(
+            "/api/v1/concurrency-limits",
+            get(list_concurrency_limits).post(upsert_concurrency_limit),
+        )
         .route(
             "/api/v1/work-pools",
             get(list_work_pools).post(upsert_work_pool),
@@ -205,6 +212,31 @@ pub(crate) fn build_http_router(
 
 async fn index_html() -> Html<&'static str> {
     Html(EMBEDDED_UI_HTML)
+}
+
+async fn ui_css() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        EMBEDDED_UI_CSS,
+    )
+}
+
+async fn ui_js() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        EMBEDDED_UI_JS,
+    )
 }
 
 async fn prometheus_metrics(State(state): State<HttpState>) -> impl IntoResponse {
@@ -410,6 +442,23 @@ async fn cancel_flow_run(
 
     match coord.cancel_flow_run(flow_run_id, reason).await {
         Ok(run) => (StatusCode::OK, Json(json!({ "flow_run": run }))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn list_concurrency_limits(
+    State(state): State<HttpState>,
+    Query(q): Query<PaginationQuery>,
+) -> Response {
+    let pagination = Pagination::new(q.limit.unwrap_or(100), q.offset.unwrap_or(0));
+    match state
+        .coordinator
+        .storage()
+        .leases()
+        .list_concurrency_limits(pagination)
+        .await
+    {
+        Ok(limits) => (StatusCode::OK, Json(json!({ "limits": limits }))).into_response(),
         Err(err) => error_response(err),
     }
 }

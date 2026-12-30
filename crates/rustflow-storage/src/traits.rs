@@ -214,6 +214,12 @@ pub trait LeaseRepo: Send + Sync {
     /// Retrieves a concurrency limit by its unique `tag`.
     async fn get_concurrency_limit_by_tag(&self, tag: &str) -> Result<Option<ConcurrencyLimit>>;
 
+    /// Lists global concurrency limits ordered by `tag`.
+    async fn list_concurrency_limits(
+        &self,
+        pagination: Pagination,
+    ) -> Result<Vec<ConcurrencyLimit>>;
+
     /// Atomically checks limit availability, records a lease expiring at `now + ttl_ms`,
     /// and increments `active_slots`.
     async fn acquire_lease(

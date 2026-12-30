@@ -538,7 +538,7 @@ async fn m3_proactive_bucket_crash_recovery() {
 async fn m3_single_port_grpc_event_service_sse_metrics_and_web_ui() {
     let srv = M3TestServer::start().await;
 
-    // 1. Embedded Web UI on GET /
+    // 1. Embedded Web UI on GET / and modular static assets
     let (ui_status, ui_ct, ui_html) = srv.http_raw(Method::GET, "/", None).await;
     assert_eq!(ui_status, StatusCode::OK);
     assert!(
@@ -546,7 +546,53 @@ async fn m3_single_port_grpc_event_service_sse_metrics_and_web_ui() {
         "unexpected content-type: {ui_ct}"
     );
     assert!(ui_html.contains("rustflow"));
+    assert!(ui_html.contains("/assets/app.css"));
+    assert!(ui_html.contains("/assets/app.js"));
     assert!(ui_html.contains("/api/v1/events/stream"));
+
+    let (css_status, css_ct, css_body) = srv.http_raw(Method::GET, "/assets/app.css", None).await;
+    assert_eq!(css_status, StatusCode::OK);
+    assert!(
+        css_ct.contains("text/css"),
+        "unexpected css content-type: {css_ct}"
+    );
+    assert!(!css_body.is_empty());
+
+    let (js_status, js_ct, js_body) = srv.http_raw(Method::GET, "/assets/app.js", None).await;
+    assert_eq!(js_status, StatusCode::OK);
+    assert!(
+        js_ct.contains("javascript"),
+        "unexpected js content-type: {js_ct}"
+    );
+    assert!(!js_body.is_empty());
+
+    // 1b. Concurrency limits upsert + list endpoint
+    let (up_status, up_json) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/concurrency-limits",
+            Some(json!({
+                "tag": "ui-gpu-pool",
+                "max_slots": 6,
+                "slot_decay_per_second": 0.5,
+                "active": true
+            })),
+        )
+        .await;
+    assert_eq!(up_status, StatusCode::OK);
+    assert_eq!(up_json["limit"]["tag"], "ui-gpu-pool");
+    assert_eq!(up_json["limit"]["max_slots"], 6);
+
+    let (lim_status, lim_json) = srv
+        .http_json(Method::GET, "/api/v1/concurrency-limits", None)
+        .await;
+    assert_eq!(lim_status, StatusCode::OK);
+    let limits = lim_json["limits"].as_array().expect("limits array");
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0]["tag"], "ui-gpu-pool");
+    assert_eq!(limits[0]["max_slots"], 6);
+    assert_eq!(limits[0]["active_slots"], 0);
+    assert_eq!(limits[0]["active"], true);
 
     // 2. Prometheus metrics endpoint on GET /metrics
     let (m_status, m_ct, m_body) = srv.http_raw(Method::GET, "/metrics", None).await;

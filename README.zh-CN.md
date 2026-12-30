@@ -52,14 +52,16 @@
 
 ## 内置 Web UI
 
-启动服务后访问 `http://127.0.0.1:4200/` 即可打开零外部 CDN 依赖的内嵌深色控制台：
+启动服务后访问 `http://127.0.0.1:4200/` 即可打开零外部 CDN 依赖、单二进制内嵌的生产级 **Orchestration Workbench**（无需 Node 构建链，支持深色/浅色主题与 **EN / 中文** 实时切换）：
 
-![rustflow 内置 Web UI 控制台截图](docs/assets/webui-dashboard.png)
+![rustflow 内置 Web UI 总览仪表盘截图](docs/assets/webui-dashboard.png)
 
-- **实时指标总览**：Flow Runs 创建 / 完成 / 失败 / 崩溃、事件摄取量、自动化触发次数与 Webhook 接收量。
-- **全链路运行检查**：查看最近 Flow Runs、展开 Task Runs 与重试次数、完整状态迁移链（`from -> to`）与异步日志，支持一键取消。
-- **部署与资源池**：浏览 Flows、Work Pools、在线 Worker 心跳状态，以及手动触发 Deployments 运行。
-- **自动化与事件流**：可视化查看/创建 Reactive 与 Proactive JSON 规则，一键发送 Demo Webhook，并通过 **SSE**（`/api/v1/events/stream`）实时观察事件流与历史记录。
+![rustflow 滑出式运行详情抽屉与任务甘特图截图](docs/assets/webui-inspector.png)
+
+- **总览仪表盘**：核心 KPI 卡片、纯 SVG **近期运行耗时柱状图**（点击柱体直达详情）、**状态分布环形图**、近期运行表、实时 SSE 事件预览以及运行时健康卡片与 Prometheus `/metrics` 查看器。
+- **运行记录与滑出式详情抽屉**：多维状态筛选标签、Flow 下拉筛选、全局搜索（快捷键 `/`）与分页；右侧抽屉内置 **任务甘特图**（展示重试次数、缓存命中与 `data_ref`）、**状态迁移审计链**、**日志控制台**（级别筛选、搜索、复制与 `.log` 下载）及原始 JSON 参数查看与一键取消/重跑。
+- **部署、资源池与并发限额**：新建/编辑带 cron/interval/rrule 调度的 Deployment 与 JSON 参数触发弹窗；管理 Process/Docker/Kubernetes 资源池、作业模板预设与 Worker 心跳；实时查看与启停**全局并发限额**（`GET/POST /api/v1/concurrency-limits`）。
+- **自动化规则、Webhook 与实时事件流**：通过预设创建/启停 Reactive 与 Proactive 规则，内置 `POST /webhooks/{slug}` 调试器，支持实时 SSE 与历史领域事件分栏检索并一键跳转关联 Flow Run。
 
 ## 系统架构
 

@@ -443,6 +443,41 @@ async fn conformance_concurrency_lease_high_contention(backend: Arc<dyn StorageB
     assert_eq!(limit.max_slots, 3);
     assert_eq!(limit.active_slots, 0);
 
+    let extra_tag = "high-contention-io";
+    backend
+        .leases()
+        .upsert_concurrency_limit(UpsertConcurrencyLimit::new(extra_tag, 8))
+        .await
+        .expect("upsert extra limit");
+
+    let listed = backend
+        .leases()
+        .list_concurrency_limits(Pagination::new(50, 0))
+        .await
+        .expect("list limits");
+    let listed_tags: Vec<&str> = listed.iter().map(|l| l.tag.as_str()).collect();
+    assert!(listed_tags.contains(&tag));
+    assert!(listed_tags.contains(&extra_tag));
+    let gpu_entry = listed.iter().find(|l| l.tag == tag).expect("gpu entry");
+    assert_eq!(gpu_entry.max_slots, 3);
+    assert_eq!(gpu_entry.active_slots, 0);
+    assert!(gpu_entry.active);
+
+    let paged_first = backend
+        .leases()
+        .list_concurrency_limits(Pagination::new(1, 0))
+        .await
+        .expect("list page 1");
+    let paged_second = backend
+        .leases()
+        .list_concurrency_limits(Pagination::new(1, 1))
+        .await
+        .expect("list page 2");
+    assert_eq!(paged_first.len(), 1);
+    assert_eq!(paged_second.len(), 1);
+    assert_ne!(paged_first[0].tag, paged_second[0].tag);
+    assert!(paged_first[0].tag < paged_second[0].tag);
+
     // Unknown and inactive tag checks.
     let missing = backend
         .leases()

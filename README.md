@@ -52,14 +52,16 @@ Inspired by Prefect's code-first ergonomics—engineered for both **single-binar
 
 ## Embedded Web UI
 
-Start the server and open `http://127.0.0.1:4200/` for the zero-CDN, single-file dark-mode dashboard:
+Start the server and open `http://127.0.0.1:4200/` for the zero-CDN, single-binary embedded **Orchestration Workbench** (no Node build step required, Dark/Light themes, and **EN / 中文** switcher):
 
-![rustflow embedded Web UI dashboard screenshot](docs/assets/webui-dashboard.png)
+![rustflow embedded Web UI Overview dashboard](docs/assets/webui-dashboard.png)
 
-- **Live KPI Overview**: Flow runs created / completed / failed / crashed, events ingested, automations fired, and webhooks accepted.
-- **Run Inspector**: Browse recent flow runs, expand task runs & retry attempts, audit state transitions (`from -> to`), inspect batched logs, and cancel runs in one click.
-- **Deployments & Work Pools**: Track registered flows, work pools, worker heartbeats, and trigger deployments manually.
-- **Automations & Live Events**: Create/view Reactive and Proactive JSON rules, fire a demo webhook, and watch events arrive in real time via **SSE** (`/api/v1/events/stream`).
+![rustflow Slide-Over Run Inspector with Task Gantt timeline](docs/assets/webui-inspector.png)
+
+- **Overview Dashboard**: Executive KPI cards, pure-SVG **Recent Run Duration Timeline** (click any bar to inspect), **State Distribution Donut**, recent runs table, live SSE event preview, and Runtime Health + Prometheus `/metrics` inspector.
+- **Flow Runs & Slide-Over Run Inspector**: State filter chips, flow selector, global search (`/` shortcut), pagination, and a right-hand inspector drawer with **Task Gantt Timeline** (retries, cache hits, `data_ref`), **State Transition** audit chain, **Log Console** (level filter, search, copy, `.log` download), and raw JSON viewer with one-click cancel/re-run.
+- **Deployments, Work Pools & Concurrency**: Create/edit deployments with cron/interval/rrule schedules and JSON parameter trigger modals; manage Process/Docker/Kubernetes work pools, `base_job_template` presets, and worker heartbeats; monitor and toggle **global concurrency limits** (`GET/POST /api/v1/concurrency-limits`).
+- **Automations, Webhooks & Live Event Stream**: Build/toggle Reactive and Proactive automation rules from presets, test `POST /webhooks/{slug}` live, and explore real-time SSE + persisted historical domain events side-by-side with direct jump-to-run links.
 
 ## Architecture
 
