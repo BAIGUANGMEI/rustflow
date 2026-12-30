@@ -1,0 +1,132 @@
+# Deployment & Configuration
+
+Configuration layers follow `figment` precedence (**lowest → highest**):
+
+1. Built-in defaults
+2. TOML file passed via `--config`
+3. Environment variables prefixed with `RUSTFLOW_` using `__` as nesting separator
+
+## 1. Example Configuration (`config/rustflow.example.toml`)
+
+```toml
+[server]
+host = "127.0.0.1"
+port = 4200
+graceful_shutdown_secs = 30
+role = "all" # "all" | "api" | "background"
+# api_keys = ["replace-with-strong-token"]
+# secret_key = "replace-with-master-encryption-key"
+
+[storage]
+backend = "sqlite"
+path = "./rustflow.db"
+max_read_connections = 4
+busy_timeout_ms = 5000
+
+[messaging]
+backend = "in_memory"
+channel_capacity = 4096
+
+[observability]
+log_level = "info"
+log_format = "pretty" # "pretty" | "json"
+```
+
+## 2. Production Cluster Mode (PostgreSQL 17 + Redis / NATS)
+
+Switch backends without recompiling binaries:
+
+```bash
+export RUSTFLOW_SERVER__HOST=0.0.0.0
+export RUSTFLOW_SERVER__PORT=4200
+export RUSTFLOW_STORAGE__BACKEND=postgres
+export RUSTFLOW_STORAGE__URL=postgres://rustflow:secret@pg:5432/rustflow
+export RUSTFLOW_STORAGE__MAX_CONNECTIONS=20
+export RUSTFLOW_STORAGE__MIN_CONNECTIONS=2
+export RUSTFLOW_STORAGE__ACQUIRE_TIMEOUT_SECS=10
+export RUSTFLOW_MESSAGING__BACKEND=redis
+export RUSTFLOW_MESSAGING__URL=redis://redis:6379
+export RUSTFLOW_MESSAGING__STREAM_PREFIX=rustflow:events
+export RUSTFLOW_OBSERVABILITY__LOG_FORMAT=json
+
+rustflow server start
+```
+
+For NATS JetStream, compile with `--features rustflow-messaging/nats`:
+
+```toml
+[messaging]
+backend = "nats"
+url = "nats://nats:4222"
+stream_name = "RUSTFLOW_EVENTS"
+```
+
+Or launch the full stack with Docker Compose:
+
+```bash
+docker compose --profile app up -d --build
+# Optional NATS JetStream
+docker compose --profile nats up -d nats
+```
+
+## 3. Worker Deployment & MiniJinja Job Templates
+
+### Docker Work Pool Template
+
+```json
+{
+  "image": "python:{{ flow_run.parameters.py_tag | default('3.12-slim') }}",
+  "command": ["python", "-c", "print('hello from docker')"],
+  "env": {
+    "TARGET_ENV": "{{ flow_run.parameters.env | default('prod') }}"
+  }
+}
+```
+
+### Kubernetes Worker (`--features kubernetes`)
+
+```bash
+cargo build --release -p rustflow-cli --features kubernetes
+rustflow worker start \
+  --pool k8s-pool \
+  --driver kubernetes \
+  --namespace batch-prod \
+  --default-image ghcr.io/example/rustflow-job:0.1.0 \
+  --api-url http://rustflow-server:4200
+```
+
+```json
+{
+  "image": "ghcr.io/example/rustflow-job:{{ flow_run.parameters.tag | default('0.1.0') }}",
+  "namespace": "batch-{{ flow_run.parameters.env | default('prod') }}",
+  "service_account": "rustflow-runner",
+  "command": ["python", "flow.py"]
+}
+```
+
+Ensure the worker's ServiceAccount has RBAC permissions for `batch/jobs` (`create`, `get`, `delete`, `list`) and `pods` / `pods/log` (`list`, `get`).
+
+## 4. Security, RBAC, Workspaces & Multi-Active Controls
+
+- **Open-Admin Local Mode**: When no static credentials (`server.api_keys`, `server.scoped_keys`, `server.basic_auth`) and no active database API keys exist, local requests operate transparently in open-admin mode.
+- **RBAC (`viewer` / `operator` / `admin`)**: Once any credential or DB key exists, `/api/v1/*` and gRPC services enforce constant-time checks via `Authorization: Bearer <key>`, `x-api-key: <key>`, `Authorization: Basic <base64(user:pass)>`, or `?api_key=<key>` (SSE). `viewer` is read-only; `operator` performs operational writes; `admin` manages API keys, workspaces, and audit logs.
+- **Scoped Static Keys & Basic Auth**: Configure `server.scoped_keys` (name, key, role, workspace) and `server.basic_auth` (username, password, role, workspace), or issue revocable SHA-256 hashed DB keys (`rf_*`) via `POST /api/v1/auth/keys` or `rustflow auth key create`.
+- **Workspaces & Audit Logs**: Scope requests with `X-Rustflow-Workspace: <name>` (default: `default`). Mutations and governance actions are recorded automatically in `audit_logs` (`GET /api/v1/audit-logs`).
+- **At-Rest Secret Encryption**: Set `server.secret_key` to enable AES-256-GCM encryption for secret Variables (`is_secret = true`) and typed Block `secret_fields`.
+- **Multi-Active Process Roles**: Run dedicated `--role api` replicas behind a load balancer and `--role background` replicas for scheduler, reaper, and automation duties; cancellation signals relay across nodes over `EventBroker`.
+
+## 5. Prometheus Metrics
+
+Scrape `GET /metrics` (`text/plain; version=0.0.4`):
+
+- `rustflow_flow_runs_created_total`
+- `rustflow_flow_runs_completed_total`
+- `rustflow_flow_runs_failed_total`
+- `rustflow_flow_runs_cancelled_total`
+- `rustflow_flow_runs_crashed_total`
+- `rustflow_task_runs_created_total`
+- `rustflow_task_runs_completed_total`
+- `rustflow_task_runs_failed_total`
+- `rustflow_events_ingested_total`
+- `rustflow_automations_triggered_total`
+- `rustflow_webhook_requests_total`

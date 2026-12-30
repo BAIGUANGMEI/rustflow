@@ -1,0 +1,69 @@
+# 系统架构
+
+`rustflow` 是基于 Rust Edition 2024（`unsafe_code = "forbid"`）构建的动态代码优先工作流编排引擎，在单一 TCP 端口上同时暴露 gRPC (`h2c`)、HTTP/JSON REST、SSE 与内嵌 Web UI，兼顾单二进制 SQLite 部署与横向扩展的 PostgreSQL 集群。
+
+<ArchitectureDiagram />
+
+## Workspace 模块结构
+
+```text
+rustflow/
+├── proto/rustflow/v1/          # 统一 Protobuf / gRPC 契约
+├── config/                     # 配置模板（rustflow.example.toml）
+├── docs/                       # 架构、部署、基准测试报告与图表资源
+└── crates/
+    ├── rustflow-core/          # 领域模型、UUIDv7 ID、状态机、figment 分层配置
+    ├── rustflow-proto/         # Tonic/Prost 绑定（内置 vendored protoc）与互转
+    ├── rustflow-storage/       # 仓储 trait + SQLite WAL / PostgreSQL 双实现
+    ├── rustflow-orchestration/ # 纯内存 RulePipeline + proptest 属性测试 + criterion 基准
+    ├── rustflow-services/      # Cron/Interval/RRule 调度器 + LeaseReaperService
+    ├── rustflow-messaging/     # InMemory / Redis Streams / 可选 NATS JetStream 总线
+    ├── rustflow-events/        # EventIngestor、HTTP/HTTPS ActionExecutor、AutomationEngine
+    ├── rustflow-worker/        # MiniJinja 模板渲染 + Process / Docker / Kubernetes 驱动
+    ├── rustflow-server/        # 单端口 Axum 0.8 + Tonic 0.14 + SSE + Prometheus + Web UI
+    ├── rustflow-sdk-core/      # 跨语言 gRPC 客户端、LeaseGuard、LogBatcher
+    ├── rustflow-sdk-rust/      # 异步 Rust SDK（FlowRunner / FlowContext / TaskContext）
+    ├── rustflow-sdk-python/    # PyO3 0.30 + maturin Python SDK（@flow / @task / 日志）
+    ├── rustflow-bench/         # 端到端吞吐与 p50/p95/p99 延迟基准 CLI
+    └── rustflow-cli/           # 单二进制入口（server / worker / db / 管理命令）
+```
+
+## 单端口复用与优雅关机
+
+`rustflow-server` 在 HTTP/1.1 + HTTP/2 (`h2c`) 上将 Axum 0.8 路由（显式不设置 `.fallback(...)`）与 Tonic 0.14 的 `Routes::into_axum_router()` 合并：
+
+- **gRPC**：`OrchestrationService`（12 RPC）、`WorkerService`（5 RPC）、`EventService`（2 RPC）。
+- **HTTP**：`GET /`、`GET /docs`、`GET /openapi.json`、`GET /healthz`、`GET /readyz`、`GET /metrics`、`GET /api/v1/stats`、`POST /webhooks/{slug}`、`GET /api/v1/events`、`GET /api/v1/events/stream`（SSE）、广播 **`LogHub`**（`GET/POST /api/v1/logs`、SSE `GET /api/v1/logs/stream`），以及 Flow、FlowRun、Artifacts、强类型 Blocks、Deployment、WorkPool、WorkQueue、ConcurrencyLimit、Variable、Automation、API Keys、Workspaces 与审计日志 REST API。
+- **鉴权与治理中间件**：可选 `Admin`/`Operator`/`Viewer` RBAC，支持静态 `api_keys`、`scoped_keys`、HTTP `basic_auth`、SHA-256 哈希存储的动态 DB `api_keys`（`rf_*`）、`X-Rustflow-Workspace` 隔离与自动 `audit_logs` 审计记录。
+
+共享 `CancellationToken` 贯通 SSE、`SubscribeEvents`、`StreamWork`、`SubscribeSignals` 与后台守护服务（`SchedulerService`、`LeaseReaperService`、`AutomationEngine`），确保关机时所有长流迅速排空。
+
+## 双引擎存储模型
+
+| 维度 | SQLite（单二进制默认） | PostgreSQL 17（生产集群） |
+| --- | --- | --- |
+| 并发模型 | WAL 模式 + 物理读写分离（`write_pool` max=1 + 并发只读 `read_pool`） | 原生 MVCC + `FOR UPDATE` / `FOR UPDATE SKIP LOCKED` |
+| UUID | 规范 36 位小写带连字符 `TEXT`（UUIDv7 按时间序排列） | 原生 `UUID` |
+| 时间戳 | `INTEGER` UTC 微秒 epoch | 原生 `TIMESTAMPTZ`（微秒对齐） |
+| JSON | `TEXT` | 原生 `JSONB` |
+| 动态筛选 | `sea-query` 参数化 SQL + 字面量 `LIKE ... ESCAPE '\'` | `sea-query` 参数化 SQL + 字面量 `LIKE ... ESCAPE '\'` |
+
+同一套 10 场景一致性套件（`crates/rustflow-storage/tests/conformance.rs`）同时覆盖 SQLite `:memory:`、SQLite 文件 WAL 与 PostgreSQL 17。
+
+在 **M7（`0005` 迁移）** 中，SQLite 与 PostgreSQL 均新增 `task_runs.upstream_task_run_ids(_json)` DAG 谱系字段、`artifacts`、`block_types`、`blocks`、`workspaces`（默认内置 `default`）、`api_keys`（SHA-256 哈希）、`audit_logs`、`LogRepo::query_logs`（转义 `LIKE`）以及 `AutomationRepo::delete_automation`。
+
+## 纯内存编排规则管道 (`RulePipeline`)
+
+`rustflow-orchestration` 完全无 I/O，所有状态迁移提议依次经过：
+
+1. `TerminalStateGuardRule`：禁止离开 `Completed`、`Failed`、`Crashed`、`Cancelled` 终态。
+2. `CancellationPropagatorRule`：当父 Flow 处于 `Cancelling` / `Cancelled` 时，立即中止子任务的非终态转换。
+3. `CacheLookupRule`：若存在匹配 `cache_key` 的历史完成结果，将 `Running` 短路为 `Completed`。
+4. `ConcurrencyGateRule`：槽位耗尽时延迟转换；获取成功时将租约元数据写入状态详情。
+5. `RetryPolicyRule`：在 `max_retries` 范围内将 `Failed` 转为带指数退避的 `AwaitingRetry`。
+
+## Hybrid Push+Pull Worker 与事件自动化
+
+- **`WorkNotifyHub`** 提供实时任务推送并辅以 250ms 拉取兜底；配合原子 `claim_pending_flow_runs` 与优先级工作队列避免队头阻塞与重复认领。
+- **执行驱动**：`ProcessDriver`（本地子进程）、`DockerDriver`（`bollard 0.22`，默认开启）与 `KubernetesDriver`（`kube 5.3`，`--features kubernetes`）。
+- **事件总线与自动化**：`EventIngestor` 先落库后扇出至 `InMemoryBroker` / `RedisStreamsBroker` / `NatsBroker`。Reactive 规则采用原子 SQL 桶计数消除多副本竞态；Proactive 规则基于 `DelayQueue` 并在启动时通过 `recover_pending_buckets()` 自动恢复。

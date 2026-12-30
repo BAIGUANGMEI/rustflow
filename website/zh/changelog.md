@@ -1,0 +1,50 @@
+# 更新日志
+
+以下内容与仓库根目录 `CHANGELOG.md` 保持一致。
+
+## [0.1.0] — 2026-12-30
+
+### M7 — P2 安全治理、Artifacts、DAG 拓扑、实时日志、强类型 Blocks 与 CLI
+- **内核、Proto 与双引擎存储（`0005` 迁移）**：新增 `task_runs.upstream_task_run_ids(_json)`（含 Proto 字段与 SQLite/PostgreSQL）、`artifacts`、`block_types`、`blocks`、`workspaces`（默认内置 `default`）、`api_keys`（SHA-256 哈希）、`audit_logs`、`LogRepo::query_logs`（转义 `LIKE`）与 `AutomationRepo::delete_automation`，均已纳入一致性测试套件。
+- **服务端 `LogHub`、RBAC、Basic Auth 与治理**：新增广播式 `LogHub` + `GET/POST /api/v1/logs` + 实时 SSE `GET /api/v1/logs/stream`；升级 `ApiAuth` 支持 `Admin`/`Operator`/`Viewer` RBAC、静态 `scoped_keys`、HTTP `basic_auth`、动态 DB `api_keys`（`rf_*`）、`X-Rustflow-Workspace` 隔离与自动 `audit_logs` 记录，同时透明保留本地无鉴权 open-admin 模式。
+- **Artifacts、强类型 Blocks 与自动化删除**：内置 6 种 Block 类型（`secret-credential`、`postgres-connector`、`aws-credentials`、`slack-webhook`、`s3-bucket`、`http-webhook`），支持 Schema 校验、AES-256-GCM 敏感字段加密与响应脱敏；新增 `/api/v1/artifacts*`、`/api/v1/block-types`、`/api/v1/blocks*` 与 `DELETE /api/v1/automations/{id}`。
+- **Python SDK 与管理 CLI**：`.submit()` 新增 `wait_for=` 与递归 `upstream_task_run_ids` 捕获；新增 `create_markdown_artifact` / `create_table_artifact` / `create_link_artifact` / `create_progress_artifact` / `list_artifacts`、强类型 `Block` 包装类（`SecretCredential`、`PostgresConnector`、`AwsCredentials`、`SlackWebhook`、`S3Bucket`），以及 CLI `profiles.json`、`--workspace`、`run logs --follow`、`artifact`、`block`、`automation`、`auth`、`audit`、`profile` 子命令。
+- **Web UI Workbench**：新增全局 **Logs**（`#logs`）、**Blocks**（`#blocks`）与 **Access & Audit**（`#access`）视图；运行抽屉新增 **Gantt / DAG** SVG 拓扑切换、**Artifacts** 渲染器、按任务筛选的实时 SSE 日志流及 Auth 弹窗中的 Workspace 选择器。
+
+### M6 — P1 调度、工作队列与运行时治理对齐
+- **Work Queues 工作队列**：新增 `work_queues` 表（`0004` SQLite/PostgreSQL 迁移）、`WorkQueueRepo`、`GET/POST /api/v1/work-pools/{id}/queues`、`GET/DELETE /api/v1/work-queues/{id}`、按优先级原子认领并自动跳过暂停或满载队列（零队头阻塞），以及 `work-queue` CLI 子命令。
+- **令牌桶并发衰减**：在 SQLite 与 PostgreSQL `LeaseRepo` 中实现 `slot_decay_per_second` 小数级衰减及实时 `active_slots` 上报。
+- **JSON Schema 参数校验**：新增零依赖 `rustflow_core::schema` 校验器（支持 `$defs`/`$ref`、`anyOf`/`oneOf`/`allOf`、`enum`/`const`、边界与 `additionalProperties`），在部署触发与补数时执行服务端强校验；升级 Python `build_parameter_schema` 与 Web UI 动态表单。
+- **部署并发与多调度**：新增 `concurrency_limit`、`collision_strategy`（`enqueue` | `cancel_new` | `cancel_old`）、`schedules: Vec<Schedule>`、`DELETE /api/v1/deployments/{id}` 及对应 CLI 与 UI 支持。
+
+### M5 — Prefect 核心体验对齐
+- **存储与原子桶**：`0003` 迁移新增 `deployments.parameter_schema` 与 `variables` 表，以及消除多副本竞态的原子 SQL `increment_or_reset_reactive_bucket`。
+- **安全与多活控制**：支持可选常量时间 API Key 鉴权（`server.api_keys`）、AES-256-GCM 静态密钥加密（`server.secret_key`）、`ServerRole`（`all` / `api` / `background` + `--role`）、跨节点取消中继与 `WorkPool.paused` 生效。
+- **补数与变量 API**：`POST /api/v1/deployments/{id}/backfill`、`/api/v1/variables`、`root_flow_run_id` 筛选以及更新后的 OpenAPI 3.1.0 `/docs`。
+- **Python SDK 升级**：`async def` `@flow`/`@task`、`.submit()` / `.map()`、子流谱系、`LocalResultStore` / `S3ResultStore`、变量读写函数、`build_parameter_schema` 与 `flow.serve(...)`。
+- **管理 CLI 与 Workbench UI**：新增 `flow`、`run`、`deployment`、`work-pool`、`concurrency`、`variable` CLI 命令；升级 Web UI（API Key 输入、变量管理、Schema 动态表单、补数弹窗与子流钻取）。
+
+### M4 — 生产加固、Kubernetes 驱动、基准测试与发布就绪
+- `CancellationToken` 贯通 SSE 与 gRPC 长流实现优雅关机。
+- 出站 HTTPS Webhook 支持 `rustls`（`ring` + `webpki-roots`）。
+- 可选 `KubernetesDriver`（`--features kubernetes`，`kube 5.3` + `k8s-openapi 0.29`）。
+- NATS JetStream 实机测试、`criterion` 微基准与 `rustflow-bench` CLI。
+- 多阶段 `Dockerfile`、`docker-compose.yml`、双协议许可与 `.github/workflows/release.yml`。
+
+### M3 — 事件总线、自动化、Web UI 与 Docker 驱动
+- 可插拔 `EventBroker`（`InMemoryBroker`、`RedisStreamsBroker`、可选 `NatsBroker`）。
+- `EventIngestor` 先落库后扇出、Reactive 滑窗规则、Proactive `DelayQueue` SLA 定时器（含重启恢复）。
+- `EventService` gRPC、`POST /webhooks/{slug}`、SSE 流、Prometheus `/metrics`、零 CDN 内嵌 Web UI 与 `DockerDriver`（`bollard 0.22`）。
+
+### M2 — 调度器、Worker 与 Python SDK
+- Cron / 锚定 Interval / RFC 5545 RRule 调度器、`SchedulerService` 与 `LeaseReaperService`。
+- Hybrid Push+Pull Worker、MiniJinja 模板渲染与 `ProcessDriver`。
+- PyO3 0.30（`abi3-py311`）Python SDK（`@flow`、`@task`、`CachedResult`、`get_run_logger()`）。
+
+### M1 — 编排规则管道、控制面与 Rust SDK
+- 无 I/O 纯内存 `RulePipeline`（经 `proptest` 验证）。
+- 单端口 Axum 0.8 + Tonic 0.14 (`h2c`) Server、CAS 状态转换与 `SignalHub` 实时取消流。
+- `rustflow-sdk-core` 与 `rustflow-sdk-rust`。
+
+### M0 — 工作区底座与双引擎存储
+- Rust Edition 2024 Workspace（`unsafe_code = "forbid"`）、UUIDv7、`figment` 分层配置、`protoc-bin-vendored` 契约以及 SQLite WAL / PostgreSQL 双实现与一致性套件。

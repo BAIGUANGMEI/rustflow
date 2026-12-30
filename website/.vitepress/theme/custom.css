@@ -1,0 +1,255 @@
+/* rustflow Brand Theme — Aligned with the Embedded Orchestration Workbench */
+
+:root {
+  --vp-c-brand-1: #ea580c;
+  --vp-c-brand-2: #f97316;
+  --vp-c-brand-3: #c2410c;
+  --vp-c-brand-soft: rgba(234, 88, 12, 0.12);
+
+  --rf-bg: #f3f6fa;
+  --rf-surface: #ffffff;
+  --rf-surface-2: #f1f5f9;
+  --rf-surface-hover: #e8eef6;
+  --rf-console: #0e1726;
+  --rf-border: #d5dde9;
+  --rf-border-subtle: rgba(15, 23, 42, 0.08);
+  --rf-text: #0f172a;
+  --rf-text-2: #475569;
+  --rf-text-muted: #64748b;
+  --rf-ok: #059669;
+  --rf-ok-soft: rgba(5, 150, 105, 0.12);
+  --rf-warn: #d97706;
+  --rf-warn-soft: rgba(217, 119, 6, 0.12);
+  --rf-bad: #e11d48;
+  --rf-bad-soft: rgba(225, 29, 72, 0.12);
+  --rf-info: #0284c7;
+  --rf-info-soft: rgba(2, 132, 199, 0.12);
+  --rf-violet: #7c3aed;
+  --rf-violet-soft: rgba(124, 58, 237, 0.12);
+  --rf-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+}
+
+.dark {
+  --vp-c-brand-1: #f97316;
+  --vp-c-brand-2: #fb923c;
+  --vp-c-brand-3: #ea580c;
+  --vp-c-brand-soft: rgba(249, 115, 22, 0.14);
+
+  --vp-c-bg: #080c14;
+  --vp-c-bg-alt: #0b101b;
+  --vp-c-bg-elv: #101725;
+  --vp-c-bg-soft: #101725;
+  --vp-c-border: #202d44;
+  --vp-c-divider: #202d44;
+  --vp-c-gutter: #080c14;
+
+  --rf-bg: #080c14;
+  --rf-surface: #101725;
+  --rf-surface-2: #151f31;
+  --rf-surface-hover: #1a263b;
+  --rf-console: #060a11;
+  --rf-border: #202d44;
+  --rf-border-subtle: rgba(148, 163, 184, 0.12);
+  --rf-text: #eef3fb;
+  --rf-text-2: #9bb0ca;
+  --rf-text-muted: #6c7f99;
+  --rf-ok: #10b981;
+  --rf-ok-soft: rgba(16, 185, 129, 0.14);
+  --rf-warn: #f59e0b;
+  --rf-warn-soft: rgba(245, 158, 11, 0.14);
+  --rf-bad: #f43f5e;
+  --rf-bad-soft: rgba(244, 63, 94, 0.15);
+  --rf-info: #38bdf8;
+  --rf-info-soft: rgba(56, 189, 248, 0.14);
+  --rf-violet: #a78bfa;
+  --rf-violet-soft: rgba(167, 139, 250, 0.14);
+  --rf-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+
+/* Shared Utility Classes */
+.rf-mono {
+  font-family: var(--vp-font-family-mono);
+}
+
+.rf-tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.rf-page-shell {
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0 24px 72px;
+}
+
+@media (max-width: 640px) {
+  .rf-page-shell {
+    padding: 0 16px 56px;
+  }
+}
+
+.rf-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.rf-badge-brand {
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
+  border-color: rgba(249, 115, 22, 0.3);
+}
+
+.rf-badge-ok {
+  color: var(--rf-ok);
+  background: var(--rf-ok-soft);
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
+.rf-badge-warn {
+  color: var(--rf-warn);
+  background: var(--rf-warn-soft);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.rf-badge-bad {
+  color: var(--rf-bad);
+  background: var(--rf-bad-soft);
+  border-color: rgba(244, 63, 94, 0.3);
+}
+
+.rf-badge-info {
+  color: var(--rf-info);
+  background: var(--rf-info-soft);
+  border-color: rgba(56, 189, 248, 0.3);
+}
+
+.rf-badge-violet {
+  color: var(--rf-violet);
+  background: var(--rf-violet-soft);
+  border-color: rgba(167, 139, 250, 0.3);
+}
+
+.rf-badge-neutral {
+  color: var(--rf-text-2);
+  background: var(--rf-surface-2);
+  border-color: var(--rf-border);
+}
+
+.rf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 18px;
+  border-radius: 9px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  border: 1px solid var(--rf-border);
+  background: var(--rf-surface);
+  color: var(--rf-text);
+  text-decoration: none;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.rf-btn:hover {
+  background: var(--rf-surface-hover);
+  border-color: var(--vp-c-brand-1);
+}
+
+.rf-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.rf-btn-primary {
+  background: linear-gradient(135deg, #f97316, #ea580c);
+  border-color: #ea580c;
+  color: #ffffff;
+  box-shadow: 0 8px 24px rgba(234, 88, 12, 0.28);
+}
+
+.rf-btn-primary:hover {
+  background: linear-gradient(135deg, #fb923c, #f97316);
+  border-color: #fb923c;
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.rf-btn-danger {
+  background: var(--rf-bad-soft);
+  border-color: rgba(244, 63, 94, 0.35);
+  color: var(--rf-bad);
+}
+
+.rf-btn-danger:hover {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: var(--rf-bad);
+}
+
+.rf-btn-sm {
+  padding: 5px 11px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+.rf-card {
+  background: var(--rf-surface);
+  border: 1px solid var(--rf-border);
+  border-radius: 14px;
+  box-shadow: var(--rf-shadow);
+}
+
+.rf-section {
+  margin-top: 72px;
+}
+
+.rf-section-head {
+  margin-bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rf-section-head h2 {
+  margin: 0;
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  border: none;
+  padding: 0;
+}
+
+.rf-section-head p {
+  margin: 0;
+  font-size: 15px;
+  color: var(--rf-text-2);
+  max-width: 720px;
+}
+
+/* Remove VitePress default page padding on custom full-width landing / demo pages */
+.VPPage .vp-doc {
+  max-width: 100%;
+  padding: 0;
+}
+
+.vp-doc img {
+  border-radius: 10px;
+  border: 1px solid var(--rf-border);
+}
+
+/* Subtle top nav blur matching workbench */
+.VPNavBar {
+  backdrop-filter: blur(12px);
+}

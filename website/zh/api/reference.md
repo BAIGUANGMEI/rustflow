@@ -1,0 +1,145 @@
+# API 参考
+
+`rustflow-server` 在**单一 TCP 端口**（默认 `http://127.0.0.1:4200`）上同时提供 **HTTP/1.1 + HTTP/2 JSON REST、SSE、Prometheus 指标、Webhook、内嵌 Web UI 与 gRPC (`h2c`)**。
+
+- 本地服务交互调试器：`GET http://127.0.0.1:4200/docs`
+- OpenAPI 3.1.0 文档：`GET http://127.0.0.1:4200/openapi.json`
+- 浏览器内虚拟调试器：[在线交互 Demo → REST API 实时调试器](/zh/demo)
+
+## 鉴权、RBAC 与错误格式
+
+当配置任意静态凭据（`server.api_keys`、`server.scoped_keys`、`server.basic_auth`）或存在有效数据库 API Key 时，所有 `/api/v1/*` 与 gRPC 服务均要求认证（支持 `Authorization: Bearer <key>`、`x-api-key: <key>`、`Authorization: Basic <base64(user:pass)>` 或 SSE `?api_key=<key>`）。未配置凭据且无活跃 DB Key 时自动保持本地 open-admin 模式。
+
+角色矩阵：`viewer`（只读）、`operator`（读取 + 运维写入）、`admin`（完整权限，含 API Keys、Workspaces 与审计日志）。可通过 `X-Rustflow-Workspace: <name>` 指定工作空间。`/healthz`、`/readyz`、`/metrics`、`/openapi.json`、`/docs`、`/`、`/assets/*` 与 `/webhooks/{slug}` 无需认证即可访问。
+
+错误体统一为 `{ "error": "..." }`：
+
+| `RustflowError` | HTTP 状态码 |
+| --- | --- |
+| `InvalidInput`、`Serialization` | `400 Bad Request` |
+| `NotFound` | `404 Not Found` |
+| `Conflict`、`VersionMismatch`、`InvalidStateTransition` | `409 Conflict` |
+| `ConcurrencyLimitExceeded` | `429 Too Many Requests` |
+| `Config`、`Database`、`Internal` | `500 Internal Server Error` |
+| `/readyz` 存储探针失败 | `503 Service Unavailable` |
+
+## REST、SSE 与 Webhook 端点
+
+### 系统与可观测性
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /healthz` | 存活探针（`{"status":"ok"}`） |
+| `GET /readyz` | 就绪探针，校验数据库连通性（`200` / `503`） |
+| `GET /metrics` | Prometheus 文本指标（`0.0.4`） |
+| `GET /openapi.json` | OpenAPI 3.1.0 规范文档 |
+| `GET /api/v1/stats` | 返回 `storage_backend`、`messaging_broker` 与原子计数器快照 |
+
+### Flow 与 FlowRun
+
+| 方法与路径 | 参数 / 请求体 | 响应 |
+| --- | --- | --- |
+| `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
+| `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
+| `GET /api/v1/flow-runs/{id}` | 路径参数 `id` | `200 { "flow_run": FlowRun, "task_runs": TaskRun[], "artifacts": Artifact[] }` |
+| `GET /api/v1/flow-runs/{id}/transitions` | 路径参数 `id` | `200 { "transitions": StateTransition[] }` |
+| `GET /api/v1/flow-runs/{id}/logs` | 路径参数 `id`，`?task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
+| `POST /api/v1/flow-runs/{id}/cancel` | 可选 `{ "reason": "..." }` | `200 { "flow_run": FlowRun }` |
+
+规范 `StateType` 值：`scheduled`、`pending`、`running`、`paused`、`awaiting_retry`、`awaiting_concurrency_slot`、`cancelling`、`completed`、`failed`、`crashed`、`cancelled`。
+
+### Deployments
+
+| 方法与路径 | 请求体 | 响应 |
+| --- | --- | --- |
+| `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
+| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, paused? }` | `200 { "deployment": Deployment }` |
+| `DELETE /api/v1/deployments/{id}` | 路径参数 `id` | `200 { "deleted": boolean }` |
+| `POST /api/v1/deployments/{id}/run` | 可选 `{ parameters?, name? }`（合并并执行 Schema 校验） | `201 { "flow_run": FlowRun }` |
+| `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |
+
+### WorkPool、WorkQueue、Worker 与并发限额
+
+| 方法与路径 | 请求体 / 查询 | 响应 |
+| --- | --- | --- |
+| `GET /api/v1/work-pools` | `?limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` |
+| `POST /api/v1/work-pools` | `{ name, pool_type, base_job_template?, paused? }` | `200 { "work_pool": WorkPool }` |
+| `GET /api/v1/work-pools/{id}/workers` | 路径参数 `id` | `200 { "workers": Worker[] }` |
+| `GET /api/v1/work-pools/{id}/queues` | 路径参数 `id` | `200 { "work_queues": WorkQueue[] }` |
+| `POST /api/v1/work-pools/{id}/queues` | `{ name, priority?, concurrency_limit?, paused?, description? }` | `200 { "work_queue": WorkQueue }` |
+| `GET /api/v1/work-queues/{id}` | 路径参数 `id` | `200 { "work_queue": WorkQueue }` |
+| `DELETE /api/v1/work-queues/{id}` | 路径参数 `id` | `200 { "deleted": boolean }` |
+| `GET /api/v1/concurrency-limits` | `?limit=100&offset=0` | `200 { "limits": ConcurrencyLimit[] }` |
+| `POST /api/v1/concurrency-limits` | `{ tag, max_slots, slot_decay_per_second?, active? }` | `200 { "limit": ConcurrencyLimit }` |
+
+### 认证、RBAC、Workspaces 与审计日志
+
+| 方法与路径 | 参数 / 请求体 | 响应 |
+| --- | --- | --- |
+| `GET /api/v1/auth/whoami` | — | `200 { "principal": AuthPrincipal }` |
+| `GET /api/v1/auth/keys` | 仅 Admin | `200 { "api_keys": ApiKeyRecord[] }`（仅返回前缀与元数据） |
+| `POST /api/v1/auth/keys` | 仅 Admin `{ name, role?, workspace?, expires_at? }` | `201 { "record": ApiKeyRecord, "api_key": string }`（明文仅返回一次） |
+| `DELETE /api/v1/auth/keys/{id}` | 仅 Admin | `200 { "revoked": boolean }` |
+| `GET /api/v1/workspaces` | — | `200 { "workspaces": Workspace[] }` |
+| `POST /api/v1/workspaces` | 仅 Admin `{ name, description? }` | `200 { "workspace": Workspace }` |
+| `DELETE /api/v1/workspaces/{name}` | 仅 Admin（禁止删除 `default`） | `200 { "deleted": boolean }` |
+| `GET /api/v1/audit-logs` | 仅 Admin `?actor&workspace&method&since&until&limit=100&offset=0` | `200 { "audit_logs": AuditLogEntry[] }` |
+
+### 全局日志与实时日志流（`LogHub`）
+
+| 方法与路径 | 参数 / 请求体 | 响应 |
+| --- | --- | --- |
+| `GET /api/v1/logs` | `?flow_run_id&task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
+| `POST /api/v1/logs` | 单条日志或 `{ "logs": LogItem[] }` | `201 { "accepted": number }` |
+| `GET /api/v1/logs/stream` | `?flow_run_id&task_run_id&level&q` | `200 text/event-stream`（`LogEntry` JSON 事件） |
+
+### Artifacts 产出物
+
+| 方法与路径 | 参数 / 请求体 | 响应 |
+| --- | --- | --- |
+| `GET /api/v1/artifacts` | `?flow_run_id&task_run_id&key&kind&limit=100&offset=0` | `200 { "artifacts": Artifact[] }` |
+| `POST /api/v1/artifacts` | `{ key?, kind, flow_run_id?, task_run_id?, description?, data }`（`markdown` \| `table` \| `link` \| `progress` \| `json`） | `201 { "artifact": Artifact }` |
+| `GET /api/v1/artifacts/{id}` | 路径参数 `id` | `200 { "artifact": Artifact }` |
+| `DELETE /api/v1/artifacts/{id}` | 路径参数 `id` | `200 { "deleted": boolean }` |
+
+### 强类型 Blocks 与加密连接器
+
+内置类型：`secret-credential`、`postgres-connector`、`aws-credentials`、`slack-webhook`、`s3-bucket`、`http-webhook`。敏感字段按 JSON Schema 校验并在配置 `server.secret_key` 时使用 AES-256-GCM 静态加密，列表与写入响应自动脱敏，`GET /api/v1/blocks/{type_slug}/{name}` 返回解密值。
+
+| 方法与路径 | 参数 / 请求体 | 响应 |
+| --- | --- | --- |
+| `GET /api/v1/block-types` | — | `200 { "block_types": BlockType[] }` |
+| `POST /api/v1/block-types` | `{ slug, display_name, description?, schema, secret_fields? }` | `200 { "block_type": BlockType }` |
+| `GET /api/v1/blocks` | `?block_type_slug&limit=100&offset=0` | `200 { "blocks": BlockDocument[] }`（敏感字段脱敏） |
+| `POST /api/v1/blocks` | `{ block_type_slug, name, data, description? }` | `200 { "block": BlockDocument }`（敏感字段脱敏） |
+| `GET /api/v1/blocks/{type_slug}/{name}` | 路径参数 `type_slug`、`name` | `200 { "block": BlockDocument }`（返回解密值） |
+| `DELETE /api/v1/blocks/{type_slug}/{name}` | 路径参数 `type_slug`、`name` | `200 { "deleted": boolean }` |
+
+### Variables、Events、Webhooks 与 Automations
+
+| 方法与路径 | 请求体 / 查询 | 响应 |
+| --- | --- | --- |
+| `GET /api/v1/variables` | `?limit=100&offset=0` | `200 { "variables": Variable[] }`（密钥脱敏为 `"********"`） |
+| `GET /api/v1/variables/{key}` | 路径参数 `key` | `200 { "variable": Variable }`（配置 `secret_key` 时自动解密） |
+| `POST /api/v1/variables` | `{ key, value, is_secret?, description? }` | `200 { "variable": Variable }` |
+| `DELETE /api/v1/variables/{key}` | 路径参数 `key` | `200 { "deleted": true }` |
+| `GET /api/v1/events` | `?name_prefix&resource_kind&resource_id&limit=100&offset=0` | `200 { "events": Event[] }` |
+| `GET /api/v1/events/stream` | `?name_prefix&resource_kind` | `200 text/event-stream` |
+| `POST /webhooks/{slug}` | 任意 JSON 对象 | `202 { "event": Event }` |
+| `GET /api/v1/automations` | `?limit=50&offset=0` | `200 { "automations": Automation[] }` |
+| `POST /api/v1/automations` | `{ name, enabled?, trigger, actions }` | `200 { "automation": Automation }` |
+| `DELETE /api/v1/automations/{id}` | 路径参数 `id` | `200 { "deleted": boolean }` |
+
+## gRPC 服务 (`rustflow.v1`，单端口 `h2c`)
+
+- **`OrchestrationService`**：`UpsertFlow`、`CreateFlowRun`、`GetFlowRun`、`ListFlowRuns`、`CreateTaskRun`、`ProposeFlowRunState`、`ProposeTaskRunState`、`AcquireConcurrencyLease`、`RenewConcurrencyLease`、`ReleaseConcurrencyLease`、`StreamLogs`、`SubscribeSignals`。
+- **`WorkerService`**：`RegisterWorker`、`Heartbeat`、`StreamWork`、`PollWork`、`ReportInfraEvent`。
+- **`EventService`**：`IngestEvents`、`SubscribeEvents`。
+
+```bash
+grpcurl -plaintext \
+  -import-path proto \
+  -proto rustflow/v1/orchestration.proto \
+  -d '{"namespace":"analytics","name":"demo-flow","labels_json":"{}"}' \
+  127.0.0.1:4200 rustflow.v1.OrchestrationService/UpsertFlow
+```

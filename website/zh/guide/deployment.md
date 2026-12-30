@@ -1,0 +1,117 @@
+# 部署与运维配置
+
+配置加载遵循 `figment` 分层优先级（**从低到高**）：
+
+1. 内置默认值
+2. `--config` 指定的 TOML 文件
+3. `RUSTFLOW_` 前缀环境变量（`__` 作为嵌套分隔符）
+
+## 1. 默认配置模板（`config/rustflow.example.toml`）
+
+```toml
+[server]
+host = "127.0.0.1"
+port = 4200
+graceful_shutdown_secs = 30
+role = "all" # "all" | "api" | "background"
+# api_keys = ["replace-with-strong-token"]
+# secret_key = "replace-with-master-encryption-key"
+
+[storage]
+backend = "sqlite"
+path = "./rustflow.db"
+max_read_connections = 4
+busy_timeout_ms = 5000
+
+[messaging]
+backend = "in_memory"
+channel_capacity = 4096
+
+[observability]
+log_level = "info"
+log_format = "pretty" # "pretty" | "json"
+```
+
+## 2. 生产集群模式（PostgreSQL 17 + Redis / NATS）
+
+无需重新编译即可切换后端：
+
+```bash
+export RUSTFLOW_SERVER__HOST=0.0.0.0
+export RUSTFLOW_SERVER__PORT=4200
+export RUSTFLOW_STORAGE__BACKEND=postgres
+export RUSTFLOW_STORAGE__URL=postgres://rustflow:secret@pg:5432/rustflow
+export RUSTFLOW_STORAGE__MAX_CONNECTIONS=20
+export RUSTFLOW_STORAGE__MIN_CONNECTIONS=2
+export RUSTFLOW_STORAGE__ACQUIRE_TIMEOUT_SECS=10
+export RUSTFLOW_MESSAGING__BACKEND=redis
+export RUSTFLOW_MESSAGING__URL=redis://redis:6379
+export RUSTFLOW_MESSAGING__STREAM_PREFIX=rustflow:events
+export RUSTFLOW_OBSERVABILITY__LOG_FORMAT=json
+
+rustflow server start
+```
+
+如使用 NATS JetStream，请以 `--features rustflow-messaging/nats` 编译并配置：
+
+```toml
+[messaging]
+backend = "nats"
+url = "nats://nats:4222"
+stream_name = "RUSTFLOW_EVENTS"
+```
+
+或直接使用 Docker Compose 启动：
+
+```bash
+docker compose --profile app up -d --build
+# 可选：启动 NATS JetStream
+docker compose --profile nats up -d nats
+```
+
+## 3. Worker 作业模板（MiniJinja）
+
+### Docker 资源池模板
+
+```json
+{
+  "image": "python:{{ flow_run.parameters.py_tag | default('3.12-slim') }}",
+  "command": ["python", "-c", "print('hello from docker')"],
+  "env": {
+    "TARGET_ENV": "{{ flow_run.parameters.env | default('prod') }}"
+  }
+}
+```
+
+### Kubernetes Worker（`--features kubernetes`）
+
+```bash
+cargo build --release -p rustflow-cli --features kubernetes
+rustflow worker start \
+  --pool k8s-pool \
+  --driver kubernetes \
+  --namespace batch-prod \
+  --default-image ghcr.io/example/rustflow-job:0.1.0 \
+  --api-url http://rustflow-server:4200
+```
+
+请确保 Worker 使用的 ServiceAccount 拥有 `batch/jobs`（`create`/`get`/`delete`/`list`）与 `pods` / `pods/log`（`list`/`get`）RBAC 权限。
+
+## 4. 安全治理、RBAC、Workspaces 与多活控制
+
+- **本地无鉴权透明模式**：当未配置任何静态凭据（`server.api_keys`、`server.scoped_keys`、`server.basic_auth`）且不存在有效数据库 API Key 时，本地请求自动以 open-admin 模式运行。
+- **RBAC 权限模型（`viewer` / `operator` / `admin`）**：一旦配置任意凭据或存在活跃 DB Key，`/api/v1/*` 与所有 gRPC 服务均执行常量时间校验（支持 `Authorization: Bearer`、`x-api-key`、`Authorization: Basic` 与 SSE `?api_key=`）。`viewer` 只读；`operator` 可执行运维写入；`admin` 管理 API Key、Workspaces 与审计日志。
+- **作用域静态密钥与 Basic Auth**：支持配置 `server.scoped_keys` 与 `server.basic_auth`，也可通过 `POST /api/v1/auth/keys` 或 `rustflow auth key create` 签发可吊销的 SHA-256 哈希 DB Key（`rf_*`）。
+- **Workspace 与审计日志**：使用 `X-Rustflow-Workspace: <name>` 限定作用域（默认 `default`）；所有变更与治理操作自动写入 `audit_logs`（`GET /api/v1/audit-logs`）。
+- **静态密钥加密**：配置 `server.secret_key` 后，`is_secret = true` 的变量及 Block 的 `secret_fields` 自动使用 AES-256-GCM 加密存储。
+- **多活进程角色**：使用 `--role api` 部署无状态 API 副本，使用 `--role background` 部署调度/回收/自动化后台副本；取消信号通过 `EventBroker` 跨节点中继。
+
+## 5. Prometheus 关键指标
+
+抓取代价极低的 `GET /metrics`（`text/plain; version=0.0.4`）：
+
+- `rustflow_flow_runs_created_total` / `completed_total` / `failed_total` / `cancelled_total` / `crashed_total`
+- `rustflow_task_runs_created_total` / `completed_total` / `failed_total`
+- `rustflow_events_ingested_total`
+- `rustflow_automations_triggered_total`
+- `rustflow_webhook_requests_total`

@@ -1,0 +1,104 @@
+# Python SDK (PyO3)
+
+Python SDK（`crates/rustflow-sdk-python/`）通过 **PyO3 0.30 (`abi3-py311`)** 封装 `rustflow-sdk-core`，使 gRPC I/O、租约续期与日志批处理在释放 GIL 的原生 Rust 线程中运行。
+
+## 本地安装构建
+
+```bash
+cargo build -p rustflow-cli
+cd crates/rustflow-sdk-python
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+pip install --upgrade pip maturin pytest
+maturin develop
+```
+
+## 公共导出（`rustflow/__init__.py`）
+
+- 装饰器与 Schema：`flow`、`task`、`build_parameter_schema`
+- 上下文与并发：`FlowRunContext`、`TaskRunContext`、`TaskFuture`、`CachedResult`、`RunLogger`、`get_flow_context`、`get_task_context`、`get_run_logger`
+- **Artifacts 产出物（M7）**：`create_markdown_artifact`、`create_table_artifact`、`create_link_artifact`、`create_progress_artifact`、`list_artifacts`
+- **强类型 Blocks（M7）**：`Block`、`SecretCredential`、`PostgresConnector`、`AwsCredentials`、`SlackWebhook`、`S3Bucket`、`list_block_types`、`save_block`、`load_block`、`delete_block`
+- 结果存储：`ResultStore`、`LocalResultStore`、`S3ResultStore`
+- 变量与密钥：`get_variable`、`set_variable`、`delete_variable`
+- 异常类型：`RustflowError`、`FlowCancelledError`、`TaskAbortedError`
+
+## 基础示例
+
+```python
+from rustflow import flow, task, get_run_logger
+
+@task(retries=2, retry_delay_seconds=0.5, cache_key="orders-v1")
+def extract(batch_size: int = 500):
+    get_run_logger().info(f"extracting {batch_size} orders")
+    return {"rows": batch_size}
+
+@flow(name="daily-etl", namespace="analytics", api_url="http://127.0.0.1:4200")
+def pipeline(batch_size: int = 500):
+    return extract(batch_size)
+
+if __name__ == "__main__":
+    print(pipeline())
+```
+
+## 异步 Flow、`.submit()` 与 `.map()`
+
+同时支持同步与 `async def` `@flow` / `@task`，内置 `TaskFuture`（`.submit()` / `.map()`）并发执行、子流谱系（`root_flow_run_id` / `parent_task_run_id`）及跨线程 `ContextVar` 传播。
+
+```python
+from rustflow import flow, task
+
+@task(retries=1)
+def transform(item: int) -> int:
+    return item * 2
+
+@flow(name="parallel-batch", namespace="ml", api_url="http://127.0.0.1:4200")
+def run_batch(items: list[int]):
+    futures = transform.map(items)
+    return [f.result() for f in futures]
+```
+
+## Artifacts 产出物与强类型 Blocks（M7）
+
+在 `.submit(...)` 中传入 `wait_for=` 即可自动递归记录 `upstream_task_run_ids` DAG 边；支持发布可视化 Artifacts 以及读写经 Schema 校验与加密的强类型 Blocks：
+
+```python
+from rustflow import (
+    PostgresConnector,
+    create_markdown_artifact,
+    create_progress_artifact,
+    create_table_artifact,
+    flow,
+    task,
+)
+
+@task
+def extract():
+    return [{"region": "us-east-1", "orders": 210}]
+
+@task
+def publish(rows):
+    create_table_artifact(rows, key="regional-orders", description="按区域聚合订单")
+    create_markdown_artifact("### 汇总报告\n已处理 **210** 条订单。", key="etl-summary")
+    create_progress_artifact(100.0, key="etl-progress")
+
+@flow(name="dag-etl", namespace="analytics", api_url="http://127.0.0.1:4200")
+def dag_pipeline():
+    fut = extract.submit()
+    publish.submit(fut.result(), wait_for=[fut]).result()
+
+# 强类型加密连接器 Block
+pg = PostgresConnector(
+    name="analytics-dw",
+    data={"host": "pg.internal", "port": 5432, "database": "mart", "username": "etl", "password": "secret"},
+)
+pg.save(api_url="http://127.0.0.1:4200")
+loaded = PostgresConnector.load("analytics-dw", api_url="http://127.0.0.1:4200")
+```
+
+## 结果存储、变量与参数 Schema
+
+- **`LocalResultStore` / `S3ResultStore`**：持久化任务结果并在命中缓存时自动反序列化回填，避免直接返回裸 `CachedResult(data_ref)`。
+- **Variables 与加密密钥**：`get_variable`、`set_variable`、`delete_variable` 对接控制面变量 API（配置 `server.secret_key` 时自动启用 AES-256-GCM 静态加密）。
+- **`build_parameter_schema(fn)`**：支持 `str`、`int`、`float`、`bool`、`list`、`dict`、`Optional`、`Literal`、`Enum` 与 Pydantic `BaseModel`，自动生成部署 JSON Schema 并在服务端强制校验。
+- **`flow.serve(...)`**：注册并托管部署（支持多 `schedules`、`concurrency_limit` 与 `collision_strategy`）。
