@@ -88,8 +88,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: cargo build -p rustflow-cli
-      - run: pip install maturin pytest
       - working-directory: crates/rustflow-sdk-python
         run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          pip install --upgrade pip maturin pytest
           maturin develop
           RUSTFLOW_CLI_BIN="$GITHUB_WORKSPACE/target/debug/rustflow" pytest -v
