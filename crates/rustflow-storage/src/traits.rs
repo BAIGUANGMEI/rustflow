@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use rustflow_core::{
     AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState,
     ConcurrencyLease, ConcurrencyLimit, CreateFlowRun, CreateTaskRun, Flow, FlowId, FlowRun,
-    FlowRunFilter, FlowRunId, LeaseId, Pagination, ReapLeasesSummary, Result, RunKind,
+    FlowRunFilter, FlowRunId, LeaseId, LogEntry, Pagination, ReapLeasesSummary, Result, RunKind,
     StateTransition, TaskRun, TaskRunId, UpsertConcurrencyLimit, UpsertFlow, UpsertWorkPool,
     WorkPool, WorkPoolId,
 };
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 /// Unified storage backend facade held by orchestration services (`Arc<dyn StorageBackend>`).
 #[async_trait]
-pub trait StorageBackend: Send + Sync {
+pub trait StorageBackend: Send + Sync + std::fmt::Debug {
     /// Returns the short backend identifier (`"sqlite"` or `"postgres"`).
     fn backend_name(&self) -> &'static str;
 
@@ -37,6 +37,9 @@ pub trait StorageBackend: Send + Sync {
 
     /// Concurrency limit & TTL lease repository.
     fn leases(&self) -> &dyn LeaseRepo;
+
+    /// Structured execution log repository.
+    fn logs(&self) -> &dyn LogRepo;
 }
 
 /// Flow definition persistence.
@@ -123,6 +126,23 @@ pub trait TaskRunRepo: Send + Sync {
     /// Atomically transitions a task run's state with optimistic concurrency control
     /// (`expected_version`) and appends an immutable `state_transitions` audit record.
     async fn apply_task_run_state(&self, cmd: ApplyTaskRunState) -> Result<TaskRun>;
+
+    /// Looks up the most recently completed task run matching `cache_key`.
+    async fn find_completed_task_by_cache_key(&self, cache_key: &str) -> Result<Option<TaskRun>>;
+}
+
+/// Structured execution log persistence.
+#[async_trait]
+pub trait LogRepo: Send + Sync {
+    /// Persists a batch of log entries inside a single transaction.
+    async fn insert_logs_batch(&self, entries: &[LogEntry]) -> Result<u64>;
+
+    /// Lists log entries belonging to a flow run in chronological order.
+    async fn list_logs_by_flow_run(
+        &self,
+        flow_run_id: FlowRunId,
+        pagination: Pagination,
+    ) -> Result<Vec<LogEntry>>;
 }
 
 /// Global concurrency limits and TTL-bound leases.

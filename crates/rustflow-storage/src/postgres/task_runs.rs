@@ -24,6 +24,7 @@ fn row_to_task_run(row: &PgRow) -> Result<TaskRun> {
         state_type: StateType::from_str(&state_type_raw)?,
         state_name: row.get("state_name"),
         state_message: row.get("state_message"),
+        state_data_ref: row.get("state_data_ref"),
         state_details: row.get::<serde_json::Value, _>("state_details"),
         attempt: row.get("attempt"),
         start_time: row.get::<Option<DateTime<Utc>>, _>("start_time"),
@@ -47,12 +48,12 @@ impl TaskRunRepo for PostgresStorage {
             r#"
             INSERT INTO task_runs (
                 id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
-                state_details, attempt, start_time, end_time, version, created_at, updated_at
+                state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $13)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, $14, $14)
             RETURNING
                 id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
-                state_details, attempt, start_time, end_time, version, created_at, updated_at
+                state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             "#,
         )
         .bind(id)
@@ -63,6 +64,7 @@ impl TaskRunRepo for PostgresStorage {
         .bind(cmd.initial_state.state_type.as_str())
         .bind(&cmd.initial_state.name)
         .bind(&cmd.initial_state.message)
+        .bind(&cmd.initial_state.data_ref)
         .bind(&cmd.initial_state.details)
         .bind(cmd.attempt)
         .bind(start_time)
@@ -98,7 +100,7 @@ impl TaskRunRepo for PostgresStorage {
             r#"
             SELECT
                 id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
-                state_details, attempt, start_time, end_time, version, created_at, updated_at
+                state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             FROM task_runs
             WHERE id = $1
             "#,
@@ -122,7 +124,7 @@ impl TaskRunRepo for PostgresStorage {
             r#"
             SELECT
                 id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
-                state_details, attempt, start_time, end_time, version, created_at, updated_at
+                state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             FROM task_runs
             WHERE flow_run_id = $1
             ORDER BY created_at ASC, id ASC
@@ -184,21 +186,25 @@ impl TaskRunRepo for PostgresStorage {
             SET state_type = $1,
                 state_name = $2,
                 state_message = $3,
-                state_details = $4,
-                start_time = $5,
-                end_time = $6,
+                state_data_ref = COALESCE($4, state_data_ref),
+                state_details = $5,
+                attempt = COALESCE($6, attempt),
+                start_time = $7,
+                end_time = $8,
                 version = version + 1,
-                updated_at = $7
-            WHERE id = $8 AND version = $9
+                updated_at = $9
+            WHERE id = $10 AND version = $11
             RETURNING
                 id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
-                state_details, attempt, start_time, end_time, version, created_at, updated_at
+                state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
             "#,
         )
         .bind(cmd.state.state_type.as_str())
         .bind(&cmd.state.name)
         .bind(&cmd.state.message)
+        .bind(&cmd.state.data_ref)
         .bind(&cmd.state.details)
+        .bind(cmd.attempt)
         .bind(start_time)
         .bind(end_time)
         .bind(now)
@@ -237,5 +243,25 @@ impl TaskRunRepo for PostgresStorage {
 
         tx.commit().await.map_err(map_pg_err)?;
         row_to_task_run(&updated)
+    }
+
+    async fn find_completed_task_by_cache_key(&self, cache_key: &str) -> Result<Option<TaskRun>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                id, flow_run_id, task_key, name, cache_key, state_type, state_name, state_message,
+                state_data_ref, state_details, attempt, start_time, end_time, version, created_at, updated_at
+            FROM task_runs
+            WHERE cache_key = $1 AND state_type = 'completed'
+            ORDER BY COALESCE(end_time, updated_at) DESC, created_at DESC, id DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(cache_key)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        row.as_ref().map(row_to_task_run).transpose()
     }
 }

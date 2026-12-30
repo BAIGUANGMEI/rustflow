@@ -12,8 +12,9 @@ use std::sync::Arc;
 use chrono::Duration;
 use rustflow_core::{
     AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, CreateFlowRun,
-    CreateTaskRun, FlowId, FlowRunFilter, FlowRunId, Pagination, RunKind, RunState, RustflowError,
-    StateType, TaskRunId, UpsertConcurrencyLimit, UpsertFlow, UpsertWorkPool, WorkPoolId, now_utc,
+    CreateTaskRun, FlowId, FlowRunFilter, FlowRunId, LogEntry, Pagination, RunKind, RunState,
+    RustflowError, StateType, TaskRunId, UpsertConcurrencyLimit, UpsertFlow, UpsertWorkPool,
+    WorkPoolId, now_utc,
 };
 use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend};
 use serde_json::json;
@@ -32,7 +33,8 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_task_run_lifecycle_and_cas(backend.clone()).await;
     conformance_concurrency_lease_high_contention(backend.clone()).await;
     conformance_lease_renewal_and_expiration_reaping(backend.clone()).await;
-    conformance_atomic_work_claiming_no_duplicates(backend).await;
+    conformance_atomic_work_claiming_no_duplicates(backend.clone()).await;
+    conformance_logs_batch_and_task_cache_lookup(backend).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
@@ -369,6 +371,7 @@ async fn conformance_task_run_lifecycle_and_cas(backend: Arc<dyn StorageBackend>
             expected_version: 1,
             state: RunState::running(),
             reason: None,
+            attempt: None,
         })
         .await
         .expect("task1 running");
@@ -382,6 +385,7 @@ async fn conformance_task_run_lifecycle_and_cas(backend: Arc<dyn StorageBackend>
             expected_version: 1,
             state: RunState::completed(),
             reason: None,
+            attempt: None,
         })
         .await;
     assert!(matches!(
@@ -401,10 +405,12 @@ async fn conformance_task_run_lifecycle_and_cas(backend: Arc<dyn StorageBackend>
             expected_version: 2,
             state: RunState::completed(),
             reason: Some("ok".to_string()),
+            attempt: Some(2),
         })
         .await
         .expect("task1 completed");
     assert!(completed.end_time.is_some());
+    assert_eq!(completed.attempt, 2);
 
     let task_transitions = backend
         .flow_runs()
@@ -738,6 +744,132 @@ async fn conformance_atomic_work_claiming_no_duplicates(backend: Arc<dyn Storage
         assert_eq!(run.state_type, StateType::Scheduled);
         assert_eq!(run.version, 1);
     }
+}
+
+async fn conformance_logs_batch_and_task_cache_lookup(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("core", "logs-cache-flow"))
+        .await
+        .expect("upsert flow");
+    let flow_run = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun::new(
+            flow.id,
+            "logs-cache-run",
+            RunState::running().with_data_ref("s3://flows/input.json"),
+        ))
+        .await
+        .expect("create flow run");
+    assert_eq!(
+        flow_run.state_data_ref.as_deref(),
+        Some("s3://flows/input.json")
+    );
+
+    let cache_key = format!("cache-key-{}", Uuid::now_v7());
+
+    // A non-completed task with the same cache key must be ignored.
+    let mut pending_cmd = CreateTaskRun::new(
+        flow_run.id,
+        "compute",
+        "compute-pending",
+        RunState::pending(),
+    );
+    pending_cmd.cache_key = Some(cache_key.clone());
+    let _pending_task = backend
+        .task_runs()
+        .create_task_run(pending_cmd)
+        .await
+        .expect("create pending cached task");
+    assert!(
+        backend
+            .task_runs()
+            .find_completed_task_by_cache_key(&cache_key)
+            .await
+            .expect("lookup cache")
+            .is_none()
+    );
+
+    // Completed task with state_data_ref becomes discoverable via cache lookup.
+    let mut done_cmd = CreateTaskRun::new(
+        flow_run.id,
+        "compute",
+        "compute-done",
+        RunState::completed().with_data_ref("s3://cache/result-v1.bin"),
+    );
+    done_cmd.cache_key = Some(cache_key.clone());
+    let done_task = backend
+        .task_runs()
+        .create_task_run(done_cmd)
+        .await
+        .expect("create completed cached task");
+
+    let hit = backend
+        .task_runs()
+        .find_completed_task_by_cache_key(&cache_key)
+        .await
+        .expect("cache lookup")
+        .expect("cache hit expected");
+    assert_eq!(hit.id, done_task.id);
+    assert_eq!(
+        hit.state_data_ref.as_deref(),
+        Some("s3://cache/result-v1.bin")
+    );
+
+    // Batch log insertion, chronological ordering, and pagination.
+    let base_ts = now_utc();
+    let entries = vec![
+        LogEntry {
+            id: Uuid::now_v7(),
+            flow_run_id: Some(flow_run.id),
+            task_run_id: Some(done_task.id),
+            level: "INFO".to_string(),
+            message: "second".to_string(),
+            logger_name: "task".to_string(),
+            timestamp: base_ts + Duration::milliseconds(10),
+        },
+        LogEntry {
+            id: Uuid::now_v7(),
+            flow_run_id: Some(flow_run.id),
+            task_run_id: None,
+            level: "INFO".to_string(),
+            message: "first".to_string(),
+            logger_name: "flow".to_string(),
+            timestamp: base_ts,
+        },
+        LogEntry {
+            id: Uuid::now_v7(),
+            flow_run_id: Some(flow_run.id),
+            task_run_id: Some(done_task.id),
+            level: "WARN".to_string(),
+            message: "third".to_string(),
+            logger_name: "task".to_string(),
+            timestamp: base_ts + Duration::milliseconds(20),
+        },
+    ];
+
+    let inserted = backend
+        .logs()
+        .insert_logs_batch(&entries)
+        .await
+        .expect("insert log batch");
+    assert_eq!(inserted, 3);
+
+    let all_logs = backend
+        .logs()
+        .list_logs_by_flow_run(flow_run.id, Pagination::new(10, 0))
+        .await
+        .expect("list logs");
+    let messages: Vec<&str> = all_logs.iter().map(|l| l.message.as_str()).collect();
+    assert_eq!(messages, vec!["first", "second", "third"]);
+
+    let page = backend
+        .logs()
+        .list_logs_by_flow_run(flow_run.id, Pagination::new(1, 1))
+        .await
+        .expect("list logs page");
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].message, "second");
 }
 
 #[tokio::test]

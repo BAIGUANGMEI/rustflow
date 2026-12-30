@@ -225,6 +225,23 @@ impl RunState {
     }
 
     #[must_use]
+    pub fn cancelling() -> Self {
+        Self::new(StateType::Cancelling)
+    }
+
+    #[must_use]
+    pub fn cancelled() -> Self {
+        Self::new(StateType::Cancelled)
+    }
+
+    #[must_use]
+    pub fn awaiting_retry(scheduled_time: Option<DateTime<Utc>>) -> Self {
+        let mut s = Self::new(StateType::AwaitingRetry);
+        s.scheduled_time = scheduled_time;
+        s
+    }
+
+    #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         self.message = Some(message.into());
         self

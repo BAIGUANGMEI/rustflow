@@ -9,6 +9,7 @@ mod codec;
 mod flow_runs;
 mod flows;
 mod leases;
+mod logs;
 mod task_runs;
 mod work_pools;
 
@@ -177,6 +178,10 @@ impl StorageBackend for SqliteStorage {
     }
 
     fn leases(&self) -> &dyn LeaseRepo {
+        self
+    }
+
+    fn logs(&self) -> &dyn crate::traits::LogRepo {
         self
     }
 }

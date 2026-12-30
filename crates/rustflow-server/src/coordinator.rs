@@ -1,0 +1,410 @@
+//! Stateful coordinator bridging storage, the pure orchestration rule pipeline,
+//! and live control signal broadcasting.
+
+use std::sync::Arc;
+
+use rustflow_core::{
+    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, FlowRun,
+    FlowRunId, LeaseId, Result, RunKind, RunState, RustflowError, StateType, TaskRunId,
+    TransitionDecision, now_utc,
+};
+use rustflow_orchestration::{LeaseCheckResult, RetryPolicy, RulePipeline, TransitionContext};
+use rustflow_proto::convert::datetime_to_proto;
+use rustflow_proto::v1;
+use rustflow_storage::StorageBackend;
+use uuid::Uuid;
+
+use crate::signals::SignalHub;
+
+const DEFAULT_RETRY_DELAY_MS: u64 = 1_000;
+const DEFAULT_MAX_RETRY_DELAY_MS: u64 = 60_000;
+const DEFAULT_CONCURRENCY_SLOTS: i64 = 1;
+const DEFAULT_CONCURRENCY_TTL_MS: i64 = 30_000;
+const DEFAULT_CONCURRENCY_RETRY_AFTER_MS: u64 = 100;
+
+/// Orchestration coordinator executed by both gRPC and HTTP handlers.
+#[derive(Clone, Debug)]
+pub struct OrchestrationCoordinator {
+    storage: Arc<dyn StorageBackend>,
+    pipeline: Arc<RulePipeline>,
+    signals: Arc<SignalHub>,
+}
+
+struct ConcurrencySpec {
+    tag: String,
+    slots: i64,
+    ttl_ms: i64,
+    retry_after_ms: u64,
+}
+
+fn parse_retry_policy(details: &serde_json::Value) -> Option<RetryPolicy> {
+    let max_retries = details.get("max_retries")?.as_u64()? as u32;
+    if max_retries == 0 {
+        return None;
+    }
+    let base_delay_ms = details
+        .get("retry_delay_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(DEFAULT_RETRY_DELAY_MS);
+    let max_delay_ms = details
+        .get("max_retry_delay_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(DEFAULT_MAX_RETRY_DELAY_MS.max(base_delay_ms));
+    Some(RetryPolicy::new(max_retries, base_delay_ms, max_delay_ms))
+}
+
+fn parse_concurrency_spec(details: &serde_json::Value) -> Option<ConcurrencySpec> {
+    let tag = details
+        .get("concurrency_tag")
+        .and_then(serde_json::Value::as_str)?
+        .trim();
+    if tag.is_empty() {
+        return None;
+    }
+    let slots = details
+        .get("concurrency_slots")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(DEFAULT_CONCURRENCY_SLOTS)
+        .max(1);
+    let ttl_ms = details
+        .get("concurrency_ttl_ms")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(DEFAULT_CONCURRENCY_TTL_MS)
+        .max(100);
+    let retry_after_ms = details
+        .get("concurrency_retry_after_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(DEFAULT_CONCURRENCY_RETRY_AFTER_MS)
+        .max(10);
+
+    Some(ConcurrencySpec {
+        tag: tag.to_string(),
+        slots,
+        ttl_ms,
+        retry_after_ms,
+    })
+}
+
+fn parse_attempt_override(details: &serde_json::Value) -> Option<i32> {
+    details
+        .get("attempt")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok())
+        .filter(|v| *v >= 1)
+}
+
+impl OrchestrationCoordinator {
+    #[must_use]
+    pub fn new(
+        storage: Arc<dyn StorageBackend>,
+        pipeline: Arc<RulePipeline>,
+        signals: Arc<SignalHub>,
+    ) -> Self {
+        Self {
+            storage,
+            pipeline,
+            signals,
+        }
+    }
+
+    #[must_use]
+    pub fn storage(&self) -> &Arc<dyn StorageBackend> {
+        &self.storage
+    }
+
+    #[must_use]
+    pub fn signals(&self) -> &Arc<SignalHub> {
+        &self.signals
+    }
+
+    async fn try_acquire_concurrency(
+        &self,
+        proposed_state: &RunState,
+        holder_id: String,
+    ) -> Result<(LeaseCheckResult, Option<LeaseId>)> {
+        if proposed_state.state_type != StateType::Running {
+            return Ok((LeaseCheckResult::NotRequired, None));
+        }
+        let Some(spec) = parse_concurrency_spec(&proposed_state.details) else {
+            return Ok((LeaseCheckResult::NotRequired, None));
+        };
+
+        let req = AcquireLeaseRequest {
+            tag: spec.tag,
+            holder_id,
+            slots: spec.slots,
+            ttl_ms: spec.ttl_ms,
+        };
+        match self.storage.leases().acquire_lease(req, now_utc()).await? {
+            AcquireLeaseOutcome::Acquired(lease) => {
+                let lease_id = lease.id;
+                Ok((
+                    LeaseCheckResult::Acquired {
+                        lease_id,
+                        expires_at: lease.expires_at,
+                        ttl_ms: spec.ttl_ms,
+                    },
+                    Some(lease_id),
+                ))
+            }
+            AcquireLeaseOutcome::Exhausted {
+                active_slots,
+                max_slots,
+            } => Ok((
+                LeaseCheckResult::Exhausted {
+                    retry_after_ms: spec.retry_after_ms,
+                    active_slots,
+                    max_slots,
+                },
+                None,
+            )),
+            AcquireLeaseOutcome::Inactive => Ok((LeaseCheckResult::Inactive, None)),
+            AcquireLeaseOutcome::NotFound => Ok((LeaseCheckResult::NotRequired, None)),
+        }
+    }
+
+    async fn release_lease_best_effort(&self, lease_id: LeaseId) {
+        if let Err(err) = self.storage.leases().release_lease(lease_id).await {
+            tracing::warn!(%lease_id, error = %err, "failed to release unused concurrency lease");
+        }
+    }
+
+    fn emit_cancel_signal(&self, flow_run_id: FlowRunId, reason: &str) {
+        let signal = v1::ControlSignal {
+            signal_id: Uuid::now_v7().to_string(),
+            flow_run_id: flow_run_id.to_string(),
+            signal_type: "cancel".to_string(),
+            reason: reason.to_string(),
+            emitted_at: Some(datetime_to_proto(now_utc())),
+        };
+        self.signals.publish(flow_run_id, signal);
+    }
+
+    /// Evaluates and persists a proposed state transition for a flow run.
+    pub async fn propose_flow_run_state(
+        &self,
+        flow_run_id: FlowRunId,
+        expected_version: i64,
+        proposed_state: RunState,
+        reason: Option<String>,
+    ) -> Result<(TransitionDecision, i64)> {
+        let flow_run = self.storage.flow_runs().get_flow_run(flow_run_id).await?;
+        if flow_run.version != expected_version {
+            return Err(RustflowError::VersionMismatch {
+                entity: "flow_run",
+                id: flow_run_id.to_string(),
+                expected: expected_version,
+                actual: flow_run.version,
+            });
+        }
+
+        let (lease_check, acquired_lease) = if flow_run.state_type.is_terminal() {
+            (LeaseCheckResult::NotRequired, None)
+        } else {
+            self.try_acquire_concurrency(&proposed_state, format!("flow_run:{flow_run_id}"))
+                .await?
+        };
+
+        let mut ctx = TransitionContext::new(
+            RunKind::Flow,
+            flow_run_id.into_uuid(),
+            flow_run.state_type,
+            proposed_state,
+            now_utc(),
+        );
+        ctx.retry_policy = parse_retry_policy(&ctx.proposed_state.details);
+        ctx.lease_check = lease_check;
+
+        let outcome = self.pipeline.evaluate(&mut ctx);
+
+        if let Some(lease_id) = acquired_lease
+            && !matches!(outcome.decision, TransitionDecision::Accept { .. })
+        {
+            self.release_lease_best_effort(lease_id).await;
+        }
+
+        let (state_to_persist, persist_reason) = match &outcome.decision {
+            TransitionDecision::Accept { state } => (state.clone(), reason),
+            TransitionDecision::Reject {
+                replacement,
+                reason: reject_reason,
+            } => (replacement.clone(), Some(reject_reason.clone())),
+            TransitionDecision::Delay { .. } | TransitionDecision::Abort { .. } => {
+                return Ok((outcome.decision, flow_run.version));
+            }
+        };
+
+        let updated = match self
+            .storage
+            .flow_runs()
+            .apply_flow_run_state(ApplyFlowRunState {
+                flow_run_id,
+                expected_version,
+                state: state_to_persist,
+                reason: persist_reason,
+            })
+            .await
+        {
+            Ok(run) => run,
+            Err(err) => {
+                if let Some(lease_id) = acquired_lease {
+                    self.release_lease_best_effort(lease_id).await;
+                }
+                return Err(err);
+            }
+        };
+
+        if matches!(
+            updated.state_type,
+            StateType::Cancelling | StateType::Cancelled
+        ) {
+            self.emit_cancel_signal(
+                flow_run_id,
+                updated
+                    .state_message
+                    .as_deref()
+                    .unwrap_or("flow run cancellation requested"),
+            );
+        }
+
+        Ok((outcome.decision, updated.version))
+    }
+
+    /// Evaluates and persists a proposed state transition for a task run.
+    pub async fn propose_task_run_state(
+        &self,
+        task_run_id: TaskRunId,
+        expected_version: i64,
+        proposed_state: RunState,
+        reason: Option<String>,
+    ) -> Result<(TransitionDecision, i64)> {
+        let task_run = self.storage.task_runs().get_task_run(task_run_id).await?;
+        if task_run.version != expected_version {
+            return Err(RustflowError::VersionMismatch {
+                entity: "task_run",
+                id: task_run_id.to_string(),
+                expected: expected_version,
+                actual: task_run.version,
+            });
+        }
+
+        let parent_flow = self
+            .storage
+            .flow_runs()
+            .get_flow_run(task_run.flow_run_id)
+            .await?;
+
+        let parent_cancelled = matches!(
+            parent_flow.state_type,
+            StateType::Cancelling | StateType::Cancelled
+        );
+
+        let cached_result_ref = if !task_run.state_type.is_terminal()
+            && !parent_cancelled
+            && proposed_state.state_type == StateType::Running
+            && let Some(ref cache_key) = task_run.cache_key
+        {
+            self.storage
+                .task_runs()
+                .find_completed_task_by_cache_key(cache_key)
+                .await?
+                .filter(|hit| hit.id != task_run.id)
+                .and_then(|hit| hit.state_data_ref)
+        } else {
+            None
+        };
+
+        let (lease_check, acquired_lease) =
+            if task_run.state_type.is_terminal() || parent_cancelled || cached_result_ref.is_some()
+            {
+                (LeaseCheckResult::NotRequired, None)
+            } else {
+                self.try_acquire_concurrency(&proposed_state, format!("task_run:{task_run_id}"))
+                    .await?
+            };
+
+        let attempt_override = parse_attempt_override(&proposed_state.details);
+        let current_attempt = attempt_override.unwrap_or(task_run.attempt).max(1) as u32;
+
+        let mut ctx = TransitionContext::new(
+            RunKind::Task,
+            task_run_id.into_uuid(),
+            task_run.state_type,
+            proposed_state,
+            now_utc(),
+        );
+        ctx.attempt = current_attempt;
+        ctx.retry_policy = parse_retry_policy(&ctx.proposed_state.details);
+        ctx.parent_flow_state = Some(parent_flow.state_type);
+        ctx.cached_result_ref = cached_result_ref;
+        ctx.lease_check = lease_check;
+
+        let outcome = self.pipeline.evaluate(&mut ctx);
+
+        if let Some(lease_id) = acquired_lease
+            && !matches!(outcome.decision, TransitionDecision::Accept { .. })
+        {
+            self.release_lease_best_effort(lease_id).await;
+        }
+
+        let (state_to_persist, persist_reason) = match &outcome.decision {
+            TransitionDecision::Accept { state } => (state.clone(), reason),
+            TransitionDecision::Reject {
+                replacement,
+                reason: reject_reason,
+            } => (replacement.clone(), Some(reject_reason.clone())),
+            TransitionDecision::Delay { .. } | TransitionDecision::Abort { .. } => {
+                return Ok((outcome.decision, task_run.version));
+            }
+        };
+
+        let updated = match self
+            .storage
+            .task_runs()
+            .apply_task_run_state(ApplyTaskRunState {
+                task_run_id,
+                expected_version,
+                state: state_to_persist,
+                reason: persist_reason,
+                attempt: attempt_override,
+            })
+            .await
+        {
+            Ok(task) => task,
+            Err(err) => {
+                if let Some(lease_id) = acquired_lease {
+                    self.release_lease_best_effort(lease_id).await;
+                }
+                return Err(err);
+            }
+        };
+
+        Ok((outcome.decision, updated.version))
+    }
+
+    /// Requests cancellation for a flow run and broadcasts a live `"cancel"` signal.
+    pub async fn cancel_flow_run(&self, flow_run_id: FlowRunId, reason: String) -> Result<FlowRun> {
+        let current = self.storage.flow_runs().get_flow_run(flow_run_id).await?;
+        if current.state_type.is_terminal() {
+            return Ok(current);
+        }
+        if current.state_type == StateType::Cancelling {
+            self.emit_cancel_signal(flow_run_id, &reason);
+            return Ok(current);
+        }
+
+        let updated = self
+            .storage
+            .flow_runs()
+            .apply_flow_run_state(ApplyFlowRunState {
+                flow_run_id,
+                expected_version: current.version,
+                state: RunState::cancelling().with_message(reason.clone()),
+                reason: Some(reason.clone()),
+            })
+            .await?;
+
+        self.emit_cancel_signal(flow_run_id, &reason);
+        Ok(updated)
+    }
+}

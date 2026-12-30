@@ -51,6 +51,7 @@ fn row_to_flow_run(row: &SqliteRow) -> Result<FlowRun> {
         state_type: StateType::from_str(&state_type_raw)?,
         state_name: row.get("state_name"),
         state_message: row.get("state_message"),
+        state_data_ref: row.get("state_data_ref"),
         state_details: decode_json(
             &row.get::<String, _>("state_details_json"),
             "flow_runs.state_details_json",
@@ -109,7 +110,7 @@ impl FlowRunRepo for SqliteStorage {
                 r#"
                 SELECT
                     id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_details_json, parameters_json,
+                    name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 FROM flow_runs
                 WHERE idempotency_key = ?1
@@ -139,13 +140,13 @@ impl FlowRunRepo for SqliteStorage {
             r#"
             INSERT INTO flow_runs (
                 id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                name, state_type, state_name, state_message, state_details_json, parameters_json,
+                name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1, ?17, ?17)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?18)
             RETURNING
                 id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                name, state_type, state_name, state_message, state_details_json, parameters_json,
+                name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             "#,
         )
@@ -159,6 +160,7 @@ impl FlowRunRepo for SqliteStorage {
         .bind(cmd.initial_state.state_type.as_str())
         .bind(&cmd.initial_state.name)
         .bind(&cmd.initial_state.message)
+        .bind(&cmd.initial_state.data_ref)
         .bind(&state_details_json)
         .bind(&parameters_json)
         .bind(&cmd.idempotency_key)
@@ -197,7 +199,7 @@ impl FlowRunRepo for SqliteStorage {
             r#"
             SELECT
                 id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                name, state_type, state_name, state_message, state_details_json, parameters_json,
+                name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
             WHERE id = ?1
@@ -234,6 +236,7 @@ impl FlowRunRepo for SqliteStorage {
             FlowRunsCol::StateType,
             FlowRunsCol::StateName,
             FlowRunsCol::StateMessage,
+            FlowRunsCol::StateDataRef,
             FlowRunsCol::StateDetailsJson,
             FlowRunsCol::ParametersJson,
             FlowRunsCol::IdempotencyKey,
@@ -334,22 +337,24 @@ impl FlowRunRepo for SqliteStorage {
             SET state_type = ?1,
                 state_name = ?2,
                 state_message = ?3,
-                state_details_json = ?4,
-                scheduled_start_time = COALESCE(?5, scheduled_start_time),
-                start_time = ?6,
-                end_time = ?7,
+                state_data_ref = COALESCE(?4, state_data_ref),
+                state_details_json = ?5,
+                scheduled_start_time = COALESCE(?6, scheduled_start_time),
+                start_time = ?7,
+                end_time = ?8,
                 version = version + 1,
-                updated_at = ?8
-            WHERE id = ?9 AND version = ?10
+                updated_at = ?9
+            WHERE id = ?10 AND version = ?11
             RETURNING
                 id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                name, state_type, state_name, state_message, state_details_json, parameters_json,
+                name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             "#,
         )
         .bind(cmd.state.state_type.as_str())
         .bind(&cmd.state.name)
         .bind(&cmd.state.message)
+        .bind(&cmd.state.data_ref)
         .bind(&details_json)
         .bind(scheduled_start_time)
         .bind(start_time)
@@ -467,7 +472,7 @@ impl FlowRunRepo for SqliteStorage {
                 WHERE id = ?2 AND state_type = 'scheduled'
                 RETURNING
                     id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_details_json, parameters_json,
+                    name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 "#,
             )

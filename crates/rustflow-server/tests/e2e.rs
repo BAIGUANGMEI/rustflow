@@ -1,0 +1,467 @@
+//! Real end-to-end integration tests exercising the single-port Axum (HTTP/1.1) + Tonic (gRPC h2c)
+//! server backed by a real SQLite WAL database and driven by `rustflow-sdk-rust`.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use http::{Method, Request, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use rustflow_core::{RunState, TransitionDecision};
+use rustflow_proto::v1;
+use rustflow_sdk_rust::{
+    ClientConfig, FlowOptions, FlowRunner, RustflowClient, SdkError, TaskOptions, TaskOutcome,
+};
+use rustflow_server::ServerState;
+use rustflow_storage::{SqliteStorage, StorageBackend};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+struct TestServer {
+    _temp_dir: TempDir,
+    addr: SocketAddr,
+    storage: Arc<dyn StorageBackend>,
+    shutdown: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl TestServer {
+    async fn start() -> Self {
+        let temp_dir = TempDir::new().expect("temp dir");
+        let db_path = temp_dir.path().join("rustflow_e2e.db");
+        let storage: Arc<dyn StorageBackend> = Arc::new(
+            SqliteStorage::connect(&db_path, 4, 5_000, true)
+                .await
+                .expect("sqlite wal"),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let shutdown = CancellationToken::new();
+
+        let state = ServerState::new(storage.clone());
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            rustflow_server::serve(listener, state, task_shutdown)
+                .await
+                .expect("server exited cleanly");
+        });
+
+        Self {
+            _temp_dir: temp_dir,
+            addr,
+            storage,
+            shutdown,
+            task,
+        }
+    }
+
+    fn grpc_endpoint(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    async fn client(&self) -> RustflowClient {
+        let mut cfg = ClientConfig::new(self.grpc_endpoint());
+        cfg.log_flush_interval = Duration::from_millis(25);
+        RustflowClient::connect(cfg)
+            .await
+            .expect("connect grpc client")
+    }
+
+    async fn http_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let stream = TcpStream::connect(self.addr).await.expect("tcp connect");
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = http1::handshake(io).await.expect("http1 handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let payload = body
+            .map(|v| Bytes::from(serde_json::to_vec(&v).expect("encode json")))
+            .unwrap_or_default();
+
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", self.addr.to_string());
+        if !payload.is_empty() {
+            builder = builder.header("content-type", "application/json");
+        }
+
+        let req = builder.body(Full::new(payload)).expect("build request");
+        let resp = sender.send_request(req).await.expect("send http request");
+        let status = resp.status();
+        let raw = resp
+            .into_body()
+            .collect()
+            .await
+            .expect("collect body")
+            .to_bytes();
+        let json: Value = serde_json::from_slice(&raw).expect("parse json response");
+        (status, json)
+    }
+
+    async fn stop(self) {
+        self.shutdown.cancel();
+        let _ = self.task.await;
+    }
+}
+
+#[tokio::test]
+async fn e2e_flow_with_retry_logs_and_http_inspection() {
+    let server = TestServer::start().await;
+    let client = server.client().await;
+
+    let (health_status, health) = server.http_json(Method::GET, "/healthz", None).await;
+    assert_eq!(health_status, StatusCode::OK);
+    assert_eq!(health["status"], json!("ok"));
+
+    let (ready_status, ready) = server.http_json(Method::GET, "/readyz", None).await;
+    assert_eq!(ready_status, StatusCode::OK);
+    assert_eq!(ready["backend"], json!("sqlite"));
+
+    let flaky_attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_ref = flaky_attempts.clone();
+
+    let exec = FlowRunner::run(
+        &client,
+        FlowOptions::new("e2e", "retry-and-logs").with_run_name("retry-run-1"),
+        move |ctx| async move {
+            ctx.log_info("flow started");
+
+            let out1 = ctx
+                .run_task(
+                    TaskOptions::new("flaky-fetch").with_retries(2, Duration::from_millis(25)),
+                    move |tctx| {
+                        let counter = attempts_ref.clone();
+                        async move {
+                            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                            tctx.log_info(format!("attempt {n}"));
+                            if n < 3 {
+                                Err(format!("transient failure #{n}"))
+                            } else {
+                                Ok(42u32)
+                            }
+                        }
+                    },
+                )
+                .await?;
+            assert_eq!(out1, TaskOutcome::Executed(42u32));
+
+            let out2 = ctx
+                .run_task(TaskOptions::new("summarize"), |tctx| async move {
+                    tctx.log_info("summarizing batch 42");
+                    Ok::<_, String>("done".to_string())
+                })
+                .await?;
+            assert_eq!(out2, TaskOutcome::Executed("done".to_string()));
+
+            ctx.log_info("flow finished");
+            Ok("ok")
+        },
+    )
+    .await
+    .expect("flow succeeds");
+
+    assert_eq!(exec.output, "ok");
+    assert_eq!(flaky_attempts.load(Ordering::SeqCst), 3);
+
+    let flow_run_id = exec.flow_run_id;
+    let (run_status, run_body) = server
+        .http_json(
+            Method::GET,
+            &format!("/api/v1/flow-runs/{flow_run_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(run_status, StatusCode::OK);
+    assert_eq!(run_body["flow_run"]["state_type"], json!("completed"));
+    let tasks = run_body["task_runs"].as_array().expect("task_runs array");
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["state_type"], json!("completed"));
+    assert_eq!(tasks[0]["attempt"], json!(3));
+    assert_eq!(tasks[1]["state_type"], json!("completed"));
+
+    let (tr_status, tr_body) = server
+        .http_json(
+            Method::GET,
+            &format!("/api/v1/flow-runs/{flow_run_id}/transitions"),
+            None,
+        )
+        .await;
+    assert_eq!(tr_status, StatusCode::OK);
+    let edges: Vec<(Value, Value)> = tr_body["transitions"]
+        .as_array()
+        .expect("transitions array")
+        .iter()
+        .map(|t| (t["from_state"].clone(), t["to_state"].clone()))
+        .collect();
+    assert_eq!(
+        edges,
+        vec![
+            (Value::Null, json!("pending")),
+            (json!("pending"), json!("running")),
+            (json!("running"), json!("completed")),
+        ]
+    );
+
+    let (log_status, log_body) = server
+        .http_json(
+            Method::GET,
+            &format!("/api/v1/flow-runs/{flow_run_id}/logs"),
+            None,
+        )
+        .await;
+    assert_eq!(log_status, StatusCode::OK);
+    let messages: Vec<&str> = log_body["logs"]
+        .as_array()
+        .expect("logs array")
+        .iter()
+        .filter_map(|l| l["message"].as_str())
+        .collect();
+    assert!(messages.contains(&"flow started"));
+    assert!(messages.contains(&"attempt 3"));
+    assert!(messages.contains(&"summarizing batch 42"));
+    assert!(messages.contains(&"flow finished"));
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn e2e_task_cache_hit_skips_execution() {
+    let server = TestServer::start().await;
+    let client = server.client().await;
+    let runs = Arc::new(AtomicUsize::new(0));
+
+    let runs1 = runs.clone();
+    let exec1 = FlowRunner::run(
+        &client,
+        FlowOptions::new("e2e", "cache-flow"),
+        move |ctx| async move {
+            ctx.run_task(
+                TaskOptions::new("expensive-job").with_cache_key("daily-summary-v1"),
+                move |tctx| {
+                    let c = runs1.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        tctx.set_data_ref("mem://summary-1");
+                        Ok::<_, String>("computed".to_string())
+                    }
+                },
+            )
+            .await
+        },
+    )
+    .await
+    .expect("first flow");
+    assert_eq!(exec1.output, TaskOutcome::Executed("computed".to_string()));
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    let runs2 = runs.clone();
+    let exec2 = FlowRunner::run(
+        &client,
+        FlowOptions::new("e2e", "cache-flow"),
+        move |ctx| async move {
+            ctx.run_task(
+                TaskOptions::new("expensive-job").with_cache_key("daily-summary-v1"),
+                move |_tctx| {
+                    let c = runs2.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        Ok::<_, String>("should-not-run".to_string())
+                    }
+                },
+            )
+            .await
+        },
+    )
+    .await
+    .expect("second flow");
+    assert_eq!(
+        exec2.output,
+        TaskOutcome::Cached {
+            data_ref: "mem://summary-1".to_string()
+        }
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn e2e_live_cancellation_signal_over_grpc_stream() {
+    let server = TestServer::start().await;
+    let client = server.client().await;
+    let started = Arc::new(Notify::new());
+    let started_tx = started.clone();
+    let captured_id = Arc::new(tokio::sync::Mutex::new(None));
+    let id_slot = captured_id.clone();
+
+    let flow_client = client.clone();
+    let flow_task = tokio::spawn(async move {
+        FlowRunner::run(
+            &flow_client,
+            FlowOptions::new("e2e", "cancel-flow"),
+            move |ctx| async move {
+                *id_slot.lock().await = Some(ctx.flow_run_id());
+                ctx.run_task(TaskOptions::new("long-wait"), move |tctx| {
+                    let notify = started_tx.clone();
+                    async move {
+                        notify.notify_one();
+                        tctx.cancelled().await;
+                        Err::<(), _>("cancelled")
+                    }
+                })
+                .await
+            },
+        )
+        .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), started.notified())
+        .await
+        .expect("task started waiting");
+    let flow_run_id = captured_id.lock().await.expect("captured flow_run_id");
+
+    let (cancel_status, cancel_body) = server
+        .http_json(
+            Method::POST,
+            &format!("/api/v1/flow-runs/{flow_run_id}/cancel"),
+            Some(json!({ "reason": "operator requested stop" })),
+        )
+        .await;
+    assert_eq!(cancel_status, StatusCode::OK);
+    assert_eq!(cancel_body["flow_run"]["state_type"], json!("cancelling"));
+
+    let flow_res = tokio::time::timeout(Duration::from_secs(3), flow_task)
+        .await
+        .expect("flow woke up on cancel signal")
+        .expect("join ok");
+    assert!(matches!(flow_res, Err(SdkError::Cancelled(_))));
+
+    let (_, run_body) = server
+        .http_json(
+            Method::GET,
+            &format!("/api/v1/flow-runs/{flow_run_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(run_body["flow_run"]["state_type"], json!("cancelled"));
+
+    // Verify CancellationPropagatorRule blocks starting a new task under the cancelled flow.
+    let child = client
+        .create_task_run(v1::CreateTaskRunRequest {
+            flow_run_id: flow_run_id.to_string(),
+            task_key: "late-child".to_string(),
+            name: "late-child".to_string(),
+            cache_key: None,
+            initial_state: Some(RunState::pending().into()),
+            attempt: 1,
+        })
+        .await
+        .expect("create late task");
+    let child_id = child.id.parse().expect("parse task id");
+    let (decision, _) = client
+        .propose_task_run_state(child_id, child.version, RunState::running(), None)
+        .await
+        .expect("propose running on late child");
+    assert!(matches!(decision, TransitionDecision::Abort { .. }));
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn e2e_concurrency_limit_delays_and_serializes_tasks() {
+    let server = TestServer::start().await;
+    let client = server.client().await;
+
+    let (limit_status, _) = server
+        .http_json(
+            Method::POST,
+            "/api/v1/concurrency-limits",
+            Some(json!({
+                "tag": "gpu-slot-1",
+                "max_slots": 1,
+                "active": true
+            })),
+        )
+        .await;
+    assert_eq!(limit_status, StatusCode::OK);
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_seen = Arc::new(AtomicUsize::new(0));
+
+    let mut handles = Vec::new();
+    for i in 0..2 {
+        let client = client.clone();
+        let active = active.clone();
+        let max_seen = max_seen.clone();
+        handles.push(tokio::spawn(async move {
+            FlowRunner::run(
+                &client,
+                FlowOptions::new("e2e", "concurrency-flow").with_run_name(format!("gpu-run-{i}")),
+                move |ctx| async move {
+                    ctx.run_task(
+                        TaskOptions::new("gpu-step")
+                            .with_concurrency_tag("gpu-slot-1")
+                            .with_concurrency_ttl(Duration::from_secs(5))
+                            .with_concurrency_retry_after(Duration::from_millis(20)),
+                        move |_tctx| {
+                            let active = active.clone();
+                            let max_seen = max_seen.clone();
+                            async move {
+                                let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+                                max_seen.fetch_max(now_active, Ordering::SeqCst);
+                                tokio::time::sleep(Duration::from_millis(120)).await;
+                                active.fetch_sub(1, Ordering::SeqCst);
+                                Ok::<_, String>(())
+                            }
+                        },
+                    )
+                    .await
+                },
+            )
+            .await
+            .expect("gpu flow succeeded")
+        }));
+    }
+
+    for h in handles {
+        let _ = h.await.expect("join gpu flow");
+    }
+
+    assert_eq!(
+        max_seen.load(Ordering::SeqCst),
+        1,
+        "max_slots=1 must strictly serialize task execution"
+    );
+
+    let limit = server
+        .storage
+        .leases()
+        .get_concurrency_limit_by_tag("gpu-slot-1")
+        .await
+        .expect("fetch limit")
+        .expect("limit exists");
+    assert_eq!(
+        limit.active_slots, 0,
+        "all leases must be released after tasks complete"
+    );
+
+    server.stop().await;
+}

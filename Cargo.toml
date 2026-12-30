@@ -4,6 +4,10 @@ members = [
     "crates/rustflow-core",
     "crates/rustflow-proto",
     "crates/rustflow-storage",
+    "crates/rustflow-orchestration",
+    "crates/rustflow-server",
+    "crates/rustflow-sdk-core",
+    "crates/rustflow-sdk-rust",
     "crates/rustflow-cli",
 ]
 
@@ -20,10 +24,16 @@ repository = "https://github.com/BAIGUANGMEI/rustflow"
 rustflow-core = { path = "crates/rustflow-core" }
 rustflow-proto = { path = "crates/rustflow-proto" }
 rustflow-storage = { path = "crates/rustflow-storage" }
+rustflow-orchestration = { path = "crates/rustflow-orchestration" }
+rustflow-server = { path = "crates/rustflow-server" }
+rustflow-sdk-core = { path = "crates/rustflow-sdk-core" }
+rustflow-sdk-rust = { path = "crates/rustflow-sdk-rust" }
 
 # Async & runtime
 tokio = { version = "1.55", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["rt", "time"] }
+futures-util = "0.3"
 async-trait = "0.1"
 
 # Serialization, errors, IDs, time
@@ -39,7 +49,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 
-# gRPC / Protobuf
+# gRPC / HTTP / Protobuf
+axum = { version = "0.8", features = ["http1", "http2", "json", "tokio", "query", "tracing"] }
+http = "1.6"
+http-body-util = "0.1"
+hyper = { version = "1.13", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 tonic = "0.14"
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
@@ -77,6 +92,7 @@ sea-query-sqlx = { version = "0.9", features = [
 ] }
 
 # Testing
+proptest = "1.12"
 tempfile = "3.27"
 
 [workspace.lints.rust]

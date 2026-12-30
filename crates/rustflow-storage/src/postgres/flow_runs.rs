@@ -38,6 +38,7 @@ fn row_to_flow_run(row: &PgRow) -> Result<FlowRun> {
         state_type: StateType::from_str(&state_type_raw)?,
         state_name: row.get("state_name"),
         state_message: row.get("state_message"),
+        state_data_ref: row.get("state_data_ref"),
         state_details: row.get::<serde_json::Value, _>("state_details"),
         parameters: row.get::<serde_json::Value, _>("parameters"),
         idempotency_key: row.get("idempotency_key"),
@@ -87,14 +88,14 @@ impl FlowRunRepo for PostgresStorage {
                 r#"
                 INSERT INTO flow_runs (
                     id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_details, parameters,
+                    name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1, $17, $17)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1, $18, $18)
                 ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
                 RETURNING
                     id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_details, parameters,
+                    name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 "#,
             )
@@ -108,6 +109,7 @@ impl FlowRunRepo for PostgresStorage {
             .bind(cmd.initial_state.state_type.as_str())
             .bind(&cmd.initial_state.name)
             .bind(&cmd.initial_state.message)
+            .bind(&cmd.initial_state.data_ref)
             .bind(&cmd.initial_state.details)
             .bind(&cmd.parameters)
             .bind(&cmd.idempotency_key)
@@ -123,13 +125,13 @@ impl FlowRunRepo for PostgresStorage {
                 r#"
                 INSERT INTO flow_runs (
                     id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_details, parameters,
+                    name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1, $17, $17)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1, $18, $18)
                 RETURNING
                     id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_details, parameters,
+                    name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 "#,
             )
@@ -143,6 +145,7 @@ impl FlowRunRepo for PostgresStorage {
             .bind(cmd.initial_state.state_type.as_str())
             .bind(&cmd.initial_state.name)
             .bind(&cmd.initial_state.message)
+            .bind(&cmd.initial_state.data_ref)
             .bind(&cmd.initial_state.details)
             .bind(&cmd.parameters)
             .bind(&cmd.idempotency_key)
@@ -182,7 +185,7 @@ impl FlowRunRepo for PostgresStorage {
                     r#"
                     SELECT
                         id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                        name, state_type, state_name, state_message, state_details, parameters,
+                        name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                         idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                     FROM flow_runs
                     WHERE idempotency_key = $1
@@ -204,7 +207,7 @@ impl FlowRunRepo for PostgresStorage {
             r#"
             SELECT
                 id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                name, state_type, state_name, state_message, state_details, parameters,
+                name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
             WHERE id = $1
@@ -241,6 +244,7 @@ impl FlowRunRepo for PostgresStorage {
             FlowRunsCol::StateType,
             FlowRunsCol::StateName,
             FlowRunsCol::StateMessage,
+            FlowRunsCol::StateDataRef,
             FlowRunsCol::StateDetails,
             FlowRunsCol::Parameters,
             FlowRunsCol::IdempotencyKey,
@@ -336,22 +340,24 @@ impl FlowRunRepo for PostgresStorage {
             SET state_type = $1,
                 state_name = $2,
                 state_message = $3,
-                state_details = $4,
-                scheduled_start_time = COALESCE($5, scheduled_start_time),
-                start_time = $6,
-                end_time = $7,
+                state_data_ref = COALESCE($4, state_data_ref),
+                state_details = $5,
+                scheduled_start_time = COALESCE($6, scheduled_start_time),
+                start_time = $7,
+                end_time = $8,
                 version = version + 1,
-                updated_at = $8
-            WHERE id = $9 AND version = $10
+                updated_at = $9
+            WHERE id = $10 AND version = $11
             RETURNING
                 id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                name, state_type, state_name, state_message, state_details, parameters,
+                name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             "#,
         )
         .bind(cmd.state.state_type.as_str())
         .bind(&cmd.state.name)
         .bind(&cmd.state.message)
+        .bind(&cmd.state.data_ref)
         .bind(&cmd.state.details)
         .bind(scheduled_start_time)
         .bind(start_time)
@@ -468,7 +474,7 @@ impl FlowRunRepo for PostgresStorage {
                 WHERE id = $2
                 RETURNING
                     id, flow_id, deployment_id, work_pool_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_details, parameters,
+                    name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 "#,
             )

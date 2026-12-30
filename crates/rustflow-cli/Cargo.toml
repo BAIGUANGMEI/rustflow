@@ -17,8 +17,10 @@ workspace = true
 [dependencies]
 clap.workspace = true
 rustflow-core.workspace = true
+rustflow-server.workspace = true
 rustflow-storage.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

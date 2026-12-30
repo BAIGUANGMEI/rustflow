@@ -1,0 +1,36 @@
+[package]
+name = "rustflow-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+rustflow-core.workspace = true
+rustflow-orchestration.workspace = true
+rustflow-proto.workspace = true
+rustflow-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustflow-sdk-core.workspace = true
+rustflow-sdk-rust.workspace = true
+tempfile.workspace = true

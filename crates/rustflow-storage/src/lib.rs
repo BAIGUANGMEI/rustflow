@@ -14,4 +14,6 @@ pub mod traits;
 pub use factory::open_storage;
 pub use postgres::PostgresStorage;
 pub use sqlite::SqliteStorage;
-pub use traits::{FlowRepo, FlowRunRepo, LeaseRepo, StorageBackend, TaskRunRepo, WorkPoolRepo};
+pub use traits::{
+    FlowRepo, FlowRunRepo, LeaseRepo, LogRepo, StorageBackend, TaskRunRepo, WorkPoolRepo,
+};

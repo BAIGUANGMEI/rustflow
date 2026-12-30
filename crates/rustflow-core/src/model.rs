@@ -138,6 +138,7 @@ pub struct FlowRun {
     pub state_type: StateType,
     pub state_name: String,
     pub state_message: Option<String>,
+    pub state_data_ref: Option<String>,
     pub state_details: serde_json::Value,
     pub parameters: serde_json::Value,
     pub idempotency_key: Option<String>,
@@ -233,6 +234,7 @@ pub struct TaskRun {
     pub state_type: StateType,
     pub state_name: String,
     pub state_message: Option<String>,
+    pub state_data_ref: Option<String>,
     pub state_details: serde_json::Value,
     pub attempt: i32,
     pub start_time: Option<DateTime<Utc>>,
@@ -279,6 +281,7 @@ pub struct ApplyTaskRunState {
     pub expected_version: i64,
     pub state: RunState,
     pub reason: Option<String>,
+    pub attempt: Option<i32>,
 }
 
 /// Named global concurrency limit with optional token-bucket decay rate.

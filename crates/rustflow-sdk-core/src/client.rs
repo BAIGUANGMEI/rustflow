@@ -1,0 +1,312 @@
+//! Typed async gRPC client shared across language SDKs (Rust, future PyO3 Python, TS).
+
+use std::future::Future;
+use std::time::Duration;
+
+use futures_util::stream;
+use rustflow_core::{
+    FlowRunId, LeaseId, LogEntry, Result, RunState, RustflowError, TaskRunId, TransitionDecision,
+};
+use rustflow_proto::convert::datetime_to_proto;
+use rustflow_proto::v1;
+use rustflow_proto::v1::orchestration_service_client::OrchestrationServiceClient;
+use tonic::transport::{Channel, Endpoint};
+use tonic::{Code, Request, Status, Streaming};
+
+use crate::config::ClientConfig;
+
+/// Thread-safe, cheaply cloneable `rustflow` gRPC client.
+#[derive(Clone, Debug)]
+pub struct RustflowClient {
+    config: ClientConfig,
+    channel: Channel,
+}
+
+fn map_status(status: Status) -> RustflowError {
+    match status.code() {
+        Code::NotFound => RustflowError::NotFound {
+            entity: "remote_resource",
+            id: status.message().to_string(),
+        },
+        Code::InvalidArgument => RustflowError::InvalidInput(status.message().to_string()),
+        Code::FailedPrecondition | Code::Aborted => {
+            RustflowError::Conflict(status.message().to_string())
+        }
+        Code::ResourceExhausted => RustflowError::Conflict(status.message().to_string()),
+        _ => RustflowError::Internal(format!(
+            "gRPC error ({}): {}",
+            status.code(),
+            status.message()
+        )),
+    }
+}
+
+fn is_transient(status: &Status) -> bool {
+    matches!(status.code(), Code::Unavailable | Code::DeadlineExceeded)
+}
+
+impl RustflowClient {
+    /// Connects to a `rustflow` server endpoint (`http://host:port`).
+    pub async fn connect(config: ClientConfig) -> Result<Self> {
+        let endpoint = Endpoint::from_shared(config.endpoint.clone())
+            .map_err(|err| RustflowError::Config(format!("invalid endpoint URL: {err}")))?
+            .connect_timeout(config.connect_timeout)
+            .timeout(config.request_timeout);
+
+        let channel = endpoint.connect().await.map_err(|err| {
+            RustflowError::Internal(format!("failed to connect to server: {err}"))
+        })?;
+
+        Ok(Self { config, channel })
+    }
+
+    /// Returns the client configuration.
+    #[must_use]
+    pub fn config(&self) -> &ClientConfig {
+        &self.config
+    }
+
+    fn service_client(&self) -> OrchestrationServiceClient<Channel> {
+        OrchestrationServiceClient::new(self.channel.clone())
+    }
+
+    async fn with_retry<T, F, Fut>(&self, mut op: F) -> Result<T>
+    where
+        F: FnMut(OrchestrationServiceClient<Channel>) -> Fut,
+        Fut: Future<Output = std::result::Result<T, Status>>,
+    {
+        let mut attempt = 0u32;
+        let mut backoff = self.config.initial_backoff;
+
+        loop {
+            match op(self.service_client()).await {
+                Ok(val) => return Ok(val),
+                Err(status) if is_transient(&status) && attempt < self.config.max_retries => {
+                    attempt += 1;
+                    tokio::time::sleep(backoff).await;
+                    backoff = backoff.saturating_mul(2).min(self.config.max_backoff);
+                }
+                Err(status) => return Err(map_status(status)),
+            }
+        }
+    }
+
+    pub async fn upsert_flow(
+        &self,
+        namespace: impl Into<String>,
+        name: impl Into<String>,
+        labels: serde_json::Value,
+    ) -> Result<v1::FlowMessage> {
+        let req = v1::UpsertFlowRequest {
+            namespace: namespace.into(),
+            name: name.into(),
+            labels_json: serde_json::to_string(&labels)
+                .map_err(|err| RustflowError::Serialization(err.to_string()))?,
+        };
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.upsert_flow(Request::new(req)).await }
+            })
+            .await?;
+        Ok(resp.into_inner())
+    }
+
+    pub async fn create_flow_run(
+        &self,
+        req: v1::CreateFlowRunRequest,
+    ) -> Result<v1::FlowRunMessage> {
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.create_flow_run(Request::new(req)).await }
+            })
+            .await?;
+        Ok(resp.into_inner())
+    }
+
+    pub async fn get_flow_run(&self, flow_run_id: FlowRunId) -> Result<v1::FlowRunMessage> {
+        let req = v1::GetFlowRunRequest {
+            flow_run_id: flow_run_id.to_string(),
+        };
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.get_flow_run(Request::new(req)).await }
+            })
+            .await?;
+        Ok(resp.into_inner())
+    }
+
+    pub async fn list_flow_runs(
+        &self,
+        req: v1::ListFlowRunsRequest,
+    ) -> Result<Vec<v1::FlowRunMessage>> {
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.list_flow_runs(Request::new(req)).await }
+            })
+            .await?;
+        Ok(resp.into_inner().flow_runs)
+    }
+
+    pub async fn create_task_run(
+        &self,
+        req: v1::CreateTaskRunRequest,
+    ) -> Result<v1::TaskRunMessage> {
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.create_task_run(Request::new(req)).await }
+            })
+            .await?;
+        Ok(resp.into_inner())
+    }
+
+    pub async fn propose_flow_run_state(
+        &self,
+        flow_run_id: FlowRunId,
+        expected_version: i64,
+        state: RunState,
+        reason: Option<String>,
+    ) -> Result<(TransitionDecision, i64)> {
+        let req = v1::ProposeFlowRunStateRequest {
+            flow_run_id: flow_run_id.to_string(),
+            expected_version,
+            state: Some(state.into()),
+            reason,
+        };
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.propose_flow_run_state(Request::new(req)).await }
+            })
+            .await?
+            .into_inner();
+        let decision = resp
+            .decision
+            .ok_or_else(|| RustflowError::Internal("missing decision in response".to_string()))?
+            .try_into()?;
+        Ok((decision, resp.new_version))
+    }
+
+    pub async fn propose_task_run_state(
+        &self,
+        task_run_id: TaskRunId,
+        expected_version: i64,
+        state: RunState,
+        reason: Option<String>,
+    ) -> Result<(TransitionDecision, i64)> {
+        let req = v1::ProposeTaskRunStateRequest {
+            task_run_id: task_run_id.to_string(),
+            expected_version,
+            state: Some(state.into()),
+            reason,
+        };
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.propose_task_run_state(Request::new(req)).await }
+            })
+            .await?
+            .into_inner();
+        let decision = resp
+            .decision
+            .ok_or_else(|| RustflowError::Internal("missing decision in response".to_string()))?
+            .try_into()?;
+        Ok((decision, resp.new_version))
+    }
+
+    pub async fn acquire_lease(
+        &self,
+        tag: impl Into<String>,
+        holder_id: impl Into<String>,
+        slots: i64,
+        ttl: Duration,
+    ) -> Result<v1::AcquireConcurrencyLeaseResponse> {
+        let req = v1::AcquireConcurrencyLeaseRequest {
+            tag: tag.into(),
+            holder_id: holder_id.into(),
+            slots,
+            ttl_ms: i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX),
+        };
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.acquire_concurrency_lease(Request::new(req)).await }
+            })
+            .await?;
+        Ok(resp.into_inner())
+    }
+
+    pub async fn renew_lease(
+        &self,
+        lease_id: LeaseId,
+        extend_ttl_ms: i64,
+    ) -> Result<v1::ConcurrencyLeaseMessage> {
+        let req = v1::RenewConcurrencyLeaseRequest {
+            lease_id: lease_id.to_string(),
+            extend_ttl_ms,
+        };
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.renew_concurrency_lease(Request::new(req)).await }
+            })
+            .await?;
+        Ok(resp.into_inner())
+    }
+
+    pub async fn release_lease(&self, lease_id: LeaseId) -> Result<bool> {
+        let req = v1::ReleaseConcurrencyLeaseRequest {
+            lease_id: lease_id.to_string(),
+        };
+        let resp = self
+            .with_retry(|mut c| {
+                let req = req.clone();
+                async move { c.release_concurrency_lease(Request::new(req)).await }
+            })
+            .await?;
+        Ok(resp.into_inner().released)
+    }
+
+    pub async fn stream_logs(&self, entries: Vec<LogEntry>) -> Result<u64> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let messages: Vec<v1::LogEntryMessage> = entries
+            .into_iter()
+            .map(|entry| v1::LogEntryMessage {
+                id: entry.id.to_string(),
+                flow_run_id: entry.flow_run_id.map(|id| id.to_string()),
+                task_run_id: entry.task_run_id.map(|id| id.to_string()),
+                level: entry.level,
+                message: entry.message,
+                logger_name: entry.logger_name,
+                timestamp: Some(datetime_to_proto(entry.timestamp)),
+            })
+            .collect();
+
+        let mut client = self.service_client();
+        let resp = client
+            .stream_logs(Request::new(stream::iter(messages)))
+            .await
+            .map_err(map_status)?;
+        Ok(resp.into_inner().accepted)
+    }
+
+    pub async fn subscribe_signals(
+        &self,
+        flow_run_id: FlowRunId,
+    ) -> Result<Streaming<v1::ControlSignal>> {
+        let mut client = self.service_client();
+        let resp = client
+            .subscribe_signals(Request::new(v1::SubscribeSignalsRequest {
+                flow_run_id: flow_run_id.to_string(),
+            }))
+            .await
+            .map_err(map_status)?;
+        Ok(resp.into_inner())
+    }
+}

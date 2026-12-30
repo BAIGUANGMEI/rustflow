@@ -5,7 +5,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use rustflow_core::{LogFormat, ObservabilityConfig, Result, RustflowConfig, RustflowError};
+use rustflow_server::ServerState;
 use rustflow_storage::open_storage;
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_CONFIG_TEMPLATE: &str = r#"# rustflow configuration
@@ -65,8 +68,32 @@ enum Commands {
         command: DbCommands,
     },
 
+    /// Starts the single-port gRPC + HTTP/JSON control-plane server.
+    Server {
+        #[command(subcommand)]
+        command: ServerCommands,
+    },
+
     /// Prints build version and supported storage backends.
     Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum ServerCommands {
+    /// Runs migrations and starts serving gRPC + HTTP/JSON traffic.
+    Start {
+        /// Optional path to a TOML configuration file.
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+
+        /// Override bind host address.
+        #[arg(long)]
+        host: Option<String>,
+
+        /// Override bind TCP port.
+        #[arg(long)]
+        port: Option<u16>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -156,6 +183,45 @@ async fn run() -> Result<()> {
                 storage.health_check().await?;
                 println!("database reachable (backend={})", storage.backend_name());
                 Ok(())
+            }
+        },
+        Commands::Server { command } => match command {
+            ServerCommands::Start { config, host, port } => {
+                let mut cfg = RustflowConfig::load(config.as_deref())?;
+                if let Some(host) = host {
+                    cfg.server.host = host;
+                }
+                if let Some(port) = port {
+                    cfg.server.port = port;
+                }
+                cfg.validate()?;
+                init_tracing(&cfg.observability);
+
+                let storage = open_storage(&cfg.storage, true).await?;
+                let bind_addr = format!("{}:{}", cfg.server.host, cfg.server.port);
+                let listener = TcpListener::bind(&bind_addr).await.map_err(|err| {
+                    RustflowError::Internal(format!("failed to bind {bind_addr}: {err}"))
+                })?;
+                let local_addr = listener.local_addr().map_err(|err| {
+                    RustflowError::Internal(format!("failed to read local address: {err}"))
+                })?;
+
+                tracing::info!(
+                    %local_addr,
+                    backend = storage.backend_name(),
+                    "rustflow server listening (gRPC + HTTP/JSON)"
+                );
+
+                let shutdown = CancellationToken::new();
+                let signal_token = shutdown.clone();
+                tokio::spawn(async move {
+                    if tokio::signal::ctrl_c().await.is_ok() {
+                        tracing::info!("shutdown signal received");
+                        signal_token.cancel();
+                    }
+                });
+
+                rustflow_server::serve(listener, ServerState::new(storage), shutdown).await
             }
         },
         Commands::Version => {

@@ -17,6 +17,7 @@ pub enum FlowRunsCol {
     StateType,
     StateName,
     StateMessage,
+    StateDataRef,
     StateDetailsJson,
     StateDetails,
     ParametersJson,
