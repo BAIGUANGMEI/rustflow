@@ -70,6 +70,16 @@ impl RustflowClient {
         OrchestrationServiceClient::new(self.channel.clone())
     }
 
+    fn auth_request<T>(&self, payload: T) -> Request<T> {
+        let mut req = Request::new(payload);
+        if let Some(ref key) = self.config.api_key
+            && let Ok(val) = format!("Bearer {key}").parse()
+        {
+            req.metadata_mut().insert("authorization", val);
+        }
+        req
+    }
+
     async fn with_retry<T, F, Fut>(&self, mut op: F) -> Result<T>
     where
         F: FnMut(OrchestrationServiceClient<Channel>) -> Fut,
@@ -105,8 +115,8 @@ impl RustflowClient {
         };
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.upsert_flow(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.upsert_flow(req).await }
             })
             .await?;
         Ok(resp.into_inner())
@@ -118,8 +128,8 @@ impl RustflowClient {
     ) -> Result<v1::FlowRunMessage> {
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.create_flow_run(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.create_flow_run(req).await }
             })
             .await?;
         Ok(resp.into_inner())
@@ -131,8 +141,8 @@ impl RustflowClient {
         };
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.get_flow_run(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.get_flow_run(req).await }
             })
             .await?;
         Ok(resp.into_inner())
@@ -144,8 +154,8 @@ impl RustflowClient {
     ) -> Result<Vec<v1::FlowRunMessage>> {
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.list_flow_runs(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.list_flow_runs(req).await }
             })
             .await?;
         Ok(resp.into_inner().flow_runs)
@@ -157,8 +167,8 @@ impl RustflowClient {
     ) -> Result<v1::TaskRunMessage> {
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.create_task_run(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.create_task_run(req).await }
             })
             .await?;
         Ok(resp.into_inner())
@@ -179,8 +189,8 @@ impl RustflowClient {
         };
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.propose_flow_run_state(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.propose_flow_run_state(req).await }
             })
             .await?
             .into_inner();
@@ -206,8 +216,8 @@ impl RustflowClient {
         };
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.propose_task_run_state(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.propose_task_run_state(req).await }
             })
             .await?
             .into_inner();
@@ -233,8 +243,8 @@ impl RustflowClient {
         };
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.acquire_concurrency_lease(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.acquire_concurrency_lease(req).await }
             })
             .await?;
         Ok(resp.into_inner())
@@ -251,8 +261,8 @@ impl RustflowClient {
         };
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.renew_concurrency_lease(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.renew_concurrency_lease(req).await }
             })
             .await?;
         Ok(resp.into_inner())
@@ -264,8 +274,8 @@ impl RustflowClient {
         };
         let resp = self
             .with_retry(|mut c| {
-                let req = req.clone();
-                async move { c.release_concurrency_lease(Request::new(req)).await }
+                let req = self.auth_request(req.clone());
+                async move { c.release_concurrency_lease(req).await }
             })
             .await?;
         Ok(resp.into_inner().released)
@@ -290,7 +300,7 @@ impl RustflowClient {
 
         let mut client = self.service_client();
         let resp = client
-            .stream_logs(Request::new(stream::iter(messages)))
+            .stream_logs(self.auth_request(stream::iter(messages)))
             .await
             .map_err(map_status)?;
         Ok(resp.into_inner().accepted)
@@ -302,7 +312,7 @@ impl RustflowClient {
     ) -> Result<Streaming<v1::ControlSignal>> {
         let mut client = self.service_client();
         let resp = client
-            .subscribe_signals(Request::new(v1::SubscribeSignalsRequest {
+            .subscribe_signals(self.auth_request(v1::SubscribeSignalsRequest {
                 flow_run_id: flow_run_id.to_string(),
             }))
             .await

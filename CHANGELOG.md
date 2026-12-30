@@ -5,6 +5,12 @@ All notable changes to `rustflow` are documented in this file.
 ## [0.1.0] - 2026-12-30
 
 ### Added
+- **M5 — Prefect Parity Essentials (SDK Concurrency, `serve`, Auth/Multi-Active, Results/Secrets, Management CLI)**:
+  - **Storage & Atomic Buckets**: Added `0003` migrations for `deployments.parameter_schema` and `variables` table (`VariableRepo` across SQLite & PostgreSQL), plus atomic SQL `increment_or_reset_reactive_bucket` eliminating multi-replica counter races.
+  - **Security & Multi-Active Controls**: Optional constant-time Bearer / `x-api-key` / `?api_key=` auth on `/api/v1/*` and all gRPC services (`server.api_keys`), AES-256-GCM at-rest secret encryption (`server.secret_key` via `ring`), `ServerRole` (`all` / `api` / `background` + `--role` CLI), cross-node cancellation relay over `EventBroker`, and `WorkPool.paused` enforcement in `PollWork`/`StreamWork`.
+  - **Backfill & Variables API**: Added `POST /api/v1/deployments/{id}/backfill`, `GET/POST /api/v1/variables`, `GET/DELETE /api/v1/variables/{key}`, `root_flow_run_id` filter on `GET /api/v1/flow-runs`, and updated OpenAPI 3.1.0 spec & `/docs`.
+  - **Python SDK Upgrades**: Added `async def` `@flow`/`@task`, `.submit()` / `.map()` concurrent execution (`TaskFuture` with context propagation), nested subflow lineage (`root_flow_run_id` / `parent_task_run_id`), pluggable `LocalResultStore` / `S3ResultStore` automatic caching & hydration, `get_variable` / `set_variable` / `delete_variable`, `build_parameter_schema`, and `flow.serve(...)`.
+  - **Management CLI & Workbench UI**: Added `flow`, `run`, `deployment` (`list`/`trigger`/`backfill`), `work-pool` (`list`/`create`/`pause`/`resume`), `concurrency`, and `variable` CLI commands with HTTP/HTTPS + Bearer auth; upgraded Web UI with API Key prompt, Variables & Secrets view, dynamic schema-driven trigger forms, Backfill modal, and Subflows drill-down.
 - **M0 — Foundation & Dual-Engine Storage**:
   - Rust Edition 2024 workspace with `unsafe_code = "forbid"` and strict clippy lints.
   - `rustflow-core`: monotonic UUIDv7 IDs, microsecond-normalized UTC timestamps, state machine types, and layered `figment` config.

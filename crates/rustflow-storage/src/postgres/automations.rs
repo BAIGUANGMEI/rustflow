@@ -210,4 +210,50 @@ impl AutomationRepo for PostgresStorage {
 
         rows.iter().map(row_to_bucket).collect()
     }
+
+    async fn increment_or_reset_reactive_bucket(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        now: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> Result<AutomationBucket> {
+        let now_ts = truncate_micros(now);
+        let end_ts = truncate_micros(window_end);
+        let row = sqlx::query(
+            r#"
+            INSERT INTO automation_buckets (
+                automation_id, bucket_key, count, window_start, window_end, triggered_at
+            )
+            VALUES ($1, $2, 1, $3, $4, NULL)
+            ON CONFLICT (automation_id, bucket_key) DO UPDATE SET
+                count = CASE
+                    WHEN automation_buckets.window_end < EXCLUDED.window_start OR automation_buckets.triggered_at IS NOT NULL THEN 1
+                    ELSE automation_buckets.count + 1
+                END,
+                window_start = CASE
+                    WHEN automation_buckets.window_end < EXCLUDED.window_start OR automation_buckets.triggered_at IS NOT NULL THEN EXCLUDED.window_start
+                    ELSE automation_buckets.window_start
+                END,
+                window_end = CASE
+                    WHEN automation_buckets.window_end < EXCLUDED.window_start OR automation_buckets.triggered_at IS NOT NULL THEN EXCLUDED.window_end
+                    ELSE automation_buckets.window_end
+                END,
+                triggered_at = CASE
+                    WHEN automation_buckets.window_end < EXCLUDED.window_start OR automation_buckets.triggered_at IS NOT NULL THEN NULL
+                    ELSE automation_buckets.triggered_at
+                END
+            RETURNING automation_id, bucket_key, count, window_start, window_end, triggered_at
+            "#,
+        )
+        .bind(automation_id.into_uuid())
+        .bind(bucket_key)
+        .bind(now_ts)
+        .bind(end_ts)
+        .fetch_one(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        row_to_bucket(&row)
+    }
 }

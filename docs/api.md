@@ -50,7 +50,7 @@ Source of truth: [`crates/rustflow-server/src/http.rs`](../crates/rustflow-serve
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
-| `GET /api/v1/flow-runs` | `?flow_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
+| `GET /api/v1/flow-runs` | `?flow_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
 | `GET /api/v1/flow-runs/{id}` | Path `id` (UUID) | `200 { "flow_run": FlowRun, "task_runs": TaskRun[] }` |
 | `GET /api/v1/flow-runs/{id}/transitions` | Path `id` (UUID) | `200 { "transitions": StateTransition[] }` |
 | `GET /api/v1/flow-runs/{id}/logs` | Path `id` (UUID), `?limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
@@ -75,8 +75,22 @@ curl -X POST "http://127.0.0.1:4200/api/v1/flow-runs/<RUN_ID>/cancel" \
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
-| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, name, schedule?, parameters?, paused? }` | `200 { "deployment": Deployment }` (upsert by `(flow_id, name)`) |
+| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, name, schedule?, parameters?, parameter_schema?, paused? }` | `200 { "deployment": Deployment }` (upsert by `(flow_id, name)`) |
 | `POST /api/v1/deployments/{id}/run` | Optional `{ parameters?, name? }` | `201 { "flow_run": FlowRun }` |
+| `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |
+
+### Variables & Secrets
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/variables` | `?limit=100&offset=0` | `200 { "variables": Variable[] }` (`is_secret=true` values masked as `"********"`) |
+| `GET /api/v1/variables/{key}` | Path `key` | `200 { "variable": Variable }` (decrypts secrets when `server.secret_key` is set) |
+| `POST /api/v1/variables` | `{ key, value, is_secret?, description? }` | `200 { "variable": Variable }` (secret value masked in response) |
+| `DELETE /api/v1/variables/{key}` | Path `key` | `200 { "deleted": true }` |
+
+### Authentication
+
+When `server.api_keys` is configured (`RUSTFLOW_SERVER__API_KEYS`), all `/api/v1/*` HTTP endpoints and all gRPC services require a valid key via `Authorization: Bearer <key>`, `x-api-key: <key>`, or `?api_key=<key>` (for browser SSE `EventSource`). `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, `/docs`, `/`, `/assets/*`, and `/webhooks/{slug}` remain accessible without a token.
 
 Supported `schedule` variants (`Schedule` tagged enum):
 - `{"kind": "cron", "expression": "0 2 * * *", "timezone": "UTC"}`

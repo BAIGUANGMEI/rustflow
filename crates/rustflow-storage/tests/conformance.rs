@@ -15,7 +15,8 @@ use rustflow_core::{
     AutomationBucket, AutomationId, CreateFlowRun, CreateTaskRun, Event, EventFilter, EventId,
     FlowId, FlowRunFilter, FlowRunId, LogEntry, Pagination, RegisterWorker, RunKind, RunState,
     RustflowError, Schedule, StateType, TaskRunId, TriggerSpec, UpsertAutomation,
-    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPoolId, now_utc,
+    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool,
+    WorkPoolId, now_utc,
 };
 use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend};
 use serde_json::json;
@@ -37,7 +38,8 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_atomic_work_claiming_no_duplicates(backend.clone()).await;
     conformance_logs_batch_and_task_cache_lookup(backend.clone()).await;
     conformance_deployments_and_workers_lifecycle(backend.clone()).await;
-    conformance_events_and_automations_buckets(backend).await;
+    conformance_events_and_automations_buckets(backend.clone()).await;
+    conformance_variables_and_atomic_reactive_bucket(backend).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
@@ -934,12 +936,20 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
             name: "hourly".to_string(),
             schedule: Some(cron_schedule.clone()),
             parameters: json!({ "mode": "full" }),
+            parameter_schema: json!({
+                "type": "object",
+                "properties": { "mode": { "type": "string", "default": "full" } }
+            }),
             paused: false,
         })
         .await
         .expect("insert deployment");
     assert_eq!(dep1.version, 1);
     assert_eq!(dep1.schedule, Some(cron_schedule));
+    assert_eq!(
+        dep1.parameter_schema["properties"]["mode"]["type"],
+        "string"
+    );
 
     // Upserting the same (flow_id, name) updates in place and bumps version.
     let interval_schedule = Schedule::Interval {
@@ -954,6 +964,7 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
             name: "hourly".to_string(),
             schedule: Some(interval_schedule.clone()),
             parameters: json!({ "mode": "delta" }),
+            parameter_schema: json!({}),
             paused: false,
         })
         .await
@@ -961,6 +972,7 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
     assert_eq!(dep1_updated.id, dep1.id);
     assert_eq!(dep1_updated.version, 2);
     assert_eq!(dep1_updated.schedule, Some(interval_schedule));
+    assert_eq!(dep1_updated.parameter_schema, json!({}));
 
     // Paused and unscheduled deployments must be excluded from active scheduled lookup.
     let paused_dep = backend
@@ -974,6 +986,7 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
                 anchor_time: None,
             }),
             parameters: json!({}),
+            parameter_schema: json!({}),
             paused: true,
         })
         .await
@@ -1255,6 +1268,169 @@ async fn conformance_events_and_automations_buckets(backend: Arc<dyn StorageBack
             .await
             .expect("delete missing bucket")
     );
+}
+
+async fn conformance_variables_and_atomic_reactive_bucket(backend: Arc<dyn StorageBackend>) {
+    // 1. VariableRepo CRUD
+    assert!(
+        backend
+            .variables()
+            .get_variable("missing_key")
+            .await
+            .expect("get missing")
+            .is_none()
+    );
+    assert!(
+        !backend
+            .variables()
+            .delete_variable("missing_key")
+            .await
+            .expect("delete missing")
+    );
+
+    let v1 = backend
+        .variables()
+        .upsert_variable(UpsertVariable {
+            key: "env_mode".to_string(),
+            value: json!("staging"),
+            is_secret: false,
+            description: Some("target env".to_string()),
+        })
+        .await
+        .expect("upsert var1");
+    assert_eq!(v1.value, json!("staging"));
+    assert!(!v1.is_secret);
+
+    backend
+        .variables()
+        .upsert_variable(UpsertVariable {
+            key: "api_token".to_string(),
+            value: json!("cipher-blob"),
+            is_secret: true,
+            description: None,
+        })
+        .await
+        .expect("upsert var2");
+
+    let v1_upd = backend
+        .variables()
+        .upsert_variable(UpsertVariable {
+            key: "env_mode".to_string(),
+            value: json!({ "tier": "prod" }),
+            is_secret: false,
+            description: Some("updated".to_string()),
+        })
+        .await
+        .expect("update var1");
+    assert_eq!(v1_upd.value, json!({ "tier": "prod" }));
+
+    let listed = backend
+        .variables()
+        .list_variables(Pagination::new(50, 0))
+        .await
+        .expect("list vars");
+    let keys: Vec<&str> = listed.iter().map(|v| v.key.as_str()).collect();
+    assert_eq!(keys, vec!["api_token", "env_mode"]);
+
+    assert!(
+        backend
+            .variables()
+            .delete_variable("env_mode")
+            .await
+            .expect("delete existing")
+    );
+    assert!(
+        backend
+            .variables()
+            .get_variable("env_mode")
+            .await
+            .expect("get deleted")
+            .is_none()
+    );
+
+    // 2. Concurrent atomic reactive bucket increment & window/trigger reset
+    let auto = backend
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "atomic-bucket-test".to_string(),
+            enabled: true,
+            trigger: TriggerSpec::Reactive {
+                event_name_prefix: "rustflow.atomic".to_string(),
+                resource_kind: None,
+                resource_id: None,
+                threshold: 25,
+                within_ms: 60_000,
+                group_by_resource: false,
+            },
+            actions: vec![],
+        })
+        .await
+        .expect("upsert auto");
+
+    let base_now = now_utc();
+    let base_end = base_now + Duration::seconds(60);
+    let mut set = JoinSet::new();
+    for _ in 0..20 {
+        let b = backend.clone();
+        let auto_id = auto.id;
+        set.spawn(async move {
+            b.automations()
+                .increment_or_reset_reactive_bucket(auto_id, "reactive:global", base_now, base_end)
+                .await
+                .expect("atomic inc")
+        });
+    }
+    let mut max_count = 0i64;
+    while let Some(res) = set.join_next().await {
+        max_count = max_count.max(res.expect("join").count);
+    }
+    assert_eq!(
+        max_count, 20,
+        "concurrent atomic increments must not lose updates"
+    );
+
+    let fetched = backend
+        .automations()
+        .get_bucket(auto.id, "reactive:global")
+        .await
+        .expect("get bucket")
+        .expect("bucket exists");
+    assert_eq!(fetched.count, 20);
+
+    // Mark triggered -> next increment must reset to 1 and clear triggered_at.
+    assert!(
+        backend
+            .automations()
+            .mark_bucket_triggered(auto.id, "reactive:global", base_now + Duration::seconds(1))
+            .await
+            .expect("mark triggered")
+    );
+    let after_trigger = backend
+        .automations()
+        .increment_or_reset_reactive_bucket(
+            auto.id,
+            "reactive:global",
+            base_now + Duration::seconds(2),
+            base_end,
+        )
+        .await
+        .expect("reset after trigger");
+    assert_eq!(after_trigger.count, 1);
+    assert!(after_trigger.triggered_at.is_none());
+
+    // Advance beyond window_end -> must reset to 1 with new window.
+    let expired_now = base_end + Duration::seconds(5);
+    let after_expiry = backend
+        .automations()
+        .increment_or_reset_reactive_bucket(
+            auto.id,
+            "reactive:global",
+            expired_now,
+            expired_now + Duration::seconds(60),
+        )
+        .await
+        .expect("reset after expiry");
+    assert_eq!(after_expiry.count, 1);
 }
 
 #[tokio::test]

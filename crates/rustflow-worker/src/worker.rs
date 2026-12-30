@@ -23,6 +23,7 @@ pub struct WorkerConfig {
     pub api_url: String,
     pub work_pool_name: String,
     pub worker_name: String,
+    pub api_key: Option<String>,
     pub max_concurrent: usize,
     pub reconnect_delay: Duration,
 }
@@ -34,14 +35,37 @@ impl WorkerConfig {
         work_pool_name: impl Into<String>,
         worker_name: impl Into<String>,
     ) -> Self {
+        let api_key = std::env::var("RUSTFLOW_API_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Self {
             api_url: api_url.into(),
             work_pool_name: work_pool_name.into(),
             worker_name: worker_name.into(),
+            api_key,
             max_concurrent: 4,
             reconnect_delay: Duration::from_secs(2),
         }
     }
+
+    #[must_use]
+    pub fn with_api_key(mut self, api_key: Option<String>) -> Self {
+        self.api_key = api_key
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+}
+
+fn auth_req<T>(payload: T, api_key: Option<&str>) -> Request<T> {
+    let mut req = Request::new(payload);
+    if let Some(key) = api_key
+        && let Ok(val) = format!("Bearer {key}").parse()
+    {
+        req.metadata_mut().insert("authorization", val);
+    }
+    req
 }
 
 /// Long-running worker agent consuming assignments from a `rustflow` server work pool.
@@ -78,12 +102,16 @@ impl RustflowWorker {
         })
         .to_string();
 
+        let api_key = self.config.api_key.clone();
         let reg = client
-            .register_worker(Request::new(v1::RegisterWorkerRequest {
-                work_pool_name: self.config.work_pool_name.clone(),
-                worker_name: self.config.worker_name.clone(),
-                metadata_json,
-            }))
+            .register_worker(auth_req(
+                v1::RegisterWorkerRequest {
+                    work_pool_name: self.config.work_pool_name.clone(),
+                    worker_name: self.config.worker_name.clone(),
+                    metadata_json,
+                },
+                api_key.as_deref(),
+            ))
             .await
             .map_err(|err| RustflowError::Internal(format!("worker registration failed: {err}")))?
             .into_inner();
@@ -105,6 +133,7 @@ impl RustflowWorker {
         let hb_cancel = shutdown.child_token();
         let hb_active = active_runs.clone();
         let hb_worker_id = worker_id.clone();
+        let hb_api_key = api_key.clone();
         let mut hb_client = WorkerServiceClient::new(channel.clone());
         let hb_handle = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(heartbeat_interval);
@@ -118,7 +147,7 @@ impl RustflowWorker {
                             status: "online".to_string(),
                             active_runs: hb_active.load(Ordering::SeqCst),
                         };
-                        if let Err(err) = hb_client.heartbeat(Request::new(req)).await {
+                        if let Err(err) = hb_client.heartbeat(auth_req(req, hb_api_key.as_deref())).await {
                             tracing::warn!(error = %err, "worker heartbeat failed");
                         }
                     }
@@ -130,12 +159,15 @@ impl RustflowWorker {
 
         while !shutdown.is_cancelled() {
             let stream_res = client
-                .stream_work(Request::new(v1::StreamWorkRequest {
-                    worker_id: worker_id.clone(),
-                    work_pool_id: work_pool_id.clone(),
-                    max_concurrent: u32::try_from(self.config.max_concurrent.max(1))
-                        .unwrap_or(u32::MAX),
-                }))
+                .stream_work(auth_req(
+                    v1::StreamWorkRequest {
+                        worker_id: worker_id.clone(),
+                        work_pool_id: work_pool_id.clone(),
+                        max_concurrent: u32::try_from(self.config.max_concurrent.max(1))
+                            .unwrap_or(u32::MAX),
+                    },
+                    api_key.as_deref(),
+                ))
                 .await;
 
             let mut stream = match stream_res {
@@ -164,6 +196,7 @@ impl RustflowWorker {
 
                             let driver = self.driver.clone();
                             let api_url = self.config.api_url.clone();
+                            let job_api_key = api_key.clone();
                             let w_id = worker_id.clone();
                             let task_channel = channel.clone();
                             let task_active = active_runs.clone();
@@ -177,6 +210,7 @@ impl RustflowWorker {
                                     task_channel,
                                     w_id,
                                     api_url,
+                                    job_api_key,
                                     assignment,
                                     job_cancel,
                                 )
@@ -215,6 +249,7 @@ async fn execute_assignment(
     channel: Channel,
     worker_id: String,
     api_url: String,
+    api_key: Option<String>,
     assignment: v1::WorkAssignment,
     cancel: CancellationToken,
 ) {
@@ -225,7 +260,8 @@ async fn execute_assignment(
     };
     let flow_run_id = flow_run.id.clone();
 
-    let rendered = match render_job_template(&assignment.job_template_json, &flow_run, &api_url) {
+    let mut rendered = match render_job_template(&assignment.job_template_json, &flow_run, &api_url)
+    {
         Ok(job) => job,
         Err(err) => {
             report_event(
@@ -234,11 +270,18 @@ async fn execute_assignment(
                 &flow_run_id,
                 "process_failed",
                 format!("template render failed: {err}"),
+                api_key.as_deref(),
             )
             .await;
             return;
         }
     };
+    if let Some(ref key) = api_key {
+        rendered
+            .env
+            .entry("RUSTFLOW_API_KEY".to_string())
+            .or_insert_with(|| key.clone());
+    }
 
     report_event(
         &mut client,
@@ -246,6 +289,7 @@ async fn execute_assignment(
         &flow_run_id,
         "process_started",
         format!("spawning {:?}", rendered.command),
+        api_key.as_deref(),
     )
     .await;
 
@@ -257,6 +301,7 @@ async fn execute_assignment(
                 &flow_run_id,
                 "process_exited",
                 format!("exit_code={:?}", report.exit_code),
+                api_key.as_deref(),
             )
             .await;
         }
@@ -266,7 +311,15 @@ async fn execute_assignment(
                 report.exit_code,
                 report.stderr_tail.trim()
             );
-            report_event(&mut client, &worker_id, &flow_run_id, "process_failed", msg).await;
+            report_event(
+                &mut client,
+                &worker_id,
+                &flow_run_id,
+                "process_failed",
+                msg,
+                api_key.as_deref(),
+            )
+            .await;
         }
         Err(err) => {
             report_event(
@@ -275,6 +328,7 @@ async fn execute_assignment(
                 &flow_run_id,
                 "process_failed",
                 err.to_string(),
+                api_key.as_deref(),
             )
             .await;
         }
@@ -287,6 +341,7 @@ async fn report_event(
     flow_run_id: &str,
     event_kind: &str,
     message: String,
+    api_key: Option<&str>,
 ) {
     let req = v1::ReportInfraEventRequest {
         worker_id: worker_id.to_string(),
@@ -295,7 +350,7 @@ async fn report_event(
         message,
         occurred_at: Some(datetime_to_proto(now_utc())),
     };
-    if let Err(err) = client.report_infra_event(Request::new(req)).await {
+    if let Err(err) = client.report_infra_event(auth_req(req, api_key)).await {
         tracing::warn!(%flow_run_id, %event_kind, error = %err, "failed to report infra event");
     }
 }

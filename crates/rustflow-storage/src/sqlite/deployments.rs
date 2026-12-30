@@ -40,6 +40,10 @@ fn row_to_deployment(row: &SqliteRow) -> Result<Deployment> {
             &row.get::<String, _>("parameters_json"),
             "deployments.parameters_json",
         )?,
+        parameter_schema: decode_json(
+            &row.get::<String, _>("parameter_schema_json"),
+            "deployments.parameter_schema_json",
+        )?,
         paused: row.get::<i64, _>("paused") != 0,
         version: row.get("version"),
         created_at: decode_ts(row.get("created_at"), "deployments.created_at")?,
@@ -59,21 +63,23 @@ impl DeploymentRepo for SqliteStorage {
             .transpose()
             .map_err(|err| RustflowError::Serialization(err.to_string()))?;
         let parameters_json = encode_json(&cmd.parameters)?;
+        let parameter_schema_json = encode_json(&cmd.parameter_schema)?;
 
         let row = sqlx::query(
             r#"
             INSERT INTO deployments (
-                id, flow_id, work_pool_id, name, schedule_json, parameters_json, paused, version, created_at, updated_at
+                id, flow_id, work_pool_id, name, schedule_json, parameters_json, parameter_schema_json, paused, version, created_at, updated_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?8)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?9)
             ON CONFLICT (flow_id, name) DO UPDATE SET
                 work_pool_id = excluded.work_pool_id,
                 schedule_json = excluded.schedule_json,
                 parameters_json = excluded.parameters_json,
+                parameter_schema_json = excluded.parameter_schema_json,
                 paused = excluded.paused,
                 version = deployments.version + 1,
                 updated_at = excluded.updated_at
-            RETURNING id, flow_id, work_pool_id, name, schedule_json, parameters_json, paused, version, created_at, updated_at
+            RETURNING id, flow_id, work_pool_id, name, schedule_json, parameters_json, parameter_schema_json, paused, version, created_at, updated_at
             "#,
         )
         .bind(id_str)
@@ -82,6 +88,7 @@ impl DeploymentRepo for SqliteStorage {
         .bind(&cmd.name)
         .bind(schedule_json)
         .bind(parameters_json)
+        .bind(parameter_schema_json)
         .bind(i64::from(cmd.paused))
         .bind(now)
         .fetch_one(self.write_pool())
@@ -93,7 +100,7 @@ impl DeploymentRepo for SqliteStorage {
 
     async fn get_deployment(&self, id: DeploymentId) -> Result<Deployment> {
         let row = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule_json, parameters_json, paused, version, created_at, updated_at FROM deployments WHERE id = ?1",
+            "SELECT id, flow_id, work_pool_id, name, schedule_json, parameters_json, parameter_schema_json, paused, version, created_at, updated_at FROM deployments WHERE id = ?1",
         )
         .bind(encode_uuid(id.into_uuid()))
         .fetch_optional(self.read_pool())
@@ -115,7 +122,7 @@ impl DeploymentRepo for SqliteStorage {
         name: &str,
     ) -> Result<Option<Deployment>> {
         let row = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule_json, parameters_json, paused, version, created_at, updated_at FROM deployments WHERE flow_id = ?1 AND name = ?2",
+            "SELECT id, flow_id, work_pool_id, name, schedule_json, parameters_json, parameter_schema_json, paused, version, created_at, updated_at FROM deployments WHERE flow_id = ?1 AND name = ?2",
         )
         .bind(encode_uuid(flow_id.into_uuid()))
         .bind(name)
@@ -128,7 +135,7 @@ impl DeploymentRepo for SqliteStorage {
 
     async fn list_deployments(&self, pagination: Pagination) -> Result<Vec<Deployment>> {
         let rows = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule_json, parameters_json, paused, version, created_at, updated_at FROM deployments ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
+            "SELECT id, flow_id, work_pool_id, name, schedule_json, parameters_json, parameter_schema_json, paused, version, created_at, updated_at FROM deployments ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
         )
         .bind(i64::from(pagination.limit))
         .bind(i64::from(pagination.offset))
@@ -141,7 +148,7 @@ impl DeploymentRepo for SqliteStorage {
 
     async fn list_active_scheduled_deployments(&self) -> Result<Vec<Deployment>> {
         let rows = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule_json, parameters_json, paused, version, created_at, updated_at FROM deployments WHERE paused = 0 AND schedule_json IS NOT NULL ORDER BY created_at ASC, id ASC",
+            "SELECT id, flow_id, work_pool_id, name, schedule_json, parameters_json, parameter_schema_json, paused, version, created_at, updated_at FROM deployments WHERE paused = 0 AND schedule_json IS NOT NULL ORDER BY created_at ASC, id ASC",
         )
         .fetch_all(self.read_pool())
         .await

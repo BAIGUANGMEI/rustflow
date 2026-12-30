@@ -141,6 +141,8 @@ pub struct Deployment {
     pub name: String,
     pub schedule: Option<Schedule>,
     pub parameters: serde_json::Value,
+    #[serde(default = "default_empty_object")]
+    pub parameter_schema: serde_json::Value,
     pub paused: bool,
     pub version: i64,
     pub created_at: DateTime<Utc>,
@@ -155,6 +157,8 @@ pub struct UpsertDeployment {
     pub name: String,
     pub schedule: Option<Schedule>,
     pub parameters: serde_json::Value,
+    #[serde(default = "default_empty_object")]
+    pub parameter_schema: serde_json::Value,
     pub paused: bool,
 }
 
@@ -167,6 +171,7 @@ impl UpsertDeployment {
             name: name.into(),
             schedule: None,
             parameters: serde_json::Value::Object(serde_json::Map::new()),
+            parameter_schema: serde_json::Value::Object(serde_json::Map::new()),
             paused: false,
         }
     }
@@ -581,6 +586,26 @@ pub struct LogEntry {
     pub message: String,
     pub logger_name: String,
     pub timestamp: DateTime<Utc>,
+}
+
+/// Global variable or encrypted secret entry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Variable {
+    pub key: String,
+    pub value: serde_json::Value,
+    pub is_secret: bool,
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Command to create or update a variable keyed by `key`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpsertVariable {
+    pub key: String,
+    pub value: serde_json::Value,
+    pub is_secret: bool,
+    pub description: Option<String>,
 }
 
 #[cfg(test)]

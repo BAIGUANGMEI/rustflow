@@ -14,6 +14,7 @@ mod flows;
 mod leases;
 mod logs;
 mod task_runs;
+mod variables;
 mod work_pools;
 mod workers;
 
@@ -202,6 +203,10 @@ impl StorageBackend for SqliteStorage {
     }
 
     fn automations(&self) -> &dyn crate::traits::AutomationRepo {
+        self
+    }
+
+    fn variables(&self) -> &dyn crate::traits::VariableRepo {
         self
     }
 }

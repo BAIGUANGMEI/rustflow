@@ -22,12 +22,70 @@ pub struct RustflowConfig {
     pub observability: ObservabilityConfig,
 }
 
+/// Execution role for a `rustflow-server` process.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerRole {
+    #[default]
+    All,
+    Api,
+    Background,
+}
+
+impl ServerRole {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Api => "api",
+            Self::Background => "background",
+        }
+    }
+
+    #[must_use]
+    pub const fn runs_api(self) -> bool {
+        matches!(self, Self::All | Self::Api)
+    }
+
+    #[must_use]
+    pub const fn runs_background(self) -> bool {
+        matches!(self, Self::All | Self::Background)
+    }
+}
+
+impl std::fmt::Display for ServerRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ServerRole {
+    type Err = RustflowError;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "all" => Ok(Self::All),
+            "api" => Ok(Self::Api),
+            "background" => Ok(Self::Background),
+            other => Err(RustflowError::InvalidInput(format!(
+                "unknown server role: `{other}` (expected `all`, `api`, or `background`)"
+            ))),
+        }
+    }
+}
+
 /// Network server listener configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
     pub graceful_shutdown_secs: u64,
+    #[serde(default)]
+    pub role: ServerRole,
+    #[serde(default)]
+    pub api_keys: Vec<String>,
+    #[serde(default)]
+    pub secret_key: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -36,6 +94,9 @@ impl Default for ServerConfig {
             host: "127.0.0.1".to_string(),
             port: 4200,
             graceful_shutdown_secs: 30,
+            role: ServerRole::All,
+            api_keys: Vec::new(),
+            secret_key: None,
         }
     }
 }
@@ -147,6 +208,18 @@ impl RustflowConfig {
         if self.server.port == 0 {
             return Err(RustflowError::Config(
                 "server.port must be greater than 0".to_string(),
+            ));
+        }
+        if self.server.api_keys.iter().any(|k| k.trim().is_empty()) {
+            return Err(RustflowError::Config(
+                "server.api_keys entries must not be empty or whitespace".to_string(),
+            ));
+        }
+        if let Some(ref key) = self.server.secret_key
+            && key.trim().is_empty()
+        {
+            return Err(RustflowError::Config(
+                "server.secret_key must not be empty when set".to_string(),
             ));
         }
 
@@ -321,5 +394,20 @@ log_format = "json"
             ..Default::default()
         };
         assert!(cfg.validate().is_err());
+
+        let mut blank_api_key = RustflowConfig::default();
+        blank_api_key.server.api_keys = vec!["   ".to_string()];
+        assert!(blank_api_key.validate().is_err());
+
+        let mut empty_secret = RustflowConfig::default();
+        empty_secret.server.secret_key = Some(String::new());
+        assert!(empty_secret.validate().is_err());
+
+        assert_eq!("api".parse::<ServerRole>().unwrap(), ServerRole::Api);
+        assert_eq!(
+            "background".parse::<ServerRole>().unwrap(),
+            ServerRole::Background
+        );
+        assert!("invalid".parse::<ServerRole>().is_err());
     }
 }

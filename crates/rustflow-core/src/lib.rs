@@ -9,7 +9,8 @@ pub mod state;
 pub mod time;
 
 pub use config::{
-    LogFormat, MessagingConfig, ObservabilityConfig, RustflowConfig, ServerConfig, StorageConfig,
+    LogFormat, MessagingConfig, ObservabilityConfig, RustflowConfig, ServerConfig, ServerRole,
+    StorageConfig,
 };
 pub use error::{Result, RustflowError};
 pub use id::{
@@ -21,7 +22,8 @@ pub use model::{
     Automation, AutomationBucket, ConcurrencyLease, ConcurrencyLimit, CreateFlowRun, CreateTaskRun,
     Deployment, Event, EventFilter, Flow, FlowRun, FlowRunFilter, LogEntry, Pagination,
     ReapLeasesSummary, RegisterWorker, Schedule, TaskRun, TriggerSpec, UpsertAutomation,
-    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPool, Worker,
+    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool, Variable,
+    WorkPool, Worker,
 };
 pub use state::{RunKind, RunState, StateTransition, StateType, TransitionDecision};
 pub use time::{now_utc, truncate_micros};

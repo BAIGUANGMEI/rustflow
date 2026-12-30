@@ -1,7 +1,8 @@
-"""ContextVar-backed runtime contexts for flows, tasks, and structured logging."""
+"""ContextVar-backed runtime contexts for flows, tasks, futures, and structured logging."""
 
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -11,15 +12,42 @@ from .exceptions import RustflowError
 
 @dataclass
 class CachedResult:
-    """Returned by a cached task when execution was skipped on a server cache hit."""
+    """Returned by a cached task when execution was skipped and no readable store exists."""
 
     data_ref: str
+
+
+class TaskFuture:
+    """Handle representing a task submitted for concurrent execution via `.submit()` / `.map()`."""
+
+    def __init__(self, future: Future[Any], task_name: str) -> None:
+        self._future = future
+        self.task_name = task_name
+
+    def result(self, timeout: Optional[float] = None) -> Any:
+        return self._future.result(timeout=timeout)
+
+    def wait(self, timeout: Optional[float] = None) -> TaskFuture:
+        self._future.result(timeout=timeout)
+        return self
+
+    def done(self) -> bool:
+        return self._future.done()
 
 
 @dataclass
 class FlowRunContext:
     session: Any
     flow_run_id: str
+    root_flow_run_id: str = ""
+    api_url: str = "http://127.0.0.1:4200"
+    api_key: Optional[str] = None
+    result_store: Any = None
+    executor: Optional[ThreadPoolExecutor] = None
+
+    def __post_init__(self) -> None:
+        if not self.root_flow_run_id:
+            self.root_flow_run_id = self.flow_run_id
 
 
 @dataclass

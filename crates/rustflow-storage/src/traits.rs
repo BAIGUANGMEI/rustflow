@@ -8,7 +8,8 @@ use rustflow_core::{
     CreateTaskRun, Deployment, DeploymentId, Event, EventFilter, Flow, FlowId, FlowRun,
     FlowRunFilter, FlowRunId, LeaseId, LogEntry, Pagination, ReapLeasesSummary, RegisterWorker,
     Result, RunKind, StateTransition, TaskRun, TaskRunId, UpsertAutomation, UpsertConcurrencyLimit,
-    UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPool, WorkPoolId, Worker, WorkerId,
+    UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool, Variable, WorkPool, WorkPoolId,
+    Worker, WorkerId,
 };
 use uuid::Uuid;
 
@@ -53,6 +54,9 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
 
     /// Automation rules and sliding-window/proactive bucket repository.
     fn automations(&self) -> &dyn AutomationRepo;
+
+    /// Global variables and encrypted secrets repository.
+    fn variables(&self) -> &dyn VariableRepo;
 }
 
 /// Flow definition persistence.
@@ -294,4 +298,30 @@ pub trait AutomationRepo: Send + Sync {
 
     /// Lists unfired buckets whose `bucket_key` starts with `key_prefix`, ordered by `window_end ASC`.
     async fn list_pending_buckets(&self, key_prefix: &str) -> Result<Vec<AutomationBucket>>;
+
+    /// Atomically increments an active unfired reactive window bucket, or resets it to `count = 1`
+    /// if the previous window expired (`now > window_end`) or was already triggered.
+    async fn increment_or_reset_reactive_bucket(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        now: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> Result<AutomationBucket>;
+}
+
+/// Global variables and encrypted secrets persistence.
+#[async_trait]
+pub trait VariableRepo: Send + Sync {
+    /// Creates or updates a variable keyed by `key`.
+    async fn upsert_variable(&self, cmd: UpsertVariable) -> Result<Variable>;
+
+    /// Retrieves a variable by `key`.
+    async fn get_variable(&self, key: &str) -> Result<Option<Variable>>;
+
+    /// Lists variables ordered by `key`.
+    async fn list_variables(&self, pagination: Pagination) -> Result<Vec<Variable>>;
+
+    /// Deletes a variable by `key`. Returns `Ok(true)` if removed, `Ok(false)` otherwise.
+    async fn delete_variable(&self, key: &str) -> Result<bool>;
 }

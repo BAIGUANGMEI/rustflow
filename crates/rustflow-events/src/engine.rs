@@ -247,28 +247,11 @@ impl AutomationEngine {
         let window_duration =
             ChronoDuration::milliseconds(i64::try_from(within_ms).unwrap_or(i64::MAX));
 
-        let existing = self
+        let saved = self
             .storage
             .automations()
-            .get_bucket(auto.id, &bucket_key)
+            .increment_or_reset_reactive_bucket(auto.id, &bucket_key, now, now + window_duration)
             .await?;
-
-        let bucket = match existing {
-            Some(mut b) if now <= b.window_end && b.triggered_at.is_none() => {
-                b.count += 1;
-                b
-            }
-            _ => AutomationBucket {
-                automation_id: auto.id,
-                bucket_key: bucket_key.clone(),
-                count: 1,
-                window_start: now,
-                window_end: now + window_duration,
-                triggered_at: None,
-            },
-        };
-
-        let saved = self.storage.automations().upsert_bucket(&bucket).await?;
         if saved.count >= threshold {
             let won = self
                 .storage

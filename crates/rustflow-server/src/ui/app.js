@@ -113,6 +113,7 @@
     pools: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.2" width="12" height="4.4" rx="1"/><rect x="2" y="9.4" width="12" height="4.4" rx="1"/><path d="M4.8 4.4h.01M4.8 11.6h.01"/></svg>',
     concurrency: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h8M12 5h2M2 11h3M7 11h7"/><circle cx="11" cy="5" r="1.4"/><circle cx="6" cy="11" r="1.4"/></svg>',
     automations: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.6 3.4 9h4.1L7 14.4 12.6 7H8.5L9 1.6Z"/></svg>',
+    variables: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="12" height="7" rx="1.4"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>',
     events: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 8h2.6l1.7-4.5 2.4 9 1.8-4.5h3.9"/></svg>',
     tasks: '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h10M2 7h7M2 10.5h8.5"/></svg>',
     webhook: '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 8.5 8.5 5.5"/><path d="M6.8 3.2 8.2 1.8a2.8 2.8 0 0 1 4 4L10.8 7.2"/><path d="M7.2 10.8 5.8 12.2a2.8 2.8 0 0 1-4-4L3.2 6.8"/></svg>',
@@ -132,6 +133,7 @@
     { id: 'pools', section: 'operate', icon: 'pools', labelKey: 'nav.pools', countKey: 'pools' },
     { id: 'concurrency', section: 'operate', icon: 'concurrency', labelKey: 'nav.concurrency', countKey: 'limits' },
     { id: 'automations', section: 'operate', icon: 'automations', labelKey: 'nav.automations', countKey: 'automations' },
+    { id: 'variables', section: 'operate', icon: 'variables', labelKey: 'nav.variables', countKey: 'variables' },
   ];
 
   const I18N = {
@@ -145,6 +147,7 @@
       'nav.pools': 'Work Pools',
       'nav.concurrency': 'Concurrency',
       'nav.automations': 'Automations',
+      'nav.variables': 'Variables & Secrets',
       'nav.events': 'Event Stream',
       'sidebar.runtime': 'Runtime',
       'sidebar.storage': 'Storage',
@@ -168,6 +171,8 @@
       'sub.concurrency': 'Global slot budgets and TTL lease utilization',
       'title.automations': 'Automations & Webhooks',
       'sub.automations': 'Reactive sliding-window rules, proactive SLA timers, and webhook ingress',
+      'title.variables': 'Variables & Secrets',
+      'sub.variables': 'Global configuration values and AES-256-GCM encrypted secrets',
       'title.events': 'Event Stream',
       'sub.events': 'Real-time SSE feed and historical domain event explorer',
       'kpi.flowRuns': 'Flow Runs',
@@ -230,6 +235,10 @@
       'btn.newPool': 'New Work Pool',
       'btn.newLimit': 'New / Update Limit',
       'btn.newAutomation': 'New Automation',
+      'btn.newVariable': 'New Variable',
+      'btn.backfill': 'Backfill',
+      'btn.reveal': 'Reveal',
+      'btn.delete': 'Delete',
       'btn.webhookTester': 'Webhook Tester',
       'btn.pause': 'Pause',
       'btn.resume': 'Resume',
@@ -280,6 +289,8 @@
       'noPools': 'No work pools configured yet.',
       'noLimits': 'No concurrency limits configured yet.',
       'noAutomations': 'No automations configured yet.',
+      'noVariables': 'No variables configured yet.',
+      'subflows': 'Subflows',
     },
     zh: {
       'brand.subtitle': '编排控制台',
@@ -291,6 +302,7 @@
       'nav.pools': '资源池',
       'nav.concurrency': '并发限额',
       'nav.automations': '自动化规则',
+      'nav.variables': '变量与密钥',
       'nav.events': '事件流',
       'sidebar.runtime': '运行时',
       'sidebar.storage': '存储',
@@ -314,6 +326,8 @@
       'sub.concurrency': '全局槽位配额与租约占用监控',
       'title.automations': '自动化与 Webhook',
       'sub.automations': 'Reactive 滑窗触发、Proactive SLA 超时规则与 Webhook 测试',
+      'title.variables': '变量与密钥',
+      'sub.variables': '全局配置项与可选 AES-256-GCM 静态加密密钥',
       'title.events': '事件流',
       'sub.events': '实时 SSE 订阅与历史领域事件检索',
       'kpi.flowRuns': 'Flow Runs',
@@ -376,6 +390,10 @@
       'btn.newPool': '新建资源池',
       'btn.newLimit': '新建 / 更新限额',
       'btn.newAutomation': '新建规则',
+      'btn.newVariable': '新建变量',
+      'btn.backfill': '补数',
+      'btn.reveal': '显示',
+      'btn.delete': '删除',
       'btn.webhookTester': 'Webhook 测试',
       'btn.pause': '暂停',
       'btn.resume': '恢复',
@@ -426,6 +444,8 @@
       'noPools': '暂无资源池。',
       'noLimits': '暂无并发限额。',
       'noAutomations': '暂无自动化规则。',
+      'noVariables': '暂无变量记录。',
+      'subflows': '子流程',
     },
   };
 
@@ -434,6 +454,8 @@
   const state = {
     lang: localStorage.getItem('rf_lang') === 'zh' ? 'zh' : 'en',
     theme: localStorage.getItem('rf_theme') === 'light' ? 'light' : 'dark',
+    apiKey: localStorage.getItem('rf_api_key') || '',
+    authPrompted: false,
     view: 'overview',
     refreshMs: 5000,
     globalSearch: '',
@@ -446,6 +468,8 @@
     workersByPool: {},
     limits: [],
     automations: [],
+    variables: [],
+    revealedVars: {},
     liveEvents: [],
     historyEvents: [],
     eventsMode: 'live',
@@ -466,6 +490,7 @@
       loading: false,
       flowRun: null,
       taskRuns: [],
+      subflows: [],
       transitions: [],
       logs: [],
       logLevel: 'ALL',
@@ -639,6 +664,9 @@
     if (options.body !== undefined && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
+    if (state.apiKey) {
+      headers['Authorization'] = `Bearer ${state.apiKey}`;
+    }
     const resp = await fetch(path, Object.assign({}, options, { headers }));
     const text = await resp.text();
     let data = null;
@@ -646,6 +674,10 @@
       data = text ? JSON.parse(text) : null;
     } catch {
       data = text;
+    }
+    if (resp.status === 401 && !state.authPrompted) {
+      state.authPrompted = true;
+      openAuthModal();
     }
     if (!resp.ok) {
       const msg = data && typeof data === 'object' && data.error ? data.error : `${resp.status} ${resp.statusText}`;
@@ -727,6 +759,7 @@
       pools: state.pools.length,
       limits: state.limits.length,
       automations: state.automations.length,
+      variables: state.variables.length,
       events: state.liveEvents.length || (state.stats?.metrics?.events_ingested ?? 0),
     };
 
@@ -793,7 +826,7 @@
       if (state.runsFilter.flow_id) qs.set('flow_id', state.runsFilter.flow_id);
       if (state.runsFilter.state_type) qs.set('state_type', state.runsFilter.state_type);
 
-      const [stats, flowsRes, overviewRunsRes, runsRes, depsRes, poolsRes, limitsRes, autosRes, eventsRes] =
+      const [stats, flowsRes, overviewRunsRes, runsRes, depsRes, poolsRes, limitsRes, autosRes, varsRes, eventsRes] =
         await Promise.all([
           apiFetch('/api/v1/stats'),
           apiFetch('/api/v1/flows?limit=200'),
@@ -803,6 +836,7 @@
           apiFetch('/api/v1/work-pools?limit=100'),
           apiFetch('/api/v1/concurrency-limits?limit=100'),
           apiFetch('/api/v1/automations?limit=100'),
+          apiFetch('/api/v1/variables?limit=100'),
           state.liveEvents.length === 0 ? apiFetch('/api/v1/events?limit=100') : Promise.resolve(null),
         ]);
 
@@ -814,6 +848,7 @@
       state.pools = poolsRes.work_pools || [];
       state.limits = limitsRes.limits || [];
       state.automations = autosRes.automations || [];
+      state.variables = varsRes.variables || [];
 
       if (eventsRes && Array.isArray(eventsRes.events) && state.liveEvents.length === 0) {
         state.liveEvents = eventsRes.events.slice(0, 250);
@@ -882,7 +917,10 @@
     state.sseStatus = 'connecting';
     updateSsePill();
     try {
-      const es = new EventSource(SSE_URL);
+      const sseEndpoint = state.apiKey
+        ? `${SSE_URL}${SSE_URL.includes('?') ? '&' : '?'}api_key=${encodeURIComponent(state.apiKey)}`
+        : SSE_URL;
+      const es = new EventSource(sseEndpoint);
       es.onopen = () => {
         state.sseStatus = 'live';
         updateSsePill();
@@ -1112,6 +1150,7 @@
       else if (state.view === 'pools') el.innerHTML = renderPoolsView();
       else if (state.view === 'concurrency') el.innerHTML = renderConcurrencyView();
       else if (state.view === 'automations') el.innerHTML = renderAutomationsView();
+      else if (state.view === 'variables') el.innerHTML = renderVariablesView();
       else if (state.view === 'events') el.innerHTML = renderEventsView();
     });
   }
@@ -1466,6 +1505,7 @@
                   <td>
                     <div class="row-actions">
                       <button type="button" class="btn btn-sm btn-primary" data-action="open-trigger-modal" data-id="${escHtml(d.id)}">${ICONS.play}<span>${escHtml(t('btn.run'))}</span></button>
+                      ${d.schedule ? `<button type="button" class="btn btn-sm btn-ghost" data-action="open-backfill-modal" data-id="${escHtml(d.id)}">${escHtml(t('btn.backfill'))}</button>` : ''}
                       <button type="button" class="btn btn-sm btn-ghost" data-action="open-dep-modal" data-id="${escHtml(d.id)}">${escHtml(t('btn.edit'))}</button>
                     </div>
                   </td>
@@ -1694,6 +1734,65 @@
       ${cards}`;
   }
 
+  function renderVariablesView() {
+    const rows = state.variables.length
+      ? `<table class="data-table">
+          <thead>
+            <tr>
+              <th>Key</th>
+              <th>Value</th>
+              <th>Type</th>
+              <th>Description</th>
+              <th>${escHtml(t('col.updated'))}</th>
+              <th>${escHtml(t('col.actions'))}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.variables
+              .map((v) => {
+                const revealed = state.revealedVars[v.key];
+                const displayVal = v.is_secret
+                  ? revealed !== undefined
+                    ? typeof revealed === 'string'
+                      ? revealed
+                      : JSON.stringify(revealed)
+                    : '••••••••'
+                  : typeof v.value === 'string'
+                    ? v.value
+                    : JSON.stringify(v.value);
+                return `
+                  <tr>
+                    <td class="mono" style="font-weight:600">${escHtml(v.key)}</td>
+                    <td class="mono truncate" style="max-width:300px" title="${escHtml(displayVal)}">${escHtml(displayVal)}</td>
+                    <td>${v.is_secret ? '<span class="badge badge-warn">secret</span>' : '<span class="badge badge-neutral">plain</span>'}</td>
+                    <td class="text-secondary">${escHtml(v.description || '—')}</td>
+                    <td class="tnum muted">${escHtml(fmtIsoShort(v.updated_at))}</td>
+                    <td>
+                      <div class="row-actions">
+                        ${v.is_secret ? `<button type="button" class="btn btn-sm btn-ghost" data-action="reveal-var" data-key="${escHtml(v.key)}">${escHtml(revealed !== undefined ? 'Hide' : t('btn.reveal'))}</button>` : ''}
+                        <button type="button" class="btn btn-sm btn-ghost" data-action="open-var-modal" data-key="${escHtml(v.key)}">${escHtml(t('btn.edit'))}</button>
+                        <button type="button" class="btn btn-sm btn-danger" data-action="delete-var" data-key="${escHtml(v.key)}">${escHtml(t('btn.delete'))}</button>
+                      </div>
+                    </td>
+                  </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>`
+      : `<div class="empty-state">${escHtml(t('noVariables'))}</div>`;
+
+    return `
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <h2 class="panel-title">${escHtml(t('title.variables'))} (${state.variables.length})</h2>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" data-action="open-var-modal">${ICONS.plus}<span>${escHtml(t('btn.newVariable'))}</span></button>
+        </div>
+        <div class="table-wrap">${rows}</div>
+      </div>`;
+  }
+
   function renderEventsView() {
     const sourceList = state.eventsMode === 'history' ? state.historyEvents : state.liveEvents;
     const prefix = state.eventsFilter.name_prefix.trim();
@@ -1811,14 +1910,16 @@
       renderDrawer();
     }
     try {
-      const [detail, transRes, logsRes] = await Promise.all([
+      const [detail, transRes, logsRes, subflowsRes] = await Promise.all([
         apiFetch(`/api/v1/flow-runs/${encodeURIComponent(runId)}`),
         apiFetch(`/api/v1/flow-runs/${encodeURIComponent(runId)}/transitions`),
         apiFetch(`/api/v1/flow-runs/${encodeURIComponent(runId)}/logs?limit=250`),
+        apiFetch(`/api/v1/flow-runs?root_flow_run_id=${encodeURIComponent(runId)}&limit=50`).catch(() => ({ flow_runs: [] })),
       ]);
       if (state.drawer.runId !== runId) return;
       state.drawer.flowRun = detail.flow_run;
       state.drawer.taskRuns = detail.task_runs || [];
+      state.drawer.subflows = (subflowsRes.flow_runs || []).filter((sf) => sf.id !== runId);
       state.drawer.transitions = transRes.transitions || [];
       state.drawer.logs = logsRes.logs || [];
       state.drawer.loading = false;
@@ -1870,8 +1971,36 @@
     let bodyHtml = '';
     if (state.drawer.tab === 'tasks') {
       const tasks = state.drawer.taskRuns;
+      const subflows = state.drawer.subflows || [];
+      const subflowsHtml = subflows.length
+        ? `
+          <div class="panel">
+            <div class="panel-header"><h3 class="panel-title">${escHtml(t('subflows'))} (${subflows.length})</h3></div>
+            <div class="table-wrap">
+              <table class="data-table compact">
+                <tbody>
+                  ${subflows
+                    .map(
+                      (sf) => `
+                    <tr class="clickable" data-action="inspect-run" data-id="${escHtml(sf.id)}">
+                      <td>
+                        <div class="cell-primary">${escHtml(sf.name)}</div>
+                        <div class="cell-secondary mono">${escHtml(flowLabel(sf.flow_id))}</div>
+                      </td>
+                      <td>${badgeHtml(sf.state_type)}</td>
+                      <td class="tnum">${escHtml(formatDurationMs(runDurationMs(sf)))}</td>
+                      <td style="text-align:right"><button type="button" class="btn btn-xs btn-ghost" data-action="inspect-run" data-id="${escHtml(sf.id)}">${escHtml(t('btn.inspect'))} →</button></td>
+                    </tr>`
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>`
+        : '';
       bodyHtml = tasks.length
         ? `
+          ${subflowsHtml}
           <div class="panel">
             <div class="panel-header"><h3 class="panel-title">Gantt Execution Timeline</h3></div>
             <div class="panel-body">${renderTaskGanttSvg(r, tasks)}</div>
@@ -1913,7 +2042,7 @@
               </table>
             </div>
           </div>`
-        : `<div class="empty-state">${escHtml(t('noTasks'))}</div>`;
+        : `${subflowsHtml}<div class="empty-state">${escHtml(t('noTasks'))}</div>`;
     } else if (state.drawer.tab === 'transitions') {
       const list = state.drawer.transitions;
       bodyHtml = list.length
@@ -2115,9 +2244,194 @@
     });
   }
 
+  function openAuthModal() {
+    openModal({
+      title: 'API Key Authentication',
+      bodyHtml: `
+        <div class="field">
+          <label for="authApiKeyInput">Bearer Token / API Key</label>
+          <input type="password" id="authApiKeyInput" class="input-control mono" value="${escHtml(state.apiKey)}" placeholder="Leave empty if auth is disabled" />
+          <span class="field-hint">Stored in browser localStorage and sent via Authorization: Bearer and SSE ?api_key=.</span>
+        </div>`,
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" id="clearAuthKeyBtn">Clear</button>
+        <button type="button" class="btn btn-primary" id="saveAuthKeyBtn">Save &amp; Reconnect</button>`,
+      onMount: () => {
+        $('#clearAuthKeyBtn').addEventListener('click', async () => {
+          state.apiKey = '';
+          state.authPrompted = false;
+          localStorage.removeItem('rf_api_key');
+          closeModal();
+          connectSSE();
+          await refreshAll(false);
+        });
+        $('#saveAuthKeyBtn').addEventListener('click', async () => {
+          state.apiKey = $('#authApiKeyInput').value.trim();
+          state.authPrompted = false;
+          if (state.apiKey) localStorage.setItem('rf_api_key', state.apiKey);
+          else localStorage.removeItem('rf_api_key');
+          closeModal();
+          connectSSE();
+          await refreshAll(false);
+        });
+      },
+    });
+  }
+
+  function openVariableModal(key = null) {
+    const existing = key ? state.variables.find((v) => v.key === key) : null;
+    const rawVal = existing
+      ? existing.is_secret
+        ? state.revealedVars[existing.key] !== undefined
+          ? JSON.stringify(state.revealedVars[existing.key], null, 2)
+          : ''
+        : typeof existing.value === 'string'
+          ? existing.value
+          : JSON.stringify(existing.value, null, 2)
+      : '';
+    openModal({
+      title: existing ? `Edit Variable: ${existing.key}` : 'New Variable / Secret',
+      bodyHtml: `
+        <div class="field">
+          <label for="varKeyInput">Key</label>
+          <input type="text" id="varKeyInput" class="input-control mono" value="${escHtml(existing?.key || '')}" placeholder="warehouse_dsn" ${existing ? 'readonly' : ''} />
+        </div>
+        <div class="field">
+          <label for="varValInput">Value (JSON or plain string)</label>
+          <textarea id="varValInput" class="textarea-control mono" rows="4" placeholder="${existing?.is_secret ? 'Enter new secret value to overwrite' : 'value or {\"k\":\"v\"}'}">${escHtml(rawVal)}</textarea>
+        </div>
+        <div class="field">
+          <label for="varDescInput">Description</label>
+          <input type="text" id="varDescInput" class="input-control" value="${escHtml(existing?.description || '')}" />
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="varSecretCheck" ${existing?.is_secret ? 'checked' : ''} />
+          <span>Mark as secret (masked in lists; encrypted at rest when server.secret_key is set)</span>
+        </label>`,
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" data-action="close-modal">${escHtml(t('btn.close'))}</button>
+        <button type="button" class="btn btn-primary" id="saveVarBtn">${escHtml(t('btn.save'))}</button>`,
+      onMount: () => {
+        $('#saveVarBtn').addEventListener('click', async () => {
+          const k = $('#varKeyInput').value.trim();
+          if (!k) {
+            toast('Key must not be empty', 'warn');
+            return;
+          }
+          const raw = $('#varValInput').value;
+          let parsed = raw;
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            parsed = raw;
+          }
+          try {
+            await apiFetch('/api/v1/variables', {
+              method: 'POST',
+              body: JSON.stringify({
+                key: k,
+                value: parsed,
+                is_secret: $('#varSecretCheck').checked,
+                description: $('#varDescInput').value.trim() || null,
+              }),
+            });
+            delete state.revealedVars[k];
+            toast(t('saved'), 'ok');
+            closeModal();
+            await refreshAll(true);
+          } catch (err) {
+            toast(`Save failed: ${err.message}`, 'bad');
+          }
+        });
+      },
+    });
+  }
+
+  function openBackfillModal(depId) {
+    const dep = state.deployments.find((d) => d.id === depId);
+    if (!dep) return;
+    const now = new Date();
+    const start = new Date(now.getTime() - 24 * 3600 * 1000).toISOString().slice(0, 19) + 'Z';
+    const end = now.toISOString().slice(0, 19) + 'Z';
+    openModal({
+      title: `Backfill Deployment: ${dep.name}`,
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="field">
+            <label for="bfStart">Start Time (UTC RFC3339)</label>
+            <input type="text" id="bfStart" class="input-control mono" value="${escHtml(start)}" />
+          </div>
+          <div class="field">
+            <label for="bfEnd">End Time (UTC RFC3339)</label>
+            <input type="text" id="bfEnd" class="input-control mono" value="${escHtml(end)}" />
+          </div>
+          <div class="field">
+            <label for="bfMax">Max Runs</label>
+            <input type="number" id="bfMax" class="input-control mono" min="1" max="500" value="24" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="bfParams">Parameter Overrides (JSON)</label>
+          <textarea id="bfParams" class="textarea-control mono" rows="4">${escHtml(JSON.stringify(dep.parameters ?? {}, null, 2))}</textarea>
+        </div>`,
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" data-action="close-modal">${escHtml(t('btn.close'))}</button>
+        <button type="button" class="btn btn-primary" id="submitBfBtn">${escHtml(t('btn.backfill'))}</button>`,
+      onMount: () => {
+        $('#submitBfBtn').addEventListener('click', async () => {
+          let params;
+          try {
+            params = JSON.parse($('#bfParams').value || '{}');
+          } catch {
+            toast(t('invalidJson'), 'bad');
+            return;
+          }
+          try {
+            const res = await apiFetch(`/api/v1/deployments/${encodeURIComponent(dep.id)}/backfill`, {
+              method: 'POST',
+              body: JSON.stringify({
+                start_time: $('#bfStart').value.trim(),
+                end_time: $('#bfEnd').value.trim(),
+                max_runs: Number($('#bfMax').value || 24),
+                parameters: params,
+              }),
+            });
+            toast(`Scheduled ${res.count || 0} backfill runs`, 'ok');
+            closeModal();
+            await refreshAll(true);
+          } catch (err) {
+            toast(`Backfill failed: ${err.message}`, 'bad');
+          }
+        });
+      },
+    });
+  }
+
   function openTriggerModal(depId) {
     const dep = state.deployments.find((d) => d.id === depId);
     if (!dep) return;
+    const schemaProps = dep.parameter_schema && typeof dep.parameter_schema === 'object' ? dep.parameter_schema.properties || null : null;
+    const hasSchema = schemaProps && Object.keys(schemaProps).length > 0;
+    const schemaFormHtml = hasSchema
+      ? `<div id="schemaFormWrap" class="form-grid">
+          ${Object.entries(schemaProps)
+            .map(([k, spec]) => {
+              const defVal = dep.parameters?.[k] !== undefined ? dep.parameters[k] : spec.default;
+              const pType = spec.type || 'string';
+              if (pType === 'boolean') {
+                return `<div class="field"><label class="checkbox-row"><input type="checkbox" data-schema-key="${escHtml(k)}" data-schema-type="boolean" ${defVal ? 'checked' : ''} /><span>${escHtml(k)}</span></label></div>`;
+              }
+              if (pType === 'integer' || pType === 'number') {
+                return `<div class="field"><label>${escHtml(k)} <span class="muted">(${escHtml(pType)})</span></label><input type="number" step="${pType === 'integer' ? '1' : 'any'}" class="input-control mono" data-schema-key="${escHtml(k)}" data-schema-type="${escHtml(pType)}" value="${escHtml(defVal ?? '')}" /></div>`;
+              }
+              if (pType === 'object' || pType === 'array') {
+                return `<div class="field full"><label>${escHtml(k)} <span class="muted">(JSON ${escHtml(pType)})</span></label><textarea class="textarea-control mono" rows="2" data-schema-key="${escHtml(k)}" data-schema-type="json">${escHtml(JSON.stringify(defVal ?? (pType === 'array' ? [] : {})))}</textarea></div>`;
+              }
+              return `<div class="field"><label>${escHtml(k)}</label><input type="text" class="input-control" data-schema-key="${escHtml(k)}" data-schema-type="string" value="${escHtml(defVal ?? '')}" /></div>`;
+            })
+            .join('')}
+        </div>`
+      : '';
     openModal({
       title: `${t('modal.triggerTitle')}: ${dep.name}`,
       bodyHtml: `
@@ -2125,14 +2439,35 @@
           <label for="trigName">Run Name (optional)</label>
           <input type="text" id="trigName" class="input-control" value="${escHtml(`${dep.name}-manual`)}" />
         </div>
+        ${schemaFormHtml}
         <div class="field">
-          <label for="trigParams">Parameters (JSON)</label>
-          <textarea id="trigParams" class="textarea-control mono" rows="7">${escHtml(JSON.stringify(dep.parameters ?? {}, null, 2))}</textarea>
+          <label for="trigParams">${hasSchema ? 'Raw Parameters Override (JSON, optional)' : 'Parameters (JSON)'}</label>
+          <textarea id="trigParams" class="textarea-control mono" rows="${hasSchema ? '4' : '7'}">${escHtml(JSON.stringify(dep.parameters ?? {}, null, 2))}</textarea>
         </div>`,
       footerHtml: `
         <button type="button" class="btn btn-ghost" data-action="close-modal">${escHtml(t('btn.close'))}</button>
         <button type="button" class="btn btn-primary" id="submitTriggerBtn">${ICONS.play}<span>${escHtml(t('btn.run'))}</span></button>`,
       onMount: () => {
+        if (hasSchema) {
+          const syncJson = () => {
+            const out = {};
+            document.querySelectorAll('[data-schema-key]').forEach((el) => {
+              const k = el.dataset.schemaKey;
+              const tp = el.dataset.schemaType;
+              if (tp === 'boolean') out[k] = el.checked;
+              else if (tp === 'integer') out[k] = el.value === '' ? null : parseInt(el.value, 10);
+              else if (tp === 'number') out[k] = el.value === '' ? null : parseFloat(el.value);
+              else if (tp === 'json') {
+                try { out[k] = JSON.parse(el.value); } catch { out[k] = el.value; }
+              } else out[k] = el.value;
+            });
+            $('#trigParams').value = JSON.stringify(out, null, 2);
+          };
+          document.querySelectorAll('[data-schema-key]').forEach((el) => {
+            el.addEventListener('input', syncJson);
+            el.addEventListener('change', syncJson);
+          });
+        }
         $('#submitTriggerBtn').addEventListener('click', async () => {
           let params;
           try {
@@ -2252,6 +2587,7 @@
                 name: $('#depName').value.trim(),
                 schedule,
                 parameters,
+                parameter_schema: dep?.parameter_schema ?? {},
                 paused: $('#depPaused').checked,
               }),
             });
@@ -2544,7 +2880,7 @@
     if (!actionEl) return;
     const action = actionEl.dataset.action;
 
-    if (['copy', 'cancel-run', 'toggle-deployment', 'toggle-pool', 'toggle-limit', 'toggle-automation', 'open-trigger-modal', 'open-dep-modal', 'open-pool-modal', 'open-limit-modal', 'open-auto-modal'].includes(action)) {
+    if (['copy', 'cancel-run', 'toggle-deployment', 'toggle-pool', 'toggle-limit', 'toggle-automation', 'open-trigger-modal', 'open-backfill-modal', 'open-dep-modal', 'open-pool-modal', 'open-limit-modal', 'open-auto-modal', 'reveal-var', 'open-var-modal', 'delete-var'].includes(action)) {
       e.stopPropagation();
     }
 
@@ -2625,6 +2961,7 @@
             name: dep.name,
             schedule: dep.schedule,
             parameters: dep.parameters ?? {},
+            parameter_schema: dep.parameter_schema ?? {},
             paused: !dep.paused,
           }),
         });
@@ -2693,6 +3030,36 @@
       } catch (err) {
         toast(`Update failed: ${err.message}`, 'bad');
       }
+    } else if (action === 'open-auth-modal') {
+      openAuthModal();
+    } else if (action === 'open-var-modal') {
+      openVariableModal(actionEl.dataset.key || null);
+    } else if (action === 'reveal-var') {
+      const k = actionEl.dataset.key;
+      if (state.revealedVars[k] !== undefined) {
+        delete state.revealedVars[k];
+        renderMain();
+      } else {
+        try {
+          const res = await apiFetch(`/api/v1/variables/${encodeURIComponent(k)}`);
+          state.revealedVars[k] = res.variable?.value;
+          renderMain();
+        } catch (err) {
+          toast(`Reveal failed: ${err.message}`, 'bad');
+        }
+      }
+    } else if (action === 'delete-var') {
+      const k = actionEl.dataset.key;
+      try {
+        await apiFetch(`/api/v1/variables/${encodeURIComponent(k)}`, { method: 'DELETE' });
+        delete state.revealedVars[k];
+        toast('Variable deleted', 'ok');
+        await refreshAll(true);
+      } catch (err) {
+        toast(`Delete failed: ${err.message}`, 'bad');
+      }
+    } else if (action === 'open-backfill-modal') {
+      openBackfillModal(actionEl.dataset.id);
     } else if (action === 'open-webhook-modal') {
       openWebhookModal();
     } else if (action === 'events-mode') {

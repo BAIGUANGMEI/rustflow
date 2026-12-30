@@ -1,19 +1,23 @@
 //! Single-port Axum (HTTP/1.1 + HTTP/2 JSON + SSE + Embedded Web UI) and Tonic (gRPC `h2c`) server for `rustflow`.
 
+pub mod auth;
 pub mod coordinator;
 pub mod event_grpc;
 pub mod grpc;
 pub mod http;
 pub mod metrics;
 pub mod openapi;
+pub mod secrets;
 pub mod signals;
 pub mod work_hub;
 pub mod worker_grpc;
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::Router;
-use rustflow_core::{Result, RustflowError};
+use futures_util::StreamExt;
+use rustflow_core::{FlowRunId, Result, RustflowError, ServerRole};
 use rustflow_events::{AutomationEngine, DefaultActionExecutor, EventIngestor};
 use rustflow_messaging::{EventBroker, InMemoryBroker};
 use rustflow_orchestration::RulePipeline;
@@ -26,10 +30,12 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tonic::service::Routes;
 
+pub use auth::{ApiAuth, GrpcAuthInterceptor};
 pub use coordinator::OrchestrationCoordinator;
 pub use event_grpc::EventGrpcService;
 pub use grpc::OrchestrationGrpcService;
 pub use metrics::MetricsRegistry;
+pub use secrets::SecretCipher;
 pub use signals::SignalHub;
 pub use work_hub::WorkNotifyHub;
 pub use worker_grpc::WorkerGrpcService;
@@ -47,6 +53,9 @@ pub struct ServerState {
     pub events: Arc<EventIngestor>,
     pub metrics: Arc<MetricsRegistry>,
     pub start_background_services: bool,
+    pub role: ServerRole,
+    pub api_keys: Vec<String>,
+    pub secret_key: Option<String>,
     pub scheduler_config: SchedulerConfig,
     pub reaper_config: ReaperConfig,
 }
@@ -71,6 +80,9 @@ impl ServerState {
             events,
             metrics,
             start_background_services: true,
+            role: ServerRole::All,
+            api_keys: Vec::new(),
+            secret_key: None,
             scheduler_config: SchedulerConfig::default(),
             reaper_config: ReaperConfig::default(),
         }
@@ -96,6 +108,30 @@ impl ServerState {
     #[must_use]
     pub fn with_background_services(mut self, enabled: bool) -> Self {
         self.start_background_services = enabled;
+        self.role = if enabled {
+            ServerRole::All
+        } else {
+            ServerRole::Api
+        };
+        self
+    }
+
+    #[must_use]
+    pub fn with_role(mut self, role: ServerRole) -> Self {
+        self.role = role;
+        self.start_background_services = role.runs_background();
+        self
+    }
+
+    #[must_use]
+    pub fn with_api_keys(mut self, api_keys: Vec<String>) -> Self {
+        self.api_keys = api_keys;
+        self
+    }
+
+    #[must_use]
+    pub fn with_secret_key(mut self, secret_key: Option<String>) -> Self {
+        self.secret_key = secret_key;
         self
     }
 
@@ -132,32 +168,163 @@ pub fn build_router(state: ServerState) -> Router {
 /// SSE and gRPC streams terminate promptly on graceful shutdown.
 pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToken) -> Router {
     let coordinator = state.coordinator();
+    let auth = ApiAuth::new(state.api_keys.clone());
+    let cipher = SecretCipher::from_optional_key(state.secret_key.as_deref());
     let http_router = http::build_http_router(
-        coordinator.clone(),
-        state.work_hub.clone(),
-        state.broker.clone(),
-        state.events.clone(),
-        state.metrics.clone(),
-        shutdown.child_token(),
+        http::HttpState {
+            coordinator: coordinator.clone(),
+            work_hub: state.work_hub.clone(),
+            broker: state.broker.clone(),
+            events: state.events.clone(),
+            metrics: state.metrics.clone(),
+            cipher,
+            shutdown: shutdown.child_token(),
+        },
+        auth.clone(),
     );
 
+    let interceptor = GrpcAuthInterceptor::new(auth);
     let mut routes = Routes::builder();
-    routes.add_service(OrchestrationServiceServer::new(
+    routes.add_service(OrchestrationServiceServer::with_interceptor(
         OrchestrationGrpcService::new(coordinator, state.work_hub.clone())
             .with_shutdown(shutdown.child_token()),
+        interceptor.clone(),
     ));
-    routes.add_service(WorkerServiceServer::new(
+    routes.add_service(WorkerServiceServer::with_interceptor(
         WorkerGrpcService::new(state.storage, state.work_hub)
             .with_events(state.events.clone())
             .with_metrics(state.metrics)
             .with_shutdown(shutdown.child_token()),
+        interceptor.clone(),
     ));
-    routes.add_service(EventServiceServer::new(
+    routes.add_service(EventServiceServer::with_interceptor(
         EventGrpcService::new(state.events, state.broker).with_shutdown(shutdown),
+        interceptor,
     ));
     let grpc_router = routes.routes().prepare().into_axum_router();
 
     http_router.merge(grpc_router)
+}
+
+fn spawn_background_services(
+    state: &ServerState,
+    shutdown: &CancellationToken,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let notify_hub = state.work_hub.clone();
+    let scheduler = SchedulerService::new(state.storage.clone(), state.scheduler_config)
+        .with_work_notifier(Arc::new(move |pool_id| notify_hub.notify_pool(pool_id)));
+    let reaper = LeaseReaperService::new(state.storage.clone(), state.reaper_config);
+
+    let action_work_hub = state.work_hub.clone();
+    let action_signals = state.signals.clone();
+    let action_events = state.events.clone();
+    let executor = Arc::new(
+        DefaultActionExecutor::new(state.storage.clone())
+            .with_work_notifier(Arc::new(move |pool_id| {
+                action_work_hub.notify_pool(pool_id)
+            }))
+            .with_cancel_handler(Arc::new(move |flow_run_id, reason| {
+                let signal = rustflow_proto::v1::ControlSignal {
+                    signal_id: uuid::Uuid::now_v7().to_string(),
+                    flow_run_id: flow_run_id.to_string(),
+                    signal_type: "cancel".to_string(),
+                    reason: reason.clone(),
+                    emitted_at: Some(rustflow_proto::convert::datetime_to_proto(
+                        rustflow_core::now_utc(),
+                    )),
+                };
+                action_signals.publish(flow_run_id, signal);
+                let events = action_events.clone();
+                tokio::spawn(async move {
+                    let now = rustflow_core::now_utc();
+                    let _ = events
+                        .ingest(rustflow_core::Event {
+                            id: rustflow_core::EventId::new(),
+                            name: "rustflow.flow-run.cancelling".to_string(),
+                            resource_id: flow_run_id.to_string(),
+                            resource_kind: "flow_run".to_string(),
+                            payload: serde_json::json!({ "reason": reason }),
+                            occurred_at: now,
+                            received_at: now,
+                        })
+                        .await;
+                });
+            })),
+    );
+    let auto_metrics = state.metrics.clone();
+    let automation_engine =
+        AutomationEngine::new(state.storage.clone(), state.broker.clone(), executor)
+            .with_triggered_hook(Arc::new(move || auto_metrics.inc_automations_triggered()));
+
+    let sched_handle = tokio::spawn(scheduler.run(shutdown.child_token()));
+    let reaper_handle = tokio::spawn(reaper.run(shutdown.child_token()));
+    let auto_shutdown = shutdown.child_token();
+    let auto_handle = tokio::spawn(async move {
+        if let Err(err) = automation_engine.run(auto_shutdown).await {
+            tracing::error!(error = %err, "automation engine exited with error");
+        }
+    });
+    vec![sched_handle, reaper_handle, auto_handle]
+}
+
+fn spawn_cancel_relay(
+    broker: Arc<dyn EventBroker>,
+    signals: Arc<SignalHub>,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut sub = match broker.subscribe().await {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::warn!(error = %err, "cross-node cancel relay failed to subscribe");
+                return;
+            }
+        };
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                maybe_ev = sub.next() => {
+                    match maybe_ev {
+                        Some(ev) if ev.name == "rustflow.flow-run.cancelling" => {
+                            if let Ok(flow_run_id) = FlowRunId::from_str(&ev.resource_id) {
+                                let reason = ev
+                                    .payload
+                                    .get("reason")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("cancelled remotely")
+                                    .to_string();
+                                signals.publish(
+                                    flow_run_id,
+                                    rustflow_proto::v1::ControlSignal {
+                                        signal_id: ev.id.to_string(),
+                                        flow_run_id: ev.resource_id,
+                                        signal_type: "cancel".to_string(),
+                                        reason,
+                                        emitted_at: Some(rustflow_proto::convert::datetime_to_proto(
+                                            ev.occurred_at,
+                                        )),
+                                    },
+                                );
+                            }
+                        }
+                        Some(_) => {}
+                        None => break,
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Runs only the background services (`SchedulerService`, `LeaseReaperService`, `AutomationEngine`)
+/// without binding an HTTP/gRPC listener (used for `--role background`).
+pub async fn run_background_only(state: ServerState, shutdown: CancellationToken) -> Result<()> {
+    let handles = spawn_background_services(&state, &shutdown);
+    shutdown.cancelled().await;
+    for handle in handles {
+        let _ = handle.await;
+    }
+    Ok(())
 }
 
 /// Serves gRPC (`OrchestrationService` + `WorkerService` + `EventService`), HTTP/JSON, SSE,
@@ -167,44 +334,17 @@ pub async fn serve(
     state: ServerState,
     shutdown: CancellationToken,
 ) -> Result<()> {
-    let bg_tasks = if state.start_background_services {
-        let notify_hub = state.work_hub.clone();
-        let scheduler = SchedulerService::new(state.storage.clone(), state.scheduler_config)
-            .with_work_notifier(Arc::new(move |pool_id| notify_hub.notify_pool(pool_id)));
-        let reaper = LeaseReaperService::new(state.storage.clone(), state.reaper_config);
-
-        let action_work_hub = state.work_hub.clone();
-        let action_signals = state.signals.clone();
-        let executor = Arc::new(
-            DefaultActionExecutor::new(state.storage.clone())
-                .with_work_notifier(Arc::new(move |pool_id| {
-                    action_work_hub.notify_pool(pool_id)
-                }))
-                .with_cancel_handler(Arc::new(move |flow_run_id, reason| {
-                    let signal = rustflow_proto::v1::ControlSignal {
-                        signal_id: uuid::Uuid::now_v7().to_string(),
-                        flow_run_id: flow_run_id.to_string(),
-                        signal_type: "cancel".to_string(),
-                        reason,
-                        emitted_at: Some(rustflow_proto::convert::datetime_to_proto(
-                            rustflow_core::now_utc(),
-                        )),
-                    };
-                    action_signals.publish(flow_run_id, signal);
-                })),
-        );
-        let auto_metrics = state.metrics.clone();
-        let automation_engine =
-            AutomationEngine::new(state.storage.clone(), state.broker.clone(), executor)
-                .with_triggered_hook(Arc::new(move || auto_metrics.inc_automations_triggered()));
-
-        let sched_handle = tokio::spawn(scheduler.run(shutdown.child_token()));
-        let reaper_handle = tokio::spawn(reaper.run(shutdown.child_token()));
-        let auto_handle = tokio::spawn(automation_engine.run(shutdown.child_token()));
-        Some((sched_handle, reaper_handle, auto_handle))
-    } else {
-        None
-    };
+    let mut bg_handles = Vec::new();
+    if state.role.runs_background() && state.start_background_services {
+        bg_handles.extend(spawn_background_services(&state, &shutdown));
+    }
+    if state.role.runs_api() {
+        bg_handles.push(spawn_cancel_relay(
+            state.broker.clone(),
+            state.signals.clone(),
+            shutdown.child_token(),
+        ));
+    }
 
     let router = build_router_with_shutdown(state, shutdown.child_token());
     let serve_result = axum::serve(listener, router)
@@ -212,10 +352,8 @@ pub async fn serve(
         .await
         .map_err(|err| RustflowError::Internal(format!("server error: {err}")));
 
-    if let Some((sched_handle, reaper_handle, auto_handle)) = bg_tasks {
-        let _ = sched_handle.await;
-        let _ = reaper_handle.await;
-        let _ = auto_handle.await;
+    for handle in bg_handles {
+        let _ = handle.await;
     }
 
     serve_result

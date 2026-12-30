@@ -286,3 +286,144 @@ if __name__ == "__main__":
                 worker_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 worker_proc.kill()
+
+
+def test_python_m5_async_submit_map_subflows_results_variables_and_serve(
+    rustflow_server: str,
+) -> None:
+    import asyncio
+    import threading
+
+    from rustflow import (
+        LocalResultStore,
+        build_parameter_schema,
+        delete_variable,
+        get_variable,
+        set_variable,
+    )
+
+    # 1. Variables & secret masking
+    created = set_variable(
+        "py_secret",
+        {"token": "xyz"},
+        is_secret=True,
+        description="from pytest",
+        api_url=rustflow_server,
+    )
+    assert created["value"] == "********"
+    assert get_variable("py_secret", api_url=rustflow_server) == {"token": "xyz"}
+    assert get_variable("does_not_exist", default="fallback", api_url=rustflow_server) == "fallback"
+    assert delete_variable("py_secret", api_url=rustflow_server) is True
+
+    # 2. Async flow + async task
+    @task(name="async-add")
+    async def async_add(a: int, b: int) -> int:
+        await asyncio.sleep(0.02)
+        get_run_logger().info(f"adding {a}+{b}")
+        return a + b
+
+    @flow(name="async-math-flow", namespace="m5", api_url=rustflow_server)
+    async def async_math_flow(x: int = 3) -> int:
+        r1 = await async_add(x, 4)
+        return await async_add(r1, 5)
+
+    assert asyncio.run(async_math_flow(x=10)) == 19
+
+    # 3. Concurrent .submit() / .map() with Future chaining + LocalResultStore cache hydration
+    with tempfile.TemporaryDirectory() as store_dir:
+        store = LocalResultStore(store_dir)
+        exec_count = {"n": 0}
+
+        @task(name="square-item")
+        def square_item(n: int) -> int:
+            time.sleep(0.05)
+            return n * n
+
+        @task(name="sum-all", cache_key="m5-sum-all-v1", persist_result=True)
+        def sum_all(values: list[int]) -> dict:
+            exec_count["n"] += 1
+            return {"total": sum(values)}
+
+        @flow(name="fanout-flow", namespace="m5", api_url=rustflow_server, result_store=store)
+        def fanout_flow() -> dict:
+            futs = square_item.map([1, 2, 3, 4])
+            vals = [f.result() for f in futs]
+            return sum_all.submit(vals).result()
+
+        first = fanout_flow()
+        second = fanout_flow()
+        assert first == {"total": 30}
+        assert second == {"total": 30}
+        assert exec_count["n"] == 1
+
+    # 4. Nested subflow lineage (root_flow_run_id & parent_task_run_id)
+    @flow(name="child-subflow", namespace="m5", api_url=rustflow_server)
+    def child_subflow(label: str) -> str:
+        return f"child:{label}"
+
+    @task(name="invoke-child")
+    def invoke_child(label: str) -> str:
+        return child_subflow(label=label)
+
+    @flow(name="parent-flow", namespace="m5", api_url=rustflow_server)
+    def parent_flow() -> str:
+        return invoke_child("ok")
+
+    assert parent_flow() == "child:ok"
+    _, all_runs = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs?limit=50")
+    child_runs = [r for r in all_runs["flow_runs"] if r["name"] == "child-subflow-run"]
+    assert len(child_runs) == 1
+    assert child_runs[0]["root_flow_run_id"] is not None
+    assert child_runs[0]["parent_task_run_id"] is not None
+    root_id = child_runs[0]["root_flow_run_id"]
+    _, filtered = _http_json(
+        "GET", f"{rustflow_server}/api/v1/flow-runs?root_flow_run_id={root_id}"
+    )
+    assert any(r["id"] == child_runs[0]["id"] for r in filtered["flow_runs"])
+
+    # 5. flow.serve() registers parameter_schema and executes a triggered run in-process
+    served_results: list[str] = []
+
+    @flow(name="served-greeter", namespace="m5", api_url=rustflow_server)
+    def served_greeter(name: str = "world", count: int = 1) -> str:
+        msg = (f"hi {name} " * count).strip()
+        served_results.append(msg)
+        return msg
+
+    schema = build_parameter_schema(served_greeter)
+    assert schema["properties"]["name"]["type"] == "string"
+    assert schema["properties"]["count"]["type"] == "integer"
+
+    stop = threading.Event()
+    serve_thread = threading.Thread(
+        target=served_greeter.serve,
+        args=("greeter-dep",),
+        kwargs={"parameters": {"name": "rustflow", "count": 2}, "poll_interval": 0.2, "stop_event": stop, "max_runs": 1},
+        daemon=True,
+    )
+    serve_thread.start()
+
+    # Wait for deployment registration, verify parameter_schema, and trigger a run.
+    dep = None
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        _, deps_resp = _http_json("GET", f"{rustflow_server}/api/v1/deployments")
+        dep = next((d for d in deps_resp["deployments"] if d["name"] == "greeter-dep"), None)
+        if dep is not None:
+            break
+        time.sleep(0.1)
+    assert dep is not None
+    assert dep["parameter_schema"]["properties"]["name"]["type"] == "string"
+
+    st, trig = _http_json(
+        "POST",
+        f"{rustflow_server}/api/v1/deployments/{dep['id']}/run",
+        {"parameters": {"name": "m5", "count": 3}},
+    )
+    assert st == 201
+    serve_thread.join(timeout=10.0)
+    assert served_results == ["hi m5 hi m5 hi m5"]
+    _, served_detail = _http_json(
+        "GET", f"{rustflow_server}/api/v1/flow-runs/{trig['flow_run']['id']}"
+    )
+    assert served_detail["flow_run"]["state_type"] == "completed"

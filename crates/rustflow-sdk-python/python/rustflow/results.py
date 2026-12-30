@@ -1,0 +1,122 @@
+"""Pluggable JSON result stores for automatic task persistence and cache hydration."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
+
+from .exceptions import RustflowError
+
+
+def _safe_key(raw: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("_") or "result"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return f"{cleaned[:64]}-{digest}"
+
+
+class ResultStore(ABC):
+    """Abstract storage backend mapping opaque URIs to serialized Python values."""
+
+    @abstractmethod
+    def supports(self, uri: str) -> bool:
+        """Returns True if this store can read `uri`."""
+
+    @abstractmethod
+    def put(self, key: str, value: Any) -> str:
+        """Persists `value` under `key` and returns its URI."""
+
+    @abstractmethod
+    def get(self, uri: str) -> Any:
+        """Loads and deserializes the value previously saved at `uri`."""
+
+
+class LocalResultStore(ResultStore):
+    """Filesystem-backed JSON result store emitting `file://` URIs."""
+
+    def __init__(self, root_dir: str | Path) -> None:
+        self.root_dir = Path(root_dir).resolve()
+        self.root_dir.mkdir(parents=True, exist_ok=True)
+
+    def supports(self, uri: str) -> bool:
+        return uri.startswith("file://")
+
+    def put(self, key: str, value: Any) -> str:
+        path = self.root_dir / f"{_safe_key(key)}.json"
+        envelope = {"format": "json", "value": value}
+        path.write_text(json.dumps(envelope, default=str), encoding="utf-8")
+        return path.as_uri()
+
+    def get(self, uri: str) -> Any:
+        parsed = urlparse(uri)
+        if parsed.scheme != "file":
+            raise RustflowError(f"LocalResultStore cannot read URI: {uri}")
+        local_path = Path(url2pathname(unquote(parsed.path)))
+        envelope = json.loads(local_path.read_text(encoding="utf-8"))
+        return envelope.get("value")
+
+
+class S3ResultStore(ResultStore):
+    """S3-compatible JSON result store emitting `s3://bucket/key` URIs.
+
+    Accepts an injected boto3-compatible `client` for unit testing or custom endpoints.
+    """
+
+    def __init__(
+        self,
+        bucket: str,
+        prefix: str = "rustflow-results/",
+        client: Any = None,
+    ) -> None:
+        self.bucket = bucket
+        self.prefix = prefix.strip("/") + "/" if prefix.strip("/") else ""
+        self._client = client
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            try:
+                import boto3  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise RustflowError(
+                    "boto3 is required for S3ResultStore; install `boto3` or pass a compatible client"
+                ) from exc
+            self._client = boto3.client("s3")
+        return self._client
+
+    def supports(self, uri: str) -> bool:
+        return uri.startswith(f"s3://{self.bucket}/")
+
+    def put(self, key: str, value: Any) -> str:
+        object_key = f"{self.prefix}{_safe_key(key)}.json"
+        payload = json.dumps({"format": "json", "value": value}, default=str).encode("utf-8")
+        self._get_client().put_object(
+            Bucket=self.bucket,
+            Key=object_key,
+            Body=payload,
+            ContentType="application/json",
+        )
+        return f"s3://{self.bucket}/{object_key}"
+
+    def get(self, uri: str) -> Any:
+        parsed = urlparse(uri)
+        if parsed.scheme != "s3" or parsed.netloc != self.bucket:
+            raise RustflowError(f"S3ResultStore cannot read URI: {uri}")
+        object_key = parsed.path.lstrip("/")
+        resp = self._get_client().get_object(Bucket=self.bucket, Key=object_key)
+        raw = resp["Body"].read()
+        envelope = json.loads(raw.decode("utf-8"))
+        return envelope.get("value")
+
+
+def default_result_store() -> Optional[ResultStore]:
+    """Resolves the process-default result store from `RUSTFLOW_RESULT_DIR`."""
+    raw = os.environ.get("RUSTFLOW_RESULT_DIR", "").strip()
+    if raw:
+        return LocalResultStore(raw)
+    return None

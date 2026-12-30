@@ -72,7 +72,8 @@ struct NativeFlowSession {
 #[pymethods]
 impl NativeFlowSession {
     #[staticmethod]
-    #[pyo3(signature = (endpoint, namespace, flow_name, run_name, parameters_json="{}", attach_flow_run_id=None))]
+    #[pyo3(signature = (endpoint, namespace, flow_name, run_name, parameters_json="{}", attach_flow_run_id=None, parent_task_run_id=None, root_flow_run_id=None, api_key=None))]
+    #[allow(clippy::too_many_arguments)]
     fn start(
         py: Python<'_>,
         endpoint: String,
@@ -81,6 +82,9 @@ impl NativeFlowSession {
         run_name: String,
         parameters_json: &str,
         attach_flow_run_id: Option<String>,
+        parent_task_run_id: Option<String>,
+        root_flow_run_id: Option<String>,
+        api_key: Option<String>,
     ) -> PyResult<Self> {
         let rt = runtime()?;
         let params = parameters_json.to_string();
@@ -89,6 +93,9 @@ impl NativeFlowSession {
             py.detach(move || {
                 rt.block_on(async move {
                     let mut cfg = ClientConfig::new(endpoint);
+                    if let Some(key) = api_key {
+                        cfg = cfg.with_api_key(Some(key));
+                    }
                     cfg.log_flush_interval = std::time::Duration::from_millis(50);
                     let client = RustflowClient::connect(cfg).await?;
 
@@ -108,8 +115,8 @@ impl NativeFlowSession {
                                 flow_id: flow.id,
                                 deployment_id: None,
                                 work_pool_id: None,
-                                parent_task_run_id: None,
-                                root_flow_run_id: None,
+                                parent_task_run_id,
+                                root_flow_run_id,
                                 name: run_name,
                                 initial_state: Some(RunState::pending().into()),
                                 parameters_json: params,

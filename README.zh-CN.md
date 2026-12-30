@@ -310,6 +310,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M2** — Deployments、Cron/Interval/RRule 调度器、`LeaseReaperService`、Hybrid Push+Pull Worker、PyO3 Python SDK
 - [x] **M3** — `InMemory`/`Redis`/`NATS` 事件总线、Reactive/Proactive 自动化引擎、SSE、Prometheus `/metrics`、内置 Web UI、`DockerDriver`
 - [x] **M4** — 流式优雅关机、HTTPS Webhook、`KubernetesDriver`、NATS 实机测试、`criterion` 与 `rustflow-bench` 基准、`v0.1.0` 发布打包与文档
+- [x] **M5** — Python `async`/`submit`/`map`/子流谱系/`ResultStore`/`flow.serve()`、API Key 鉴权、AES-256-GCM 密钥与 Variables、`parameter_schema` 动态表单、Backfill 补数、多活 `--role`/跨节点取消中继/原子桶计数、WorkPool 暂停生效与完整管理 CLI
 
 ## 文档导航
 

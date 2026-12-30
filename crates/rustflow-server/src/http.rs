@@ -7,27 +7,32 @@ use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
+use axum::middleware;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use rustflow_core::{
     ActionSpec, CreateFlowRun, DeploymentId, Event, EventFilter, EventId, FlowId, FlowRunFilter,
     FlowRunId, Pagination, RunKind, RunState, RustflowError, Schedule, StateType, TriggerSpec,
-    UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment, UpsertWorkPool, WorkPoolId,
-    now_utc,
+    UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment, UpsertVariable, UpsertWorkPool,
+    Variable, WorkPoolId, now_utc,
 };
 use rustflow_events::EventIngestor;
 use rustflow_messaging::EventBroker;
+use rustflow_services::upcoming_occurrences_anchored;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
+use crate::auth::{ApiAuth, http_auth_middleware};
 use crate::coordinator::OrchestrationCoordinator;
 use crate::metrics::MetricsRegistry;
+use crate::secrets::SecretCipher;
 use crate::work_hub::WorkNotifyHub;
 
 const EMBEDDED_UI_HTML: &str = include_str!("ui/index.html");
@@ -43,12 +48,14 @@ pub(crate) struct HttpState {
     pub(crate) broker: Arc<dyn EventBroker>,
     pub(crate) events: Arc<EventIngestor>,
     pub(crate) metrics: Arc<MetricsRegistry>,
+    pub(crate) cipher: SecretCipher,
     pub(crate) shutdown: CancellationToken,
 }
 
 #[derive(Debug, Deserialize)]
 struct ListFlowRunsQuery {
     flow_id: Option<String>,
+    root_flow_run_id: Option<String>,
     state_type: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
@@ -97,6 +104,8 @@ struct UpsertDeploymentRequest {
     schedule: Option<Schedule>,
     #[serde(default = "default_empty_obj")]
     parameters: serde_json::Value,
+    #[serde(default = "default_empty_obj")]
+    parameter_schema: serde_json::Value,
     #[serde(default)]
     paused: bool,
 }
@@ -105,6 +114,24 @@ struct UpsertDeploymentRequest {
 struct TriggerDeploymentRequest {
     parameters: Option<serde_json::Value>,
     name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BackfillDeploymentRequest {
+    start_time: DateTime<Utc>,
+    end_time: DateTime<Utc>,
+    max_runs: Option<usize>,
+    parameters: Option<serde_json::Value>,
+    name_prefix: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertVariableRequest {
+    key: String,
+    value: serde_json::Value,
+    #[serde(default)]
+    is_secret: bool,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -154,23 +181,8 @@ fn error_response(err: RustflowError) -> Response {
 ///
 /// NOTE: intentionally defines NO `.fallback(...)` so it can be merged cleanly
 /// with Tonic's `Routes::into_axum_router()` on a single TCP port.
-pub(crate) fn build_http_router(
-    coordinator: OrchestrationCoordinator,
-    work_hub: Arc<WorkNotifyHub>,
-    broker: Arc<dyn EventBroker>,
-    events: Arc<EventIngestor>,
-    metrics: Arc<MetricsRegistry>,
-    shutdown: CancellationToken,
-) -> Router {
-    let state = HttpState {
-        coordinator,
-        work_hub,
-        broker,
-        events,
-        metrics,
-        shutdown,
-    };
-    Router::new()
+pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
+    let public_routes = Router::new()
         .route("/", get(index_html))
         .route("/docs", get(docs_html))
         .route("/openapi.json", get(openapi_json))
@@ -179,6 +191,10 @@ pub(crate) fn build_http_router(
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(prometheus_metrics))
+        .route("/webhooks/{slug}", post(receive_webhook))
+        .with_state(state.clone());
+
+    let protected_routes = Router::new()
         .route("/api/v1/stats", get(get_stats))
         .route("/api/v1/flows", get(list_flows))
         .route("/api/v1/flow-runs", get(list_flow_runs))
@@ -203,14 +219,28 @@ pub(crate) fn build_http_router(
             get(list_deployments).post(upsert_deployment),
         )
         .route("/api/v1/deployments/{id}/run", post(trigger_deployment))
+        .route(
+            "/api/v1/deployments/{id}/backfill",
+            post(backfill_deployment),
+        )
         .route("/api/v1/events", get(list_events))
         .route("/api/v1/events/stream", get(stream_events))
         .route(
             "/api/v1/automations",
             get(list_automations).post(upsert_automation),
         )
-        .route("/webhooks/{slug}", post(receive_webhook))
+        .route(
+            "/api/v1/variables",
+            get(list_variables).post(upsert_variable),
+        )
+        .route(
+            "/api/v1/variables/{key}",
+            get(get_variable).delete(delete_variable),
+        )
         .with_state(state)
+        .route_layer(middleware::from_fn_with_state(auth, http_auth_middleware));
+
+    public_routes.merge(protected_routes)
 }
 
 async fn index_html() -> Html<&'static str> {
@@ -324,6 +354,18 @@ async fn list_flow_runs(
         None => None,
     };
 
+    let root_flow_run_id = match q.root_flow_run_id {
+        Some(raw) => match FlowRunId::from_str(&raw) {
+            Ok(id) => Some(id),
+            Err(err) => {
+                return error_response(RustflowError::InvalidInput(format!(
+                    "invalid root_flow_run_id: {err}"
+                )));
+            }
+        },
+        None => None,
+    };
+
     let state_types = match q.state_type {
         Some(raw) => match StateType::from_str(&raw) {
             Ok(st) => Some(vec![st]),
@@ -334,6 +376,7 @@ async fn list_flow_runs(
 
     let filter = FlowRunFilter {
         flow_id,
+        root_flow_run_id,
         state_types,
         ..FlowRunFilter::default()
     };
@@ -610,6 +653,7 @@ async fn upsert_deployment(
             name: req.name,
             schedule: req.schedule,
             parameters: req.parameters,
+            parameter_schema: req.parameter_schema,
             paused: req.paused,
         })
         .await
@@ -693,6 +737,219 @@ async fn trigger_deployment(
                 .await;
             (StatusCode::CREATED, Json(json!({ "flow_run": run }))).into_response()
         }
+        Err(err) => error_response(err),
+    }
+}
+
+async fn backfill_deployment(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+    Json(req): Json<BackfillDeploymentRequest>,
+) -> Response {
+    let deployment_id = match DeploymentId::from_str(&id) {
+        Ok(id) => id,
+        Err(err) => {
+            return error_response(RustflowError::InvalidInput(format!(
+                "invalid deployment_id: {err}"
+            )));
+        }
+    };
+    if req.start_time > req.end_time {
+        return error_response(RustflowError::InvalidInput(
+            "start_time must be <= end_time".to_string(),
+        ));
+    }
+
+    let dep = match state
+        .coordinator
+        .storage()
+        .deployments()
+        .get_deployment(deployment_id)
+        .await
+    {
+        Ok(dep) => dep,
+        Err(err) => return error_response(err),
+    };
+
+    let Some(ref schedule) = dep.schedule else {
+        return error_response(RustflowError::InvalidInput(format!(
+            "deployment `{}` has no schedule to backfill",
+            dep.name
+        )));
+    };
+
+    let max_runs = req.max_runs.unwrap_or(50).clamp(1, 500);
+    let occurrences = match upcoming_occurrences_anchored(
+        schedule,
+        req.start_time,
+        req.end_time,
+        max_runs,
+        Some(dep.created_at),
+    ) {
+        Ok(occ) => occ,
+        Err(err) => return error_response(err),
+    };
+
+    let now = now_utc();
+    let params = req.parameters.unwrap_or_else(|| dep.parameters.clone());
+    let prefix = req
+        .name_prefix
+        .unwrap_or_else(|| format!("{}-backfill", dep.name));
+    let mut created_runs = Vec::with_capacity(occurrences.len());
+
+    for ts in occurrences {
+        let cmd = CreateFlowRun {
+            flow_id: dep.flow_id,
+            deployment_id: Some(dep.id),
+            work_pool_id: dep.work_pool_id,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: format!("{prefix}-{}", ts.format("%Y%m%dT%H%M%SZ")),
+            initial_state: RunState::scheduled(Some(ts)),
+            parameters: params.clone(),
+            idempotency_key: Some(format!("schedule:{}:{}", dep.id, ts.timestamp_micros())),
+        };
+        match state
+            .coordinator
+            .storage()
+            .flow_runs()
+            .create_flow_run(cmd)
+            .await
+        {
+            Ok(run) => {
+                if ts <= now
+                    && run.state_type == StateType::Scheduled
+                    && let Some(pool_id) = run.work_pool_id
+                {
+                    state.work_hub.notify_pool(pool_id);
+                }
+                state.metrics.inc_flow_runs_created();
+                state
+                    .coordinator
+                    .emit_domain_event(
+                        format!("rustflow.flow-run.{}", run.state_type.as_str()),
+                        run.id.to_string(),
+                        "flow_run",
+                        json!({
+                            "flow_id": run.flow_id,
+                            "deployment_id": run.deployment_id,
+                            "name": run.name,
+                            "state_type": run.state_type,
+                            "backfill": true,
+                        }),
+                    )
+                    .await;
+                created_runs.push(run);
+            }
+            Err(err) => return error_response(err),
+        }
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(json!({ "flow_runs": created_runs, "count": created_runs.len() })),
+    )
+        .into_response()
+}
+
+fn mask_if_secret(mut var: Variable) -> Variable {
+    if var.is_secret {
+        var.value = serde_json::Value::String("********".to_string());
+    }
+    var
+}
+
+async fn list_variables(
+    State(state): State<HttpState>,
+    Query(q): Query<PaginationQuery>,
+) -> Response {
+    let pagination = Pagination::new(q.limit.unwrap_or(100), q.offset.unwrap_or(0));
+    match state
+        .coordinator
+        .storage()
+        .variables()
+        .list_variables(pagination)
+        .await
+    {
+        Ok(vars) => {
+            let masked: Vec<Variable> = vars.into_iter().map(mask_if_secret).collect();
+            (StatusCode::OK, Json(json!({ "variables": masked }))).into_response()
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+async fn get_variable(State(state): State<HttpState>, Path(key): Path<String>) -> Response {
+    match state
+        .coordinator
+        .storage()
+        .variables()
+        .get_variable(&key)
+        .await
+    {
+        Ok(Some(mut var)) => {
+            if var.is_secret {
+                match state.cipher.decrypt_json(&var.value) {
+                    Ok(plain) => var.value = plain,
+                    Err(err) => return error_response(err),
+                }
+            }
+            (StatusCode::OK, Json(json!({ "variable": var }))).into_response()
+        }
+        Ok(None) => error_response(RustflowError::NotFound {
+            entity: "variable",
+            id: key,
+        }),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn upsert_variable(
+    State(state): State<HttpState>,
+    Json(req): Json<UpsertVariableRequest>,
+) -> Response {
+    let stored_value = if req.is_secret {
+        match state.cipher.encrypt_json(&req.value) {
+            Ok(enc) => enc,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        req.value
+    };
+    match state
+        .coordinator
+        .storage()
+        .variables()
+        .upsert_variable(UpsertVariable {
+            key: req.key,
+            value: stored_value,
+            is_secret: req.is_secret,
+            description: req.description,
+        })
+        .await
+    {
+        Ok(var) => (
+            StatusCode::OK,
+            Json(json!({ "variable": mask_if_secret(var) })),
+        )
+            .into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn delete_variable(State(state): State<HttpState>, Path(key): Path<String>) -> Response {
+    match state
+        .coordinator
+        .storage()
+        .variables()
+        .delete_variable(&key)
+        .await
+    {
+        Ok(true) => (StatusCode::OK, Json(json!({ "deleted": true }))).into_response(),
+        Ok(false) => error_response(RustflowError::NotFound {
+            entity: "variable",
+            id: key,
+        }),
         Err(err) => error_response(err),
     }
 }

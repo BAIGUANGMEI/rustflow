@@ -184,6 +184,11 @@ impl WorkerService for WorkerGrpcService {
             .get_work_pool(pool_id)
             .await
             .map_err(map_err_to_status)?;
+        if pool.paused {
+            return Ok(Response::new(v1::PollWorkResponse {
+                assignments: Vec::new(),
+            }));
+        }
         let template_json =
             serde_json::to_string(&pool.base_job_template).unwrap_or_else(|_| "{}".to_string());
 
@@ -234,31 +239,41 @@ impl WorkerService for WorkerGrpcService {
                     break;
                 }
 
-                // Register notification waiter before claiming so wake-ups during DB query are never missed.
+                // Register notification waiter before checking paused state / claiming so wake-ups
+                // during DB queries are never missed.
                 let notified = notify.notified();
-                match storage
-                    .flow_runs()
-                    .claim_pending_flow_runs(pool_id, batch_limit, now_utc())
-                    .await
-                {
-                    Ok(runs) if !runs.is_empty() => {
-                        let assigned_at = datetime_to_proto(now_utc());
-                        for run in runs {
-                            let assignment = v1::WorkAssignment {
-                                flow_run: Some(flow_run_to_proto(run)),
-                                job_template_json: template_json.clone(),
-                                assigned_at: Some(assigned_at),
-                            };
-                            if tx.send(Ok(assignment)).await.is_err() {
-                                return;
-                            }
-                        }
-                        continue;
-                    }
-                    Ok(_) => {}
+                let is_paused = match storage.work_pools().get_work_pool(pool_id).await {
+                    Ok(p) => p.paused,
                     Err(err) => {
                         let _ = tx.send(Err(map_err_to_status(err))).await;
                         break;
+                    }
+                };
+                if !is_paused {
+                    match storage
+                        .flow_runs()
+                        .claim_pending_flow_runs(pool_id, batch_limit, now_utc())
+                        .await
+                    {
+                        Ok(runs) if !runs.is_empty() => {
+                            let assigned_at = datetime_to_proto(now_utc());
+                            for run in runs {
+                                let assignment = v1::WorkAssignment {
+                                    flow_run: Some(flow_run_to_proto(run)),
+                                    job_template_json: template_json.clone(),
+                                    assigned_at: Some(assigned_at),
+                                };
+                                if tx.send(Ok(assignment)).await.is_err() {
+                                    return;
+                                }
+                            }
+                            continue;
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            let _ = tx.send(Err(map_err_to_status(err))).await;
+                            break;
+                        }
                     }
                 }
 

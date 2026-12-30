@@ -157,6 +157,7 @@ async fn e2e_scheduler_idempotent_and_worker_executes_process() {
                 anchor_time: None,
             }),
             parameters: json!({ "source": "scheduler" }),
+            parameter_schema: json!({}),
             paused: false,
         })
         .await
@@ -273,6 +274,7 @@ async fn e2e_worker_process_failure_marks_flow_run_crashed() {
             name: "always-crash".to_string(),
             schedule: None,
             parameters: json!({}),
+            parameter_schema: json!({}),
             paused: false,
         })
         .await
@@ -400,6 +402,7 @@ async fn e2e_scheduler_interval_and_rrule_without_explicit_anchor_do_not_drift_a
                 anchor_time: None,
             }),
             parameters: json!({ "kind": "interval" }),
+            parameter_schema: json!({}),
             paused: false,
         })
         .await
@@ -417,6 +420,7 @@ async fn e2e_scheduler_interval_and_rrule_without_explicit_anchor_do_not_drift_a
                 timezone: "UTC".to_string(),
             }),
             parameters: json!({ "kind": "rrule" }),
+            parameter_schema: json!({}),
             paused: false,
         })
         .await

@@ -266,7 +266,10 @@
           <span class="badge badge-accent mono" id="specBadge">HTTP/JSON + SSE + Webhook</span>
           <span class="muted truncate" id="topbarSummary">Loading /openapi.json…</span>
         </div>
-        <span class="pill-tag mono">gRPC: proto/rustflow/v1/*.proto</span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <input type="password" id="docsApiKey" class="input-control mono" placeholder="API Key (optional)" style="width:170px;height:28px" />
+          <span class="pill-tag mono">gRPC: proto/rustflow/v1/*.proto</span>
+        </div>
       </header>
 
       <main class="docs-content" id="docsMain">
@@ -283,6 +286,7 @@
 
       const state = {
         theme: localStorage.getItem('rf_theme') === 'light' ? 'light' : 'dark',
+        apiKey: localStorage.getItem('rf_api_key') || '',
         spec: null,
         operations: [],
         selectedKey: null,
@@ -576,6 +580,9 @@
         const url = buildUrlFromInputs(entry);
         const bodyEl = $('#reqBodyInput');
         const opts = { method: entry.method, headers: {} };
+        if (state.apiKey) {
+          opts.headers['Authorization'] = `Bearer ${state.apiKey}`;
+        }
         if (bodyEl && bodyEl.value.trim()) {
           try {
             JSON.parse(bodyEl.value);
@@ -663,6 +670,16 @@
         localStorage.setItem('rf_theme', state.theme);
         applyTheme();
       });
+
+      const keyInput = $('#docsApiKey');
+      if (keyInput) {
+        keyInput.value = state.apiKey;
+        keyInput.addEventListener('input', (e) => {
+          state.apiKey = e.target.value.trim();
+          if (state.apiKey) localStorage.setItem('rf_api_key', state.apiKey);
+          else localStorage.removeItem('rf_api_key');
+        });
+      }
 
       async function boot() {
         applyTheme();

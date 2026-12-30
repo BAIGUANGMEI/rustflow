@@ -1,15 +1,23 @@
-//! `rustflow` single-binary CLI entrypoint (M0 scope: config bootstrap & database lifecycle).
+//! `rustflow` single-binary CLI entrypoint (server, worker, DB lifecycle, and management commands).
+
+mod http_client;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::str::FromStr;
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
-use rustflow_core::{LogFormat, ObservabilityConfig, Result, RustflowConfig, RustflowError};
+use clap::{Args, Parser, Subcommand};
+use http::Method;
+use http_client::{CliHttpClient, encode_path_segment};
+use rustflow_core::{
+    LogFormat, ObservabilityConfig, Result, RustflowConfig, RustflowError, ServerRole,
+};
 use rustflow_messaging::open_broker;
 use rustflow_server::ServerState;
 use rustflow_storage::open_storage;
 use rustflow_worker::{InfraDriver, ProcessDriver, RustflowWorker, WorkerConfig};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -19,6 +27,9 @@ const DEFAULT_CONFIG_TEMPLATE: &str = r#"# rustflow configuration
 host = "127.0.0.1"
 port = 4200
 graceful_shutdown_secs = 30
+role = "all"
+# api_keys = ["replace-with-strong-token"]
+# secret_key = "replace-with-master-encryption-key"
 
 [storage]
 backend = "sqlite"
@@ -52,6 +63,31 @@ struct Cli {
     command: Commands,
 }
 
+#[derive(Debug, Clone, Args)]
+struct ApiOpts {
+    /// Control-plane HTTP API URL.
+    #[arg(
+        long,
+        env = "RUSTFLOW_API_URL",
+        default_value = "http://127.0.0.1:4200"
+    )]
+    api_url: String,
+
+    /// Optional API key for Bearer authentication.
+    #[arg(long, env = "RUSTFLOW_API_KEY")]
+    api_key: Option<String>,
+
+    /// Print raw JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+impl ApiOpts {
+    fn client(&self) -> CliHttpClient {
+        CliHttpClient::new(self.api_url.clone(), self.api_key.clone())
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Writes a default annotated TOML configuration file (or prints to stdout).
@@ -83,8 +119,199 @@ enum Commands {
         command: WorkerCommands,
     },
 
+    /// Inspect registered flows.
+    Flow {
+        #[command(subcommand)]
+        command: FlowCommands,
+    },
+
+    /// List, inspect, and cancel flow runs.
+    Run {
+        #[command(subcommand)]
+        command: RunCommands,
+    },
+
+    /// List, trigger, and backfill deployments.
+    Deployment {
+        #[command(subcommand)]
+        command: DeploymentCommands,
+    },
+
+    /// Manage execution work pools.
+    WorkPool {
+        #[command(subcommand)]
+        command: WorkPoolCommands,
+    },
+
+    /// Manage global concurrency limits.
+    Concurrency {
+        #[command(subcommand)]
+        command: ConcurrencyCommands,
+    },
+
+    /// Manage global variables and encrypted secrets.
+    Variable {
+        #[command(subcommand)]
+        command: VariableCommands,
+    },
+
     /// Prints build version and supported storage backends.
     Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum FlowCommands {
+    /// List registered flows.
+    List {
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RunCommands {
+    /// List flow runs.
+    List {
+        #[command(flatten)]
+        api: ApiOpts,
+        #[arg(long)]
+        flow_id: Option<String>,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Inspect a flow run and its task runs.
+    Inspect {
+        id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Request cancellation of a flow run.
+    Cancel {
+        id: String,
+        #[arg(long, default_value = "cancelled via CLI")]
+        reason: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DeploymentCommands {
+    /// List deployments.
+    List {
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Trigger a deployment run immediately.
+    Trigger {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        params: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Backfill scheduled runs across `[start, end]`.
+    Backfill {
+        id: String,
+        #[arg(long)]
+        start: String,
+        #[arg(long)]
+        end: String,
+        #[arg(long, default_value_t = 50)]
+        max_runs: usize,
+        #[arg(long)]
+        params: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WorkPoolCommands {
+    /// List work pools.
+    List {
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Create or update a work pool.
+    Create {
+        name: String,
+        #[arg(long = "type", default_value = "process")]
+        pool_type: String,
+        #[arg(long)]
+        template: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Pause a work pool so workers stop claiming runs from it.
+    Pause {
+        name: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Resume a paused work pool.
+    Resume {
+        name: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ConcurrencyCommands {
+    /// List global concurrency limits.
+    List {
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Create or update a global concurrency limit.
+    Set {
+        tag: String,
+        #[arg(long)]
+        max_slots: i64,
+        #[arg(long, default_value_t = 0.0)]
+        decay: f64,
+        #[arg(long)]
+        inactive: bool,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum VariableCommands {
+    /// List variables (secret values are masked).
+    List {
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Retrieve a variable value (decrypts secrets when server has `secret_key`).
+    Get {
+        key: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Create or update a variable or secret.
+    Set {
+        key: String,
+        value: String,
+        #[arg(long)]
+        secret: bool,
+        #[arg(long)]
+        description: Option<String>,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Delete a variable by key.
+    Delete {
+        key: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -106,6 +333,10 @@ enum WorkerCommands {
             default_value = "http://127.0.0.1:4200"
         )]
         api_url: String,
+
+        /// Optional API key for Bearer authentication.
+        #[arg(long, env = "RUSTFLOW_API_KEY")]
+        api_key: Option<String>,
 
         /// Maximum concurrent job executions.
         #[arg(long, default_value_t = 4)]
@@ -140,6 +371,10 @@ enum ServerCommands {
         /// Override bind TCP port.
         #[arg(long)]
         port: Option<u16>,
+
+        /// Process execution role (`all`, `api`, or `background`).
+        #[arg(long)]
+        role: Option<String>,
     },
 }
 
@@ -174,6 +409,46 @@ fn init_tracing(obs: &ObservabilityConfig) {
                 .try_init();
         }
     }
+}
+
+fn print_output(val: &Value, json_mode: bool) {
+    if json_mode || !val.is_object() {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string())
+        );
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string())
+        );
+    }
+}
+
+async fn set_work_pool_paused(api: &ApiOpts, name: &str, paused: bool) -> Result<()> {
+    let client = api.client();
+    let list = client
+        .request_json(Method::GET, "/api/v1/work-pools?limit=200", None)
+        .await?;
+    let pool = list["work_pools"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["name"].as_str() == Some(name)))
+        .cloned()
+        .ok_or_else(|| RustflowError::NotFound {
+            entity: "work_pool",
+            id: name.to_string(),
+        })?;
+    let body = json!({
+        "name": pool["name"],
+        "pool_type": pool["pool_type"],
+        "base_job_template": pool["base_job_template"],
+        "paused": paused,
+    });
+    let updated = client
+        .request_json(Method::POST, "/api/v1/work-pools", Some(&body))
+        .await?;
+    print_output(&updated, api.json);
+    Ok(())
 }
 
 async fn run() -> Result<()> {
@@ -233,7 +508,12 @@ async fn run() -> Result<()> {
             }
         },
         Commands::Server { command } => match command {
-            ServerCommands::Start { config, host, port } => {
+            ServerCommands::Start {
+                config,
+                host,
+                port,
+                role,
+            } => {
                 let mut cfg = RustflowConfig::load(config.as_deref())?;
                 if let Some(host) = host {
                     cfg.server.host = host;
@@ -241,11 +521,39 @@ async fn run() -> Result<()> {
                 if let Some(port) = port {
                     cfg.server.port = port;
                 }
+                if let Some(raw_role) = role {
+                    cfg.server.role = ServerRole::from_str(&raw_role)?;
+                }
                 cfg.validate()?;
                 init_tracing(&cfg.observability);
 
                 let storage = open_storage(&cfg.storage, true).await?;
                 let broker = open_broker(&cfg.messaging).await?;
+                let state = ServerState::new(storage.clone())
+                    .with_broker(broker.clone())
+                    .with_role(cfg.server.role)
+                    .with_api_keys(cfg.server.api_keys.clone())
+                    .with_secret_key(cfg.server.secret_key.clone());
+
+                let shutdown = CancellationToken::new();
+                let signal_token = shutdown.clone();
+                tokio::spawn(async move {
+                    if tokio::signal::ctrl_c().await.is_ok() {
+                        tracing::info!("shutdown signal received");
+                        signal_token.cancel();
+                    }
+                });
+
+                if cfg.server.role == ServerRole::Background {
+                    tracing::info!(
+                        backend = storage.backend_name(),
+                        broker = broker.broker_name(),
+                        role = %cfg.server.role,
+                        "rustflow background services running"
+                    );
+                    return rustflow_server::run_background_only(state, shutdown).await;
+                }
+
                 let bind_addr = format!("{}:{}", cfg.server.host, cfg.server.port);
                 let listener = TcpListener::bind(&bind_addr).await.map_err(|err| {
                     RustflowError::Internal(format!("failed to bind {bind_addr}: {err}"))
@@ -258,24 +566,12 @@ async fn run() -> Result<()> {
                     %local_addr,
                     backend = storage.backend_name(),
                     broker = broker.broker_name(),
+                    role = %cfg.server.role,
+                    auth_enabled = !cfg.server.api_keys.is_empty(),
                     "rustflow server listening (gRPC + HTTP/JSON + SSE + Web UI)"
                 );
 
-                let shutdown = CancellationToken::new();
-                let signal_token = shutdown.clone();
-                tokio::spawn(async move {
-                    if tokio::signal::ctrl_c().await.is_ok() {
-                        tracing::info!("shutdown signal received");
-                        signal_token.cancel();
-                    }
-                });
-
-                rustflow_server::serve(
-                    listener,
-                    ServerState::new(storage).with_broker(broker),
-                    shutdown,
-                )
-                .await
+                rustflow_server::serve(listener, state, shutdown).await
             }
         },
         Commands::Worker { command } => match command {
@@ -283,6 +579,7 @@ async fn run() -> Result<()> {
                 pool,
                 name,
                 api_url,
+                api_key,
                 max_concurrent,
                 driver,
                 default_image,
@@ -331,7 +628,7 @@ async fn run() -> Result<()> {
                     }
                 };
 
-                let mut worker_cfg = WorkerConfig::new(api_url, pool, name);
+                let mut worker_cfg = WorkerConfig::new(api_url, pool, name).with_api_key(api_key);
                 worker_cfg.max_concurrent = max_concurrent.max(1);
                 let worker = RustflowWorker::new(worker_cfg, infra_driver);
 
@@ -345,6 +642,256 @@ async fn run() -> Result<()> {
                 });
 
                 worker.run(shutdown).await
+            }
+        },
+        Commands::Flow { command } => match command {
+            FlowCommands::List { api } => {
+                let res = api
+                    .client()
+                    .request_json(Method::GET, "/api/v1/flows?limit=200", None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+        },
+        Commands::Run { command } => match command {
+            RunCommands::List {
+                api,
+                flow_id,
+                state,
+                limit,
+            } => {
+                let mut qs = format!("limit={limit}");
+                if let Some(fid) = flow_id {
+                    qs.push_str(&format!("&flow_id={}", encode_path_segment(&fid)));
+                }
+                if let Some(st) = state {
+                    qs.push_str(&format!("&state_type={}", encode_path_segment(&st)));
+                }
+                let res = api
+                    .client()
+                    .request_json(Method::GET, &format!("/api/v1/flow-runs?{qs}"), None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            RunCommands::Inspect { id, api } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::GET,
+                        &format!("/api/v1/flow-runs/{}", encode_path_segment(&id)),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            RunCommands::Cancel { id, reason, api } => {
+                let body = json!({ "reason": reason });
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::POST,
+                        &format!("/api/v1/flow-runs/{}/cancel", encode_path_segment(&id)),
+                        Some(&body),
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+        },
+        Commands::Deployment { command } => match command {
+            DeploymentCommands::List { api } => {
+                let res = api
+                    .client()
+                    .request_json(Method::GET, "/api/v1/deployments?limit=200", None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            DeploymentCommands::Trigger {
+                id,
+                name,
+                params,
+                api,
+            } => {
+                let mut body = serde_json::Map::new();
+                if let Some(n) = name {
+                    body.insert("name".to_string(), Value::String(n));
+                }
+                if let Some(raw) = params {
+                    let parsed: Value = serde_json::from_str(&raw).map_err(|err| {
+                        RustflowError::InvalidInput(format!("invalid --params JSON: {err}"))
+                    })?;
+                    body.insert("parameters".to_string(), parsed);
+                }
+                let payload = Value::Object(body);
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::POST,
+                        &format!("/api/v1/deployments/{}/run", encode_path_segment(&id)),
+                        Some(&payload),
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            DeploymentCommands::Backfill {
+                id,
+                start,
+                end,
+                max_runs,
+                params,
+                api,
+            } => {
+                let mut body = json!({
+                    "start_time": start,
+                    "end_time": end,
+                    "max_runs": max_runs,
+                });
+                if let Some(raw) = params {
+                    let parsed: Value = serde_json::from_str(&raw).map_err(|err| {
+                        RustflowError::InvalidInput(format!("invalid --params JSON: {err}"))
+                    })?;
+                    body["parameters"] = parsed;
+                }
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::POST,
+                        &format!("/api/v1/deployments/{}/backfill", encode_path_segment(&id)),
+                        Some(&body),
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+        },
+        Commands::WorkPool { command } => match command {
+            WorkPoolCommands::List { api } => {
+                let res = api
+                    .client()
+                    .request_json(Method::GET, "/api/v1/work-pools?limit=200", None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            WorkPoolCommands::Create {
+                name,
+                pool_type,
+                template,
+                api,
+            } => {
+                let base_job_template = match template {
+                    Some(raw) => serde_json::from_str(&raw).map_err(|err| {
+                        RustflowError::InvalidInput(format!("invalid --template JSON: {err}"))
+                    })?,
+                    None => json!({}),
+                };
+                let body = json!({
+                    "name": name,
+                    "pool_type": pool_type,
+                    "base_job_template": base_job_template,
+                    "paused": false,
+                });
+                let res = api
+                    .client()
+                    .request_json(Method::POST, "/api/v1/work-pools", Some(&body))
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            WorkPoolCommands::Pause { name, api } => set_work_pool_paused(&api, &name, true).await,
+            WorkPoolCommands::Resume { name, api } => {
+                set_work_pool_paused(&api, &name, false).await
+            }
+        },
+        Commands::Concurrency { command } => match command {
+            ConcurrencyCommands::List { api } => {
+                let res = api
+                    .client()
+                    .request_json(Method::GET, "/api/v1/concurrency-limits?limit=200", None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            ConcurrencyCommands::Set {
+                tag,
+                max_slots,
+                decay,
+                inactive,
+                api,
+            } => {
+                let body = json!({
+                    "tag": tag,
+                    "max_slots": max_slots,
+                    "slot_decay_per_second": decay,
+                    "active": !inactive,
+                });
+                let res = api
+                    .client()
+                    .request_json(Method::POST, "/api/v1/concurrency-limits", Some(&body))
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+        },
+        Commands::Variable { command } => match command {
+            VariableCommands::List { api } => {
+                let res = api
+                    .client()
+                    .request_json(Method::GET, "/api/v1/variables?limit=200", None)
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            VariableCommands::Get { key, api } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::GET,
+                        &format!("/api/v1/variables/{}", encode_path_segment(&key)),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            VariableCommands::Set {
+                key,
+                value,
+                secret,
+                description,
+                api,
+            } => {
+                let parsed_val: Value =
+                    serde_json::from_str(&value).unwrap_or(Value::String(value));
+                let body = json!({
+                    "key": key,
+                    "value": parsed_val,
+                    "is_secret": secret,
+                    "description": description,
+                });
+                let res = api
+                    .client()
+                    .request_json(Method::POST, "/api/v1/variables", Some(&body))
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            VariableCommands::Delete { key, api } => {
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::DELETE,
+                        &format!("/api/v1/variables/{}", encode_path_segment(&key)),
+                        None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
             }
         },
         Commands::Version => {

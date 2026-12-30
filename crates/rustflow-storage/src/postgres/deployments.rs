@@ -30,6 +30,7 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
         name: row.get("name"),
         schedule,
         parameters: row.get::<serde_json::Value, _>("parameters"),
+        parameter_schema: row.get::<serde_json::Value, _>("parameter_schema"),
         paused: row.get("paused"),
         version: row.get("version"),
         created_at: row.get::<DateTime<Utc>, _>("created_at"),
@@ -52,17 +53,18 @@ impl DeploymentRepo for PostgresStorage {
         let row = sqlx::query(
             r#"
             INSERT INTO deployments (
-                id, flow_id, work_pool_id, name, schedule, parameters, paused, version, created_at, updated_at
+                id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $8)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $9)
             ON CONFLICT (flow_id, name) DO UPDATE SET
                 work_pool_id = EXCLUDED.work_pool_id,
                 schedule = EXCLUDED.schedule,
                 parameters = EXCLUDED.parameters,
+                parameter_schema = EXCLUDED.parameter_schema,
                 paused = EXCLUDED.paused,
                 version = deployments.version + 1,
                 updated_at = EXCLUDED.updated_at
-            RETURNING id, flow_id, work_pool_id, name, schedule, parameters, paused, version, created_at, updated_at
+            RETURNING id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at
             "#,
         )
         .bind(id)
@@ -71,6 +73,7 @@ impl DeploymentRepo for PostgresStorage {
         .bind(&cmd.name)
         .bind(schedule_val)
         .bind(&cmd.parameters)
+        .bind(&cmd.parameter_schema)
         .bind(cmd.paused)
         .bind(now)
         .fetch_one(self.pool())
@@ -82,7 +85,7 @@ impl DeploymentRepo for PostgresStorage {
 
     async fn get_deployment(&self, id: DeploymentId) -> Result<Deployment> {
         let row = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, paused, version, created_at, updated_at FROM deployments WHERE id = $1",
+            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at FROM deployments WHERE id = $1",
         )
         .bind(id.into_uuid())
         .fetch_optional(self.pool())
@@ -104,7 +107,7 @@ impl DeploymentRepo for PostgresStorage {
         name: &str,
     ) -> Result<Option<Deployment>> {
         let row = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, paused, version, created_at, updated_at FROM deployments WHERE flow_id = $1 AND name = $2",
+            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at FROM deployments WHERE flow_id = $1 AND name = $2",
         )
         .bind(flow_id.into_uuid())
         .bind(name)
@@ -117,7 +120,7 @@ impl DeploymentRepo for PostgresStorage {
 
     async fn list_deployments(&self, pagination: Pagination) -> Result<Vec<Deployment>> {
         let rows = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, paused, version, created_at, updated_at FROM deployments ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2",
+            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at FROM deployments ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2",
         )
         .bind(i64::from(pagination.limit))
         .bind(i64::from(pagination.offset))
@@ -130,7 +133,7 @@ impl DeploymentRepo for PostgresStorage {
 
     async fn list_active_scheduled_deployments(&self) -> Result<Vec<Deployment>> {
         let rows = sqlx::query(
-            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, paused, version, created_at, updated_at FROM deployments WHERE paused = FALSE AND schedule IS NOT NULL ORDER BY created_at ASC, id ASC",
+            "SELECT id, flow_id, work_pool_id, name, schedule, parameters, parameter_schema, paused, version, created_at, updated_at FROM deployments WHERE paused = FALSE AND schedule IS NOT NULL ORDER BY created_at ASC, id ASC",
         )
         .fetch_all(self.pool())
         .await

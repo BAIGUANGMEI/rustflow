@@ -86,6 +86,13 @@ fn build_openapi_spec() -> Value {
             "schema": { "type": "string", "format": "uuid" }
         }),
         json!({
+            "name": "root_flow_run_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter subflow runs belonging to this root flow run UUID.",
+            "schema": { "type": "string", "format": "uuid" }
+        }),
+        json!({
             "name": "state_type",
             "in": "query",
             "required": false,
@@ -198,10 +205,18 @@ fn build_openapi_spec() -> Value {
             { "name": "Work Pools", "description": "Execution pools, job templates, and registered workers." },
             { "name": "Concurrency", "description": "Global slot concurrency limits." },
             { "name": "Events & Webhooks", "description": "Historical events, live SSE stream, and webhook ingress." },
-            { "name": "Automations", "description": "Reactive sliding-window and proactive SLA timer rules." }
+            { "name": "Automations", "description": "Reactive sliding-window and proactive SLA timer rules." },
+            { "name": "Variables", "description": "Global variables and optionally AES-256-GCM encrypted secrets." }
         ],
         "paths": paths,
         "components": {
+            "securitySchemes": {
+                "BearerAuth": {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "description": "Required on `/api/v1/*` and gRPC when `server.api_keys` is configured. Also accepted via `x-api-key` header or `?api_key=` query parameter for SSE."
+                }
+            },
             "schemas": schemas
         }
     })
@@ -551,6 +566,153 @@ fn build_paths(
                             "required": ["flow_run"],
                             "properties": {
                                 "flow_run": schema_ref("FlowRun")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/deployments/{id}/backfill".to_string(),
+        json!({
+            "post": {
+                "operationId": "backfillDeployment",
+                "tags": ["Deployments"],
+                "summary": "Backfill scheduled deployment runs",
+                "description": "Creates idempotent `Scheduled` flow runs across `[start_time, end_time]` using the deployment's schedule.",
+                "parameters": [path_id_param("id", "Deployment UUID.")],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": schema_ref("BackfillDeploymentRequest"),
+                            "example": {
+                                "start_time": "2026-12-29T00:00:00Z",
+                                "end_time": "2026-12-30T00:00:00Z",
+                                "max_runs": 24
+                            }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "201": json_response("Backfill runs scheduled", json!({
+                            "type": "object",
+                            "required": ["flow_runs", "count"],
+                            "properties": {
+                                "flow_runs": { "type": "array", "items": schema_ref("FlowRun") },
+                                "count": { "type": "integer" }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/variables".to_string(),
+        json!({
+            "get": {
+                "operationId": "listVariables",
+                "tags": ["Variables"],
+                "summary": "List variables (secret values masked)",
+                "parameters": pagination_params(),
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("List of variables", json!({
+                            "type": "object",
+                            "required": ["variables"],
+                            "properties": {
+                                "variables": { "type": "array", "items": schema_ref("Variable") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            },
+            "post": {
+                "operationId": "upsertVariable",
+                "tags": ["Variables"],
+                "summary": "Create or update a variable or secret",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": schema_ref("UpsertVariableRequest"),
+                            "example": {
+                                "key": "warehouse_dsn",
+                                "value": "postgres://reader:secret@dw:5432/analytics",
+                                "is_secret": true,
+                                "description": "Analytics warehouse connection string"
+                            }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Upserted variable (secret values masked)", json!({
+                            "type": "object",
+                            "required": ["variable"],
+                            "properties": {
+                                "variable": schema_ref("Variable")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/variables/{key}".to_string(),
+        json!({
+            "get": {
+                "operationId": "getVariable",
+                "tags": ["Variables"],
+                "summary": "Get variable by key (decrypts secrets when configured)",
+                "parameters": [
+                    {
+                        "name": "key",
+                        "in": "path",
+                        "required": true,
+                        "schema": { "type": "string" }
+                    }
+                ],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Variable record", json!({
+                            "type": "object",
+                            "required": ["variable"],
+                            "properties": {
+                                "variable": schema_ref("Variable")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            },
+            "delete": {
+                "operationId": "deleteVariable",
+                "tags": ["Variables"],
+                "summary": "Delete variable by key",
+                "parameters": [
+                    {
+                        "name": "key",
+                        "in": "path",
+                        "required": true,
+                        "schema": { "type": "string" }
+                    }
+                ],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Variable deleted", json!({
+                            "type": "object",
+                            "required": ["deleted"],
+                            "properties": {
+                                "deleted": { "type": "boolean" }
                             }
                         }))
                     }),
@@ -1086,6 +1248,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "name": { "type": "string" },
                 "schedule": { "oneOf": [schema_ref("Schedule"), { "type": "null" }] },
                 "parameters": { "type": "object", "additionalProperties": true },
+                "parameter_schema": { "type": "object", "additionalProperties": true },
                 "paused": { "type": "boolean" },
                 "version": { "type": "integer" },
                 "created_at": { "type": "string", "format": "date-time" },
@@ -1104,7 +1267,50 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "name": { "type": "string" },
                 "schedule": { "oneOf": [schema_ref("Schedule"), { "type": "null" }] },
                 "parameters": { "type": "object", "additionalProperties": true },
+                "parameter_schema": { "type": "object", "additionalProperties": true },
                 "paused": { "type": "boolean", "default": false }
+            }
+        }),
+    );
+    map.insert(
+        "BackfillDeploymentRequest".to_string(),
+        json!({
+            "type": "object",
+            "required": ["start_time", "end_time"],
+            "properties": {
+                "start_time": { "type": "string", "format": "date-time" },
+                "end_time": { "type": "string", "format": "date-time" },
+                "max_runs": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 },
+                "parameters": { "type": "object", "additionalProperties": true },
+                "name_prefix": { "type": "string" }
+            }
+        }),
+    );
+    map.insert(
+        "Variable".to_string(),
+        json!({
+            "type": "object",
+            "required": ["key", "value", "is_secret", "created_at", "updated_at"],
+            "properties": {
+                "key": { "type": "string" },
+                "value": {},
+                "is_secret": { "type": "boolean" },
+                "description": { "type": ["string", "null"] },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "UpsertVariableRequest".to_string(),
+        json!({
+            "type": "object",
+            "required": ["key", "value"],
+            "properties": {
+                "key": { "type": "string" },
+                "value": {},
+                "is_secret": { "type": "boolean", "default": false },
+                "description": { "type": ["string", "null"] }
             }
         }),
     );
@@ -1338,12 +1544,15 @@ mod tests {
         ("/api/v1/flow-runs/{id}/cancel", &["post"]),
         ("/api/v1/deployments", &["get", "post"]),
         ("/api/v1/deployments/{id}/run", &["post"]),
+        ("/api/v1/deployments/{id}/backfill", &["post"]),
         ("/api/v1/work-pools", &["get", "post"]),
         ("/api/v1/work-pools/{id}/workers", &["get"]),
         ("/api/v1/concurrency-limits", &["get", "post"]),
         ("/api/v1/events", &["get"]),
         ("/api/v1/events/stream", &["get"]),
         ("/api/v1/automations", &["get", "post"]),
+        ("/api/v1/variables", &["get", "post"]),
+        ("/api/v1/variables/{key}", &["get", "delete"]),
         ("/webhooks/{slug}", &["post"]),
     ];
 

@@ -211,6 +211,7 @@ async fn m3_reactive_automation_triggers_deployment_and_webhook() {
             name: "reactive-target".to_string(),
             schedule: None,
             parameters: json!({ "source": "automation" }),
+            parameter_schema: json!({}),
             paused: false,
         })
         .await

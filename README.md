@@ -310,6 +310,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M2** — Deployments, Cron/Interval/RRule scheduler, `LeaseReaperService`, Hybrid Push+Pull Worker, PyO3 Python SDK
 - [x] **M3** — `InMemory`/`Redis`/`NATS` event bus, Reactive/Proactive automations, SSE, Prometheus `/metrics`, embedded Web UI, `DockerDriver`
 - [x] **M4** — Graceful stream shutdown, HTTPS webhooks, `KubernetesDriver`, live NATS test, `criterion` & `rustflow-bench` benchmarks, `v0.1.0` packaging & docs
+- [x] **M5** — Python `async`/`submit`/`map`/subflows/`ResultStore`/`flow.serve()`, API Key auth, AES-256-GCM secrets & Variables, `parameter_schema` forms, Backfill, multi-active `--role`/cancel relay/atomic buckets, paused work pools, and full management CLI
 
 ## Documentation
 
