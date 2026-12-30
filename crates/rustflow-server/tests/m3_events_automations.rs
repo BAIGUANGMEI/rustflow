@@ -1,0 +1,680 @@
+//! Real M3 end-to-end tests covering:
+//! 1. Reactive automation triggering both a deployment run and a live HTTP webhook.
+//! 2. Proactive SLA automation firing on timeout (`DelayQueue`) and disarming on expected event.
+//! 3. Proactive timer recovery from persisted `automation_buckets` after simulated restart.
+//! 4. Single-port multiplexing of embedded Web UI (`GET /`), Prometheus `/metrics`,
+//!    SSE (`GET /api/v1/events/stream`), and gRPC `EventService` (`IngestEvents` / `SubscribeEvents`).
+
+use std::net::SocketAddr;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::routing::post;
+use axum::{Json, Router};
+use chrono::Duration as ChronoDuration;
+use http::{Method, Request, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use rustflow_core::{
+    ActionSpec, AutomationBucket, CreateFlowRun, FlowRunId, RunState, StateType, TriggerSpec,
+    UpsertAutomation, UpsertDeployment, UpsertFlow, UpsertWorkPool, now_utc,
+};
+use rustflow_events::{AutomationEngine, DefaultActionExecutor};
+use rustflow_proto::v1;
+use rustflow_proto::v1::event_service_client::EventServiceClient;
+use rustflow_proto::v1::orchestration_service_client::OrchestrationServiceClient;
+use rustflow_server::ServerState;
+use rustflow_storage::{SqliteStorage, StorageBackend};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tonic::transport::Endpoint;
+
+struct M3TestServer {
+    _temp_dir: TempDir,
+    addr: SocketAddr,
+    storage: Arc<dyn StorageBackend>,
+    shutdown: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl M3TestServer {
+    async fn start() -> Self {
+        let temp_dir = TempDir::new().expect("temp dir");
+        let db_path = temp_dir.path().join("rustflow_m3.db");
+        let storage: Arc<dyn StorageBackend> = Arc::new(
+            SqliteStorage::connect(&db_path, 4, 5_000, true)
+                .await
+                .expect("sqlite wal"),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let shutdown = CancellationToken::new();
+        let state = ServerState::new(storage.clone());
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            rustflow_server::serve(listener, state, task_shutdown)
+                .await
+                .expect("server exited cleanly");
+        });
+
+        // Allow background AutomationEngine to subscribe before returning.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        Self {
+            _temp_dir: temp_dir,
+            addr,
+            storage,
+            shutdown,
+            task,
+        }
+    }
+
+    fn api_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    async fn http_raw(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, String, String) {
+        let stream = TcpStream::connect(self.addr).await.expect("tcp connect");
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = http1::handshake(io).await.expect("http1 handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let payload = body
+            .map(|v| Bytes::from(serde_json::to_vec(&v).expect("encode json")))
+            .unwrap_or_default();
+
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(http::header::HOST, self.addr.to_string());
+        if !payload.is_empty() {
+            builder = builder.header(http::header::CONTENT_TYPE, "application/json");
+        }
+        let req = builder.body(Full::new(payload)).expect("build request");
+        let resp = sender.send_request(req).await.expect("send request");
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+        (
+            status,
+            content_type,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
+    async fn http_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let (status, _, text) = self.http_raw(method, path, body).await;
+        let val = serde_json::from_str(&text)
+            .unwrap_or_else(|err| panic!("invalid JSON response ({status}): {text} ({err})"));
+        (status, val)
+    }
+
+    async fn shutdown(self) {
+        self.shutdown.cancel();
+        let _ = self.task.await;
+    }
+}
+
+struct WebhookReceiver {
+    url: String,
+    received: Arc<Mutex<Vec<Value>>>,
+    shutdown: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl WebhookReceiver {
+    async fn start() -> Self {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let store = received.clone();
+        let app = Router::new().route(
+            "/hook",
+            post(move |Json(payload): Json<Value>| {
+                let store = store.clone();
+                async move {
+                    store.lock().await.push(payload);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind hook");
+        let addr = listener.local_addr().expect("hook addr");
+        let shutdown = CancellationToken::new();
+        let cancel = shutdown.clone();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(cancel.cancelled_owned())
+                .await;
+        });
+
+        Self {
+            url: format!("http://{addr}/hook"),
+            received,
+            shutdown,
+            task,
+        }
+    }
+
+    async fn shutdown(self) {
+        self.shutdown.cancel();
+        let _ = self.task.await;
+    }
+}
+
+#[tokio::test]
+async fn m3_reactive_automation_triggers_deployment_and_webhook() {
+    let srv = M3TestServer::start().await;
+    let hook = WebhookReceiver::start().await;
+
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m3", "downstream-flow"))
+        .await
+        .expect("upsert flow");
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("m3-pool", "process"))
+        .await
+        .expect("upsert pool");
+    let dep = srv
+        .storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            name: "reactive-target".to_string(),
+            schedule: None,
+            parameters: json!({ "source": "automation" }),
+            paused: false,
+        })
+        .await
+        .expect("upsert deployment");
+
+    let (status, _) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/automations",
+            Some(json!({
+                "name": "deploy-on-two-webhooks",
+                "enabled": true,
+                "trigger": {
+                    "kind": "reactive",
+                    "event_name_prefix": "rustflow.webhook.deploy-trigger",
+                    "threshold": 2,
+                    "within_ms": 10000
+                },
+                "actions": [
+                    {
+                        "kind": "trigger_deployment",
+                        "deployment_id": dep.id,
+                        "name_prefix": "auto-triggered"
+                    },
+                    {
+                        "kind": "webhook",
+                        "url": hook.url,
+                        "headers": { "x-rustflow-test": "m3" }
+                    }
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // First webhook must NOT fire yet (threshold = 2).
+    let (s1, _) = srv
+        .http_json(
+            Method::POST,
+            "/webhooks/deploy-trigger",
+            Some(json!({ "seq": 1 })),
+        )
+        .await;
+    assert_eq!(s1, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(hook.received.lock().await.is_empty());
+
+    // Second webhook hits threshold -> triggers deployment run + webhook POST.
+    let (s2, _) = srv
+        .http_json(
+            Method::POST,
+            "/webhooks/deploy-trigger",
+            Some(json!({ "seq": 2 })),
+        )
+        .await;
+    assert_eq!(s2, StatusCode::ACCEPTED);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if !hook.received.lock().await.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "webhook was not delivered after reaching reactive threshold"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let payloads = hook.received.lock().await;
+    assert_eq!(payloads.len(), 1);
+    assert_eq!(payloads[0]["automation_name"], "deploy-on-two-webhooks");
+    assert_eq!(payloads[0]["trigger_kind"], "reactive");
+    assert_eq!(payloads[0]["event"]["payload"]["seq"], 2);
+    drop(payloads);
+
+    let (_, runs_json) = srv.http_json(Method::GET, "/api/v1/flow-runs", None).await;
+    let runs = runs_json["flow_runs"].as_array().expect("flow_runs array");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["state_type"], "scheduled");
+    assert_eq!(runs[0]["deployment_id"], dep.id.to_string());
+    assert_eq!(runs[0]["parameters"]["source"], "automation");
+
+    let (m_status, _, metrics_text) = srv.http_raw(Method::GET, "/metrics", None).await;
+    assert_eq!(m_status, StatusCode::OK);
+    assert!(metrics_text.contains("rustflow_webhook_requests_total 2"));
+    assert!(metrics_text.contains("rustflow_events_ingested_total 2"));
+    assert!(metrics_text.contains("rustflow_automations_triggered_total 1"));
+
+    hook.shutdown().await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn m3_proactive_sla_automation_fires_on_timeout_and_disarms_on_completion() {
+    let srv = M3TestServer::start().await;
+    let hook = WebhookReceiver::start().await;
+
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m3", "sla-flow"))
+        .await
+        .expect("upsert flow");
+
+    srv.storage
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "flow-sla-350ms".to_string(),
+            enabled: true,
+            trigger: TriggerSpec::Proactive {
+                after_event_prefix: "rustflow.flow-run.running".to_string(),
+                expect_event_prefix: "rustflow.flow-run.completed".to_string(),
+                resource_kind: Some("flow_run".to_string()),
+                within_ms: 350,
+            },
+            actions: vec![
+                ActionSpec::CancelFlowRun {
+                    flow_run_id: None,
+                    reason: Some("SLA exceeded 350ms".to_string()),
+                },
+                ActionSpec::Webhook {
+                    url: hook.url.clone(),
+                    headers: std::collections::HashMap::new(),
+                },
+            ],
+        })
+        .await
+        .expect("upsert proactive automation");
+
+    let channel = Endpoint::from_shared(srv.api_url())
+        .expect("endpoint")
+        .connect()
+        .await
+        .expect("grpc connect");
+    let mut client = OrchestrationServiceClient::new(channel);
+
+    // Run A: starts Running, finishes Completed in ~50ms -> disarmed.
+    let run_a = client
+        .create_flow_run(v1::CreateFlowRunRequest {
+            flow_id: flow.id.to_string(),
+            name: "fast-run".to_string(),
+            initial_state: Some(RunState::pending().into()),
+            ..Default::default()
+        })
+        .await
+        .expect("create run a")
+        .into_inner();
+    let run_a_id = run_a.id.clone();
+
+    let resp = client
+        .propose_flow_run_state(v1::ProposeFlowRunStateRequest {
+            flow_run_id: run_a_id.clone(),
+            expected_version: 1,
+            state: Some(RunState::running().into()),
+            reason: None,
+        })
+        .await
+        .expect("run a running")
+        .into_inner();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    client
+        .propose_flow_run_state(v1::ProposeFlowRunStateRequest {
+            flow_run_id: run_a_id.clone(),
+            expected_version: resp.new_version,
+            state: Some(RunState::completed().into()),
+            reason: None,
+        })
+        .await
+        .expect("run a completed");
+
+    // Run B: starts Running and stalls -> proactively cancelled + webhook fired.
+    let run_b = client
+        .create_flow_run(v1::CreateFlowRunRequest {
+            flow_id: flow.id.to_string(),
+            name: "stalled-run".to_string(),
+            initial_state: Some(RunState::pending().into()),
+            ..Default::default()
+        })
+        .await
+        .expect("create run b")
+        .into_inner();
+    let run_b_id = run_b.id.clone();
+
+    client
+        .propose_flow_run_state(v1::ProposeFlowRunStateRequest {
+            flow_run_id: run_b_id.clone(),
+            expected_version: 1,
+            state: Some(RunState::running().into()),
+            reason: None,
+        })
+        .await
+        .expect("run b running");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if !hook.received.lock().await.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "proactive SLA webhook never fired for stalled run"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Extra wait confirms Run A never fires belatedly.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let payloads = hook.received.lock().await;
+    assert_eq!(payloads.len(), 1);
+    assert_eq!(payloads[0]["trigger_kind"], "proactive");
+    assert_eq!(payloads[0]["resource_id"], run_b_id);
+    drop(payloads);
+
+    let after_a = srv
+        .storage
+        .flow_runs()
+        .get_flow_run(FlowRunId::from_str(&run_a_id).unwrap())
+        .await
+        .expect("get run a");
+    assert_eq!(after_a.state_type, StateType::Completed);
+
+    let after_b = srv
+        .storage
+        .flow_runs()
+        .get_flow_run(FlowRunId::from_str(&run_b_id).unwrap())
+        .await
+        .expect("get run b");
+    assert_eq!(after_b.state_type, StateType::Cancelling);
+
+    hook.shutdown().await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn m3_proactive_bucket_crash_recovery() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let db_path = temp_dir.path().join("recovery.db");
+    let storage: Arc<dyn StorageBackend> = Arc::new(
+        SqliteStorage::connect(&db_path, 4, 5_000, true)
+            .await
+            .expect("sqlite wal"),
+    );
+    let hook = WebhookReceiver::start().await;
+
+    let flow = storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m3", "recovery-flow"))
+        .await
+        .expect("flow");
+    let stalled = storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun::new(
+            flow.id,
+            "pre-crash-run",
+            RunState::running(),
+        ))
+        .await
+        .expect("flow run");
+
+    let auto = storage
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "recover-sla".to_string(),
+            enabled: true,
+            trigger: TriggerSpec::Proactive {
+                after_event_prefix: "rustflow.flow-run.running".to_string(),
+                expect_event_prefix: "rustflow.flow-run.completed".to_string(),
+                resource_kind: Some("flow_run".to_string()),
+                within_ms: 5_000,
+            },
+            actions: vec![ActionSpec::Webhook {
+                url: hook.url.clone(),
+                headers: std::collections::HashMap::new(),
+            }],
+        })
+        .await
+        .expect("automation");
+
+    // Persist an unfired bucket directly in DB to simulate a restart mid-window.
+    let now = now_utc();
+    storage
+        .automations()
+        .upsert_bucket(&AutomationBucket {
+            automation_id: auto.id,
+            bucket_key: format!("proactive:{}", stalled.id),
+            count: 1,
+            window_start: now - ChronoDuration::milliseconds(1_000),
+            window_end: now + ChronoDuration::milliseconds(150),
+            triggered_at: None,
+        })
+        .await
+        .expect("persist pending bucket");
+
+    let broker = Arc::new(rustflow_messaging::InMemoryBroker::new(32));
+    let executor = Arc::new(DefaultActionExecutor::new(storage.clone()));
+    let engine = AutomationEngine::new(storage, broker, executor);
+    let shutdown = CancellationToken::new();
+    let handle = tokio::spawn(engine.run(shutdown.child_token()));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if !hook.received.lock().await.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "recovered proactive timer did not fire"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let payloads = hook.received.lock().await;
+    assert_eq!(payloads.len(), 1);
+    assert_eq!(payloads[0]["resource_id"], stalled.id.to_string());
+    drop(payloads);
+
+    shutdown.cancel();
+    handle.await.expect("join").expect("engine ok");
+    hook.shutdown().await;
+}
+
+#[tokio::test]
+async fn m3_single_port_grpc_event_service_sse_metrics_and_web_ui() {
+    let srv = M3TestServer::start().await;
+
+    // 1. Embedded Web UI on GET /
+    let (ui_status, ui_ct, ui_html) = srv.http_raw(Method::GET, "/", None).await;
+    assert_eq!(ui_status, StatusCode::OK);
+    assert!(
+        ui_ct.contains("text/html"),
+        "unexpected content-type: {ui_ct}"
+    );
+    assert!(ui_html.contains("rustflow"));
+    assert!(ui_html.contains("/api/v1/events/stream"));
+
+    // 2. Prometheus metrics endpoint on GET /metrics
+    let (m_status, m_ct, m_body) = srv.http_raw(Method::GET, "/metrics", None).await;
+    assert_eq!(m_status, StatusCode::OK);
+    assert!(
+        m_ct.contains("text/plain"),
+        "unexpected content-type: {m_ct}"
+    );
+    assert!(m_body.contains("# TYPE rustflow_events_ingested_total counter"));
+
+    // 3. Connect SSE stream on GET /api/v1/events/stream
+    let sse_stream = TcpStream::connect(srv.addr).await.expect("sse tcp connect");
+    let sse_io = TokioIo::new(sse_stream);
+    let (mut sse_sender, sse_conn) = http1::handshake(sse_io).await.expect("sse handshake");
+    tokio::spawn(async move {
+        let _ = sse_conn.await;
+    });
+    let sse_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/events/stream?name_prefix=custom.order")
+        .header(http::header::HOST, srv.addr.to_string())
+        .body(Full::new(Bytes::new()))
+        .expect("sse req");
+    let mut sse_resp = sse_sender.send_request(sse_req).await.expect("sse send");
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let sse_ct = sse_resp
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        sse_ct.contains("text/event-stream"),
+        "unexpected sse ct: {sse_ct}"
+    );
+
+    // 4. Connect gRPC EventServiceClient on the exact same port.
+    let channel = Endpoint::from_shared(srv.api_url())
+        .expect("endpoint")
+        .connect()
+        .await
+        .expect("grpc connect");
+    let mut event_client = EventServiceClient::new(channel);
+    let mut grpc_sub = event_client
+        .subscribe_events(v1::SubscribeEventsRequest {
+            event_name_prefixes: vec!["custom.order".to_string()],
+            resource_kinds: vec!["order".to_string()],
+        })
+        .await
+        .expect("subscribe events")
+        .into_inner();
+
+    // Small pause ensures both subscribers have registered on the broker.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // 5. Ingest one matching event and one filtered-out event via gRPC.
+    let ingest_resp = event_client
+        .ingest_events(v1::IngestEventsRequest {
+            events: vec![
+                v1::EventMessage {
+                    id: String::new(),
+                    name: "other.ignored".to_string(),
+                    resource_id: "x-1".to_string(),
+                    resource_kind: "misc".to_string(),
+                    payload_json: r#"{"ignore":true}"#.to_string(),
+                    occurred_at: None,
+                    received_at: None,
+                },
+                v1::EventMessage {
+                    id: String::new(),
+                    name: "custom.order.created".to_string(),
+                    resource_id: "ord-42".to_string(),
+                    resource_kind: "order".to_string(),
+                    payload_json: r#"{"total":99}"#.to_string(),
+                    occurred_at: None,
+                    received_at: None,
+                },
+            ],
+        })
+        .await
+        .expect("ingest events")
+        .into_inner();
+    assert_eq!(ingest_resp.accepted, 2);
+
+    // gRPC subscriber receives only `custom.order.created`.
+    let grpc_ev = tokio::time::timeout(Duration::from_secs(3), grpc_sub.message())
+        .await
+        .expect("grpc sub timeout")
+        .expect("grpc status")
+        .expect("event item");
+    assert_eq!(grpc_ev.name, "custom.order.created");
+    assert_eq!(grpc_ev.resource_id, "ord-42");
+
+    // SSE stream receives `custom.order.created`.
+    let sse_chunk = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut buf = String::new();
+        while let Some(frame) = sse_resp.body_mut().frame().await {
+            if let Ok(data) = frame.expect("frame").into_data() {
+                buf.push_str(&String::from_utf8_lossy(&data));
+                if buf.contains("custom.order.created") {
+                    break;
+                }
+            }
+        }
+        buf
+    })
+    .await
+    .expect("sse timeout");
+    assert!(sse_chunk.contains("custom.order.created"));
+    assert!(sse_chunk.contains("ord-42"));
+    assert!(!sse_chunk.contains("other.ignored"));
+
+    // Historical HTTP filter returns only the matching event.
+    let (h_status, h_json) = srv
+        .http_json(Method::GET, "/api/v1/events?name_prefix=custom.order", None)
+        .await;
+    assert_eq!(h_status, StatusCode::OK);
+    let list = h_json["events"].as_array().expect("events array");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "custom.order.created");
+    assert_eq!(list[0]["payload"]["total"], 99);
+
+    // Close streaming clients before awaiting server graceful shutdown.
+    drop(sse_resp);
+    drop(sse_sender);
+    drop(grpc_sub);
+    drop(event_client);
+
+    tokio::time::timeout(Duration::from_secs(5), srv.shutdown())
+        .await
+        .expect("server graceful shutdown timed out");
+}

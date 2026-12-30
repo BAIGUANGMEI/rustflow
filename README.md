@@ -14,8 +14,10 @@ rustflow/
     ├── rustflow-storage/       # Dyn-compatible Repository traits + SQLite (WAL) & PostgreSQL adapters
     ├── rustflow-orchestration/ # Pure I/O-free OrchestrationRule pipeline + proptest invariants
     ├── rustflow-services/      # Cron/Interval/RRule evaluator, SchedulerService, LeaseReaperService
-    ├── rustflow-worker/        # MiniJinja job renderer, ProcessDriver, Hybrid Push+Pull RustflowWorker
-    ├── rustflow-server/        # Single-port Axum (HTTP/JSON) + Tonic (Orchestration + Worker gRPC h2c)
+    ├── rustflow-messaging/     # Pluggable EventBroker (InMemory, Redis Streams, optional NATS)
+    ├── rustflow-events/        # EventIngestor, ActionExecutor, Reactive & Proactive AutomationEngine
+    ├── rustflow-worker/        # MiniJinja job renderer, ProcessDriver, DockerDriver (bollard)
+    ├── rustflow-server/        # Single-port Axum (HTTP/JSON + SSE + Web UI + /metrics) + Tonic gRPC
     ├── rustflow-sdk-core/      # Shared cross-language gRPC client, LeaseGuard, LogBatcher
     ├── rustflow-sdk-rust/      # Ergonomic async Rust SDK (FlowRunner, FlowContext, TaskContext)
     ├── rustflow-sdk-python/    # Thin PyO3 0.30 + maturin Python SDK (@flow, @task, get_run_logger)
@@ -59,6 +61,14 @@ rustflow/
 - **`rustflow-worker` & CLI**: Pluggable `InfraDriver` trait, MiniJinja `base_job_template` renderer, `ProcessDriver`, `RustflowWorker` with heartbeat & concurrency semaphore, and `rustflow worker start`.
 - **`rustflow-sdk-python` (`PyO3 0.30` + `maturin`)**: Thin Rust-backed Python SDK (`abi3-py311`) with GIL-releasing `py.detach`, `@flow`/`@task` decorators, `CachedResult`, `get_run_logger()`, retry/concurrency/lease-guard support, and seamless attachment to Worker-spawned `RUSTFLOW_FLOW_RUN_ID`.
 
+## M3 Deliverables
+
+- **Storage (`EventRepo` & `AutomationRepo`)**: Dual SQLite and PostgreSQL implementations with dynamic `sea-query` event filtering (including literal `LIKE` escaping), automation rules, and durable `automation_buckets` with atomic `mark_bucket_triggered` CAS semantics (conformance suite expanded to **10 scenarios**).
+- **`rustflow-messaging`**: Dyn-compatible `EventBroker` trait with `InMemoryBroker` (default), `RedisStreamsBroker` (`XADD`/`XREVRANGE`/`XREAD`, race-free subscriber tail capture, live Redis 7 test), and feature-gated `NatsBroker` (JetStream, `--features nats`).
+- **`rustflow-events`**: Durable `EventIngestor`, `ActionExecutor` (`TriggerDeployment`, `CancelFlowRun`, real HTTP `Webhook`, `LogAlert`), and `AutomationEngine` supporting sliding-window **Reactive** triggers and `DelayQueue`-backed **Proactive** SLA timers with crash recovery via `recover_pending_buckets()`.
+- **`rustflow-server` Observability, Events & Web UI**: Single-port `EventService` gRPC (`IngestEvents` / `SubscribeEvents`), `POST /webhooks/{slug}`, `GET /api/v1/events`, `GET /api/v1/events/stream` (SSE), `GET/POST /api/v1/automations`, `GET /metrics` (Prometheus text exposition), `GET /api/v1/stats`, and zero-CDN embedded dark-mode Web UI (`GET /`).
+- **`rustflow-worker` & CLI**: Added `DockerDriver` via `bollard 0.22` (MiniJinja `image` & `network_mode` rendering, bounded stdout/stderr log capture, guaranteed container cleanup), `--driver process|docker` and `--default-image` flags on `rustflow worker start`, and `open_broker(&cfg.messaging)` wiring in `rustflow server start`.
+
 ## Quickstart
 
 ### Build & Run Unit, Property, SQLite Conformance, and E2E Tests
@@ -82,6 +92,15 @@ cargo run -p rustflow-cli -- init-config --output rustflow.toml
 cargo run -p rustflow-cli -- db migrate --config rustflow.toml
 cargo run -p rustflow-cli -- server start --config rustflow.toml
 cargo run -p rustflow-cli -- worker start --pool py-process --api-url http://127.0.0.1:4200
+cargo run -p rustflow-cli -- worker start --pool docker-pool --driver docker --default-image python:3.12-slim --api-url http://127.0.0.1:4200
+```
+
+### Run Live Redis Streams & Docker Driver Tests
+
+```bash
+RUSTFLOW_TEST_REDIS_URL=redis://127.0.0.1:6379 \
+  cargo test -p rustflow-messaging --test redis_integration -- --ignored --nocapture
+cargo test -p rustflow-worker --test docker_driver -- --ignored --nocapture
 ```
 
 ### Python SDK Quickstart & E2E Tests
@@ -113,8 +132,8 @@ def pipeline():
 - **M0 (Done)**: Workspace foundation, Protobuf contracts, config system, dual-engine SQLite/PostgreSQL storage & conformance suite.
 - **M1 (Done)**: `rustflow-orchestration` rule pipeline, single-port gRPC/HTTP server, `rustflow-sdk-core` & `rustflow-sdk-rust`, full E2E closure.
 - **M2 (Done)**: Deployments, Scheduler (Cron/Interval/RRule), LeaseReaper, `WorkerService` Hybrid Push+Pull, `ProcessDriver` Worker, and PyO3 Python SDK.
-- **M3**: EventBus (InMemory + NATS/Redis), Reactive/Proactive Automations, LogBatcher, Docker/K8s drivers, Web UI.
-- **M4**: Benchmarks, docs, and `v0.1.0` open-source release.
+- **M3 (Done)**: EventBus (InMemory + Redis Streams + optional NATS), Reactive/Proactive Automations with crash recovery, `EventService` gRPC, Webhooks, SSE, Prometheus `/metrics`, embedded Web UI, and `DockerDriver`.
+- **M4**: Benchmarks, Kubernetes driver, docs, and `v0.1.0` open-source release.
 
 ## License
 

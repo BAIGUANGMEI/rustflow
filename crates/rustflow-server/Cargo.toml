@@ -13,7 +13,11 @@ workspace = true
 [dependencies]
 axum.workspace = true
 chrono.workspace = true
+futures-util.workspace = true
+http.workspace = true
 rustflow-core.workspace = true
+rustflow-events.workspace = true
+rustflow-messaging.workspace = true
 rustflow-orchestration.workspace = true
 rustflow-proto.workspace = true
 rustflow-services.workspace = true

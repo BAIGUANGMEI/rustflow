@@ -6,6 +6,8 @@ members = [
     "crates/rustflow-storage",
     "crates/rustflow-orchestration",
     "crates/rustflow-services",
+    "crates/rustflow-messaging",
+    "crates/rustflow-events",
     "crates/rustflow-worker",
     "crates/rustflow-server",
     "crates/rustflow-sdk-core",
@@ -29,6 +31,8 @@ rustflow-proto = { path = "crates/rustflow-proto" }
 rustflow-storage = { path = "crates/rustflow-storage" }
 rustflow-orchestration = { path = "crates/rustflow-orchestration" }
 rustflow-services = { path = "crates/rustflow-services" }
+rustflow-messaging = { path = "crates/rustflow-messaging" }
+rustflow-events = { path = "crates/rustflow-events" }
 rustflow-worker = { path = "crates/rustflow-worker" }
 rustflow-server = { path = "crates/rustflow-server" }
 rustflow-sdk-core = { path = "crates/rustflow-sdk-core" }
@@ -99,6 +103,11 @@ sea-query-sqlx = { version = "0.9", features = [
     "with-uuid",
     "with-json",
 ] }
+
+# Messaging & container runtime (M3)
+redis = { version = "1.8", default-features = false, features = ["tokio-comp", "streams"] }
+async-nats = { version = "0.53", default-features = false, features = ["ring", "jetstream"] }
+bollard = "0.22"
 
 # Testing
 proptest = "1.12"

@@ -14,6 +14,8 @@ pub struct RenderedJob {
     pub command: Vec<String>,
     pub working_dir: Option<PathBuf>,
     pub env: HashMap<String, String>,
+    pub image: Option<String>,
+    pub network_mode: Option<String>,
 }
 
 /// Summary captured after a driver completes executing a job.

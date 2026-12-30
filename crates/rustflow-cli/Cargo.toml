@@ -11,12 +11,17 @@ repository.workspace = true
 name = "rustflow"
 path = "src/main.rs"
 
+[features]
+default = ["docker"]
+docker = ["rustflow-worker/docker"]
+
 [lints]
 workspace = true
 
 [dependencies]
 clap.workspace = true
 rustflow-core.workspace = true
+rustflow-messaging.workspace = true
 rustflow-server.workspace = true
 rustflow-storage.workspace = true
 rustflow-worker.workspace = true

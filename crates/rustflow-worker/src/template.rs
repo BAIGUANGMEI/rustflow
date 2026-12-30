@@ -19,6 +19,10 @@ struct JobTemplate {
     working_dir: Option<String>,
     #[serde(default)]
     env: HashMap<String, String>,
+    #[serde(default)]
+    image: Option<String>,
+    #[serde(default)]
+    network_mode: Option<String>,
 }
 
 /// Renders a work pool's JSON `base_job_template` against `flow_run` metadata and `api_url`.
@@ -31,9 +35,9 @@ pub fn render_job_template(
         RustflowError::InvalidInput(format!("invalid base_job_template JSON: {err}"))
     })?;
 
-    if raw_template.command.is_empty() {
+    if raw_template.command.is_empty() && raw_template.image.is_none() {
         return Err(RustflowError::InvalidInput(
-            "base_job_template.command must contain at least one element".to_string(),
+            "base_job_template must specify `command` or `image`".to_string(),
         ));
     }
 
@@ -102,10 +106,32 @@ pub fn render_job_template(
             .or_insert_with(|| dep_id.clone());
     }
 
+    let image = raw_template
+        .image
+        .as_deref()
+        .map(|tpl| render_field(tpl, "image"))
+        .transpose()?
+        .filter(|s| !s.trim().is_empty());
+
+    let network_mode = raw_template
+        .network_mode
+        .as_deref()
+        .map(|tpl| render_field(tpl, "network_mode"))
+        .transpose()?
+        .filter(|s| !s.trim().is_empty());
+
+    if command.is_empty() && image.is_none() {
+        return Err(RustflowError::InvalidInput(
+            "rendered job template must specify a non-empty `command` or `image`".to_string(),
+        ));
+    }
+
     Ok(RenderedJob {
         command,
         working_dir,
         env,
+        image,
+        network_mode,
     })
 }
 
@@ -168,5 +194,29 @@ mod tests {
         let run = sample_flow_run();
         assert!(render_job_template("{}", &run, "http://127.0.0.1:4200").is_err());
         assert!(render_job_template("{bad-json", &run, "http://127.0.0.1:4200").is_err());
+    }
+
+    #[test]
+    fn renders_docker_image_and_network_mode() {
+        let tpl = r#"{
+            "image": "python:{{ flow_run.parameters.py_tag | default('3.12-slim') }}",
+            "network_mode": "host",
+            "command": ["python", "-c", "print('ok')"]
+        }"#;
+        let job = render_job_template(tpl, &sample_flow_run(), "http://127.0.0.1:4200")
+            .expect("render docker template");
+        assert_eq!(job.image.as_deref(), Some("python:3.12-slim"));
+        assert_eq!(job.network_mode.as_deref(), Some("host"));
+        assert_eq!(job.command, vec!["python", "-c", "print('ok')"]);
+
+        // Image-only templates (using image entrypoint/CMD) are accepted.
+        let image_only = render_job_template(
+            r#"{"image": "alpine:latest"}"#,
+            &sample_flow_run(),
+            "http://127.0.0.1:4200",
+        )
+        .expect("image-only template");
+        assert_eq!(image_only.image.as_deref(), Some("alpine:latest"));
+        assert!(image_only.command.is_empty());
     }
 }

@@ -1,9 +1,12 @@
 //! Domain entities and repository command/query DTOs.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::error::{Result, RustflowError};
 use crate::id::{
     AutomationId, ConcurrencyLimitId, DeploymentId, EventId, FlowId, FlowRunId, LeaseId, TaskRunId,
     WorkPoolId, WorkerId,
@@ -411,6 +414,131 @@ pub struct Event {
     pub received_at: DateTime<Utc>,
 }
 
+/// Dynamic filter criteria for querying persisted events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventFilter {
+    pub name_prefix: Option<String>,
+    pub resource_kind: Option<String>,
+    pub resource_id: Option<String>,
+    pub occurred_after: Option<DateTime<Utc>>,
+    pub occurred_before: Option<DateTime<Utc>>,
+}
+
+const fn default_threshold() -> i64 {
+    1
+}
+
+fn default_empty_object() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
+/// Automation trigger definition (reactive threshold or proactive expectation timer).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TriggerSpec {
+    Reactive {
+        event_name_prefix: String,
+        #[serde(default)]
+        resource_kind: Option<String>,
+        #[serde(default)]
+        resource_id: Option<String>,
+        #[serde(default = "default_threshold")]
+        threshold: i64,
+        within_ms: u64,
+        #[serde(default)]
+        group_by_resource: bool,
+    },
+    Proactive {
+        after_event_prefix: String,
+        expect_event_prefix: String,
+        #[serde(default)]
+        resource_kind: Option<String>,
+        within_ms: u64,
+    },
+}
+
+impl TriggerSpec {
+    /// Validates trigger invariants before persisting or evaluating an automation.
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Reactive {
+                event_name_prefix,
+                threshold,
+                within_ms,
+                ..
+            } => {
+                if event_name_prefix.trim().is_empty() {
+                    return Err(RustflowError::InvalidInput(
+                        "reactive trigger event_name_prefix must not be empty".to_string(),
+                    ));
+                }
+                if *threshold < 1 {
+                    return Err(RustflowError::InvalidInput(
+                        "reactive trigger threshold must be >= 1".to_string(),
+                    ));
+                }
+                if *within_ms < 1 {
+                    return Err(RustflowError::InvalidInput(
+                        "reactive trigger within_ms must be >= 1".to_string(),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Proactive {
+                after_event_prefix,
+                expect_event_prefix,
+                within_ms,
+                ..
+            } => {
+                if after_event_prefix.trim().is_empty() {
+                    return Err(RustflowError::InvalidInput(
+                        "proactive trigger after_event_prefix must not be empty".to_string(),
+                    ));
+                }
+                if expect_event_prefix.trim().is_empty() {
+                    return Err(RustflowError::InvalidInput(
+                        "proactive trigger expect_event_prefix must not be empty".to_string(),
+                    ));
+                }
+                if *within_ms < 1 {
+                    return Err(RustflowError::InvalidInput(
+                        "proactive trigger within_ms must be >= 1".to_string(),
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Action executed when an automation trigger fires.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActionSpec {
+    TriggerDeployment {
+        deployment_id: DeploymentId,
+        #[serde(default = "default_empty_object")]
+        parameters: serde_json::Value,
+        #[serde(default)]
+        name_prefix: Option<String>,
+    },
+    CancelFlowRun {
+        #[serde(default)]
+        flow_run_id: Option<FlowRunId>,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    Webhook {
+        url: String,
+        #[serde(default)]
+        headers: HashMap<String, String>,
+    },
+    LogAlert {
+        level: String,
+        message: String,
+    },
+}
+
 /// Reactive or proactive automation rule definition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Automation {
@@ -423,6 +551,26 @@ pub struct Automation {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Command to create or update an automation rule keyed by `name`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpsertAutomation {
+    pub name: String,
+    pub enabled: bool,
+    pub trigger: TriggerSpec,
+    pub actions: Vec<ActionSpec>,
+}
+
+/// Persisted sliding-window counter or proactive expectation timer bucket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationBucket {
+    pub automation_id: AutomationId,
+    pub bucket_key: String,
+    pub count: i64,
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+    pub triggered_at: Option<DateTime<Utc>>,
+}
+
 /// Structured execution log entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LogEntry {
@@ -433,4 +581,95 @@ pub struct LogEntry {
     pub message: String,
     pub logger_name: String,
     pub timestamp: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn trigger_spec_serde_and_validation() {
+        let reactive = TriggerSpec::Reactive {
+            event_name_prefix: "rustflow.flow-run.failed".to_string(),
+            resource_kind: Some("flow_run".to_string()),
+            resource_id: None,
+            threshold: 2,
+            within_ms: 10_000,
+            group_by_resource: true,
+        };
+        assert!(reactive.validate().is_ok());
+        let encoded = serde_json::to_string(&reactive).expect("serialize reactive");
+        let decoded: TriggerSpec = serde_json::from_str(&encoded).expect("deserialize reactive");
+        assert_eq!(decoded, reactive);
+
+        let proactive = TriggerSpec::Proactive {
+            after_event_prefix: "rustflow.flow-run.running".to_string(),
+            expect_event_prefix: "rustflow.flow-run.completed".to_string(),
+            resource_kind: Some("flow_run".to_string()),
+            within_ms: 5_000,
+        };
+        assert!(proactive.validate().is_ok());
+        let encoded = serde_json::to_string(&proactive).expect("serialize proactive");
+        let decoded: TriggerSpec = serde_json::from_str(&encoded).expect("deserialize proactive");
+        assert_eq!(decoded, proactive);
+
+        let bad_reactive = TriggerSpec::Reactive {
+            event_name_prefix: "rustflow.x".to_string(),
+            resource_kind: None,
+            resource_id: None,
+            threshold: 0,
+            within_ms: 1000,
+            group_by_resource: false,
+        };
+        assert!(bad_reactive.validate().is_err());
+
+        let bad_proactive = TriggerSpec::Proactive {
+            after_event_prefix: String::new(),
+            expect_event_prefix: "ok".to_string(),
+            resource_kind: None,
+            within_ms: 1000,
+        };
+        assert!(bad_proactive.validate().is_err());
+    }
+
+    #[test]
+    fn action_spec_and_event_filter_serde_roundtrip() {
+        let dep_id = DeploymentId::new();
+        let actions = vec![
+            ActionSpec::TriggerDeployment {
+                deployment_id: dep_id,
+                parameters: json!({ "retry": true }),
+                name_prefix: Some("auto".to_string()),
+            },
+            ActionSpec::CancelFlowRun {
+                flow_run_id: None,
+                reason: Some("sla exceeded".to_string()),
+            },
+            ActionSpec::Webhook {
+                url: "http://127.0.0.1:8080/hook".to_string(),
+                headers: HashMap::from([("x-token".to_string(), "abc".to_string())]),
+            },
+            ActionSpec::LogAlert {
+                level: "warn".to_string(),
+                message: "threshold reached".to_string(),
+            },
+        ];
+
+        let encoded = serde_json::to_string(&actions).expect("serialize actions");
+        let decoded: Vec<ActionSpec> = serde_json::from_str(&encoded).expect("deserialize actions");
+        assert_eq!(decoded, actions);
+
+        let filter = EventFilter {
+            name_prefix: Some("custom.".to_string()),
+            resource_kind: Some("order".to_string()),
+            resource_id: Some("ord-1".to_string()),
+            occurred_after: None,
+            occurred_before: None,
+        };
+        let encoded_filter = serde_json::to_string(&filter).expect("serialize filter");
+        let decoded_filter: EventFilter =
+            serde_json::from_str(&encoded_filter).expect("deserialize filter");
+        assert_eq!(decoded_filter, filter);
+    }
 }

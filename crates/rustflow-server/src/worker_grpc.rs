@@ -4,16 +4,22 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustflow_core::{ApplyFlowRunState, FlowRunId, RegisterWorker, RunState, WorkerId, now_utc};
+use rustflow_core::{
+    ApplyFlowRunState, Event, EventId, FlowRunId, RegisterWorker, RunState, StateType, WorkerId,
+    now_utc,
+};
+use rustflow_events::EventIngestor;
 use rustflow_proto::convert::datetime_to_proto;
 use rustflow_proto::v1;
 use rustflow_proto::v1::worker_service_server::WorkerService;
 use rustflow_storage::StorageBackend;
+use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 use crate::grpc::{flow_run_to_proto, map_err_to_status};
+use crate::metrics::MetricsRegistry;
 use crate::work_hub::WorkNotifyHub;
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
@@ -24,12 +30,56 @@ const STREAM_PULL_FALLBACK_INTERVAL: Duration = Duration::from_millis(250);
 pub struct WorkerGrpcService {
     storage: Arc<dyn StorageBackend>,
     work_hub: Arc<WorkNotifyHub>,
+    events: Option<Arc<EventIngestor>>,
+    metrics: Option<Arc<MetricsRegistry>>,
 }
 
 impl WorkerGrpcService {
     #[must_use]
     pub fn new(storage: Arc<dyn StorageBackend>, work_hub: Arc<WorkNotifyHub>) -> Self {
-        Self { storage, work_hub }
+        Self {
+            storage,
+            work_hub,
+            events: None,
+            metrics: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_events(mut self, events: Arc<EventIngestor>) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<MetricsRegistry>) -> Self {
+        self.metrics = Some(metrics);
+        self
+    }
+
+    async fn emit_event(
+        &self,
+        name: String,
+        resource_id: String,
+        resource_kind: &str,
+        payload: serde_json::Value,
+    ) {
+        let Some(ref ingestor) = self.events else {
+            return;
+        };
+        let now = now_utc();
+        let event = Event {
+            id: EventId::new(),
+            name,
+            resource_id,
+            resource_kind: resource_kind.to_string(),
+            payload,
+            occurred_at: now,
+            received_at: now,
+        };
+        if let Err(err) = ingestor.ingest(event).await {
+            tracing::warn!(error = %err, "failed to emit worker domain event");
+        }
     }
 }
 
@@ -238,10 +288,23 @@ impl WorkerService for WorkerGrpcService {
                             flow_run_id,
                             expected_version: run.version,
                             state: crashed,
-                            reason: Some(req.message),
+                            reason: Some(req.message.clone()),
                         })
                         .await
                         .map_err(map_err_to_status)?;
+                    if let Some(ref metrics) = self.metrics {
+                        metrics.inc_flow_run_state(StateType::Crashed);
+                    }
+                    self.emit_event(
+                        "rustflow.flow-run.crashed".to_string(),
+                        flow_run_id.to_string(),
+                        "flow_run",
+                        json!({
+                            "worker_id": req.worker_id,
+                            "message": req.message,
+                        }),
+                    )
+                    .await;
                 }
             }
             "process_started" | "process_exited" => {
@@ -252,6 +315,16 @@ impl WorkerService for WorkerGrpcService {
                     message = %req.message,
                     "worker infrastructure event recorded"
                 );
+                self.emit_event(
+                    format!("rustflow.worker.{}", req.event_kind),
+                    flow_run_id.to_string(),
+                    "flow_run",
+                    json!({
+                        "worker_id": req.worker_id,
+                        "message": req.message,
+                    }),
+                )
+                .await;
             }
             other => {
                 tracing::debug!(

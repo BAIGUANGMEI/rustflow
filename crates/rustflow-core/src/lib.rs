@@ -17,11 +17,11 @@ pub use id::{
     StateTransitionId, TaskRunId, WorkPoolId, WorkerId,
 };
 pub use model::{
-    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, Automation,
-    ConcurrencyLease, ConcurrencyLimit, CreateFlowRun, CreateTaskRun, Deployment, Event, Flow,
-    FlowRun, FlowRunFilter, LogEntry, Pagination, ReapLeasesSummary, RegisterWorker, Schedule,
-    TaskRun, UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPool,
-    Worker,
+    AcquireLeaseOutcome, AcquireLeaseRequest, ActionSpec, ApplyFlowRunState, ApplyTaskRunState,
+    Automation, AutomationBucket, ConcurrencyLease, ConcurrencyLimit, CreateFlowRun, CreateTaskRun,
+    Deployment, Event, EventFilter, Flow, FlowRun, FlowRunFilter, LogEntry, Pagination,
+    ReapLeasesSummary, RegisterWorker, Schedule, TaskRun, TriggerSpec, UpsertAutomation,
+    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPool, Worker,
 };
 pub use state::{RunKind, RunState, StateTransition, StateType, TransitionDecision};
 pub use time::{now_utc, truncate_micros};

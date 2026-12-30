@@ -234,6 +234,23 @@ impl OrchestrationService for OrchestrationGrpcService {
             self.work_hub.notify_pool(pool_id);
         }
 
+        if let Some(metrics) = self.coordinator.metrics() {
+            metrics.inc_flow_runs_created();
+        }
+        self.coordinator
+            .emit_domain_event(
+                format!("rustflow.flow-run.{}", run.state_type.as_str()),
+                run.id.to_string(),
+                "flow_run",
+                serde_json::json!({
+                    "flow_id": run.flow_id,
+                    "name": run.name,
+                    "state_type": run.state_type,
+                    "version": run.version,
+                }),
+            )
+            .await;
+
         Ok(Response::new(flow_run_to_proto(run)))
     }
 
@@ -323,6 +340,10 @@ impl OrchestrationService for OrchestrationGrpcService {
             })
             .await
             .map_err(map_err_to_status)?;
+
+        if let Some(metrics) = self.coordinator.metrics() {
+            metrics.inc_task_runs_created();
+        }
 
         Ok(Response::new(task_run_to_proto(task)))
     }

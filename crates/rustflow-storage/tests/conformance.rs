@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use chrono::Duration;
 use rustflow_core::{
-    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, CreateFlowRun,
-    CreateTaskRun, FlowId, FlowRunFilter, FlowRunId, LogEntry, Pagination, RegisterWorker, RunKind,
-    RunState, RustflowError, Schedule, StateType, TaskRunId, UpsertConcurrencyLimit,
-    UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPoolId, now_utc,
+    AcquireLeaseOutcome, AcquireLeaseRequest, ActionSpec, ApplyFlowRunState, ApplyTaskRunState,
+    AutomationBucket, AutomationId, CreateFlowRun, CreateTaskRun, Event, EventFilter, EventId,
+    FlowId, FlowRunFilter, FlowRunId, LogEntry, Pagination, RegisterWorker, RunKind, RunState,
+    RustflowError, Schedule, StateType, TaskRunId, TriggerSpec, UpsertAutomation,
+    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPoolId, now_utc,
 };
 use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend};
 use serde_json::json;
@@ -35,7 +36,8 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_lease_renewal_and_expiration_reaping(backend.clone()).await;
     conformance_atomic_work_claiming_no_duplicates(backend.clone()).await;
     conformance_logs_batch_and_task_cache_lookup(backend.clone()).await;
-    conformance_deployments_and_workers_lifecycle(backend).await;
+    conformance_deployments_and_workers_lifecycle(backend.clone()).await;
+    conformance_events_and_automations_buckets(backend).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
@@ -999,6 +1001,225 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
         .expect("fresh exists");
     assert_eq!(stale_after.status, "offline");
     assert_eq!(fresh_after.status, "online");
+}
+
+async fn conformance_events_and_automations_buckets(backend: Arc<dyn StorageBackend>) {
+    let t0 = now_utc();
+    let e1 = Event {
+        id: EventId::new(),
+        name: "rustflow.flow_run.failed".to_string(),
+        resource_id: "run-a".to_string(),
+        resource_kind: "flow_run".to_string(),
+        payload: json!({ "attempt": 1 }),
+        occurred_at: t0,
+        received_at: t0,
+    };
+    let e2 = Event {
+        id: EventId::new(),
+        name: "rustflow.flow_run.completed".to_string(),
+        resource_id: "run-b".to_string(),
+        resource_kind: "flow_run".to_string(),
+        payload: json!({ "attempt": 1 }),
+        occurred_at: t0 + Duration::milliseconds(50),
+        received_at: t0 + Duration::milliseconds(50),
+    };
+    // Contains underscore to verify LIKE metacharacter escaping matches literally.
+    let e3 = Event {
+        id: EventId::new(),
+        name: "rustflow.flowXrun.failed".to_string(),
+        resource_id: "run-c".to_string(),
+        resource_kind: "flow_run".to_string(),
+        payload: json!({}),
+        occurred_at: t0 + Duration::milliseconds(100),
+        received_at: t0 + Duration::milliseconds(100),
+    };
+
+    assert_eq!(backend.events().insert_events_batch(&[]).await.unwrap(), 0);
+    let inserted = backend
+        .events()
+        .insert_events_batch(&[e1.clone(), e2.clone(), e3.clone()])
+        .await
+        .expect("insert events batch");
+    assert_eq!(inserted, 3);
+
+    let failed_events = backend
+        .events()
+        .list_events(
+            &EventFilter {
+                name_prefix: Some("rustflow.flow_run.".to_string()),
+                resource_kind: Some("flow_run".to_string()),
+                occurred_after: Some(t0),
+                occurred_before: Some(t0 + Duration::milliseconds(100)),
+                ..EventFilter::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("filter events");
+    let names: Vec<&str> = failed_events.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["rustflow.flow_run.completed", "rustflow.flow_run.failed"]
+    );
+
+    let by_resource = backend
+        .events()
+        .list_events(
+            &EventFilter {
+                resource_id: Some("run-c".to_string()),
+                ..EventFilter::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("filter by resource_id");
+    assert_eq!(by_resource.len(), 1);
+    assert_eq!(by_resource[0].id, e3.id);
+
+    // Automation upsert, lookup, enable/disable toggle.
+    let trigger = TriggerSpec::Proactive {
+        after_event_prefix: "rustflow.flow_run.running".to_string(),
+        expect_event_prefix: "rustflow.flow_run.completed".to_string(),
+        resource_kind: Some("flow_run".to_string()),
+        within_ms: 5_000,
+    };
+    let actions = vec![ActionSpec::LogAlert {
+        level: "warn".to_string(),
+        message: "sla breach".to_string(),
+    }];
+
+    let auto1 = backend
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "sla-watch".to_string(),
+            enabled: true,
+            trigger: trigger.clone(),
+            actions: actions.clone(),
+        })
+        .await
+        .expect("insert automation");
+    assert!(auto1.enabled);
+
+    let fetched = backend
+        .automations()
+        .get_automation(auto1.id)
+        .await
+        .expect("get automation");
+    assert_eq!(fetched.name, "sla-watch");
+
+    let missing = backend
+        .automations()
+        .get_automation(AutomationId::new())
+        .await;
+    assert!(matches!(missing, Err(RustflowError::NotFound { .. })));
+
+    let enabled = backend
+        .automations()
+        .list_enabled_automations()
+        .await
+        .expect("list enabled");
+    assert!(enabled.iter().any(|a| a.id == auto1.id));
+
+    let auto1_disabled = backend
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "sla-watch".to_string(),
+            enabled: false,
+            trigger,
+            actions,
+        })
+        .await
+        .expect("disable automation");
+    assert_eq!(auto1_disabled.id, auto1.id);
+    assert!(!auto1_disabled.enabled);
+
+    let enabled_after = backend
+        .automations()
+        .list_enabled_automations()
+        .await
+        .expect("list enabled after disable");
+    assert!(!enabled_after.iter().any(|a| a.id == auto1.id));
+
+    // Bucket upsert, pending prefix scan, atomic mark_bucket_triggered, delete.
+    let bucket_proactive = AutomationBucket {
+        automation_id: auto1.id,
+        bucket_key: "proactive:run-1".to_string(),
+        count: 1,
+        window_start: t0,
+        window_end: t0 + Duration::seconds(5),
+        triggered_at: None,
+    };
+    let bucket_reactive = AutomationBucket {
+        automation_id: auto1.id,
+        bucket_key: "reactive:global".to_string(),
+        count: 2,
+        window_start: t0,
+        window_end: t0 + Duration::seconds(10),
+        triggered_at: None,
+    };
+    backend
+        .automations()
+        .upsert_bucket(&bucket_proactive)
+        .await
+        .expect("upsert proactive bucket");
+    backend
+        .automations()
+        .upsert_bucket(&bucket_reactive)
+        .await
+        .expect("upsert reactive bucket");
+
+    let pending = backend
+        .automations()
+        .list_pending_buckets("proactive:")
+        .await
+        .expect("list pending proactive buckets");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].bucket_key, "proactive:run-1");
+
+    assert!(
+        backend
+            .automations()
+            .mark_bucket_triggered(auto1.id, "proactive:run-1", t0 + Duration::seconds(6))
+            .await
+            .expect("first trigger mark wins")
+    );
+    assert!(
+        !backend
+            .automations()
+            .mark_bucket_triggered(auto1.id, "proactive:run-1", t0 + Duration::seconds(7))
+            .await
+            .expect("second trigger mark is no-op")
+    );
+
+    let pending_after_mark = backend
+        .automations()
+        .list_pending_buckets("proactive:")
+        .await
+        .expect("pending after trigger");
+    assert!(pending_after_mark.is_empty());
+
+    let loaded = backend
+        .automations()
+        .get_bucket(auto1.id, "proactive:run-1")
+        .await
+        .expect("get triggered bucket")
+        .expect("bucket exists");
+    assert!(loaded.triggered_at.is_some());
+
+    assert!(
+        backend
+            .automations()
+            .delete_bucket(auto1.id, "proactive:run-1")
+            .await
+            .expect("delete existing bucket")
+    );
+    assert!(
+        !backend
+            .automations()
+            .delete_bucket(auto1.id, "proactive:run-1")
+            .await
+            .expect("delete missing bucket")
+    );
 }
 
 #[tokio::test]

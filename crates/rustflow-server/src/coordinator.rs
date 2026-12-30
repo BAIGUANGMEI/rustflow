@@ -4,16 +4,19 @@
 use std::sync::Arc;
 
 use rustflow_core::{
-    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, FlowRun,
-    FlowRunId, LeaseId, Result, RunKind, RunState, RustflowError, StateType, TaskRunId,
+    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, Event, EventId,
+    FlowRun, FlowRunId, LeaseId, Result, RunKind, RunState, RustflowError, StateType, TaskRunId,
     TransitionDecision, now_utc,
 };
+use rustflow_events::EventIngestor;
 use rustflow_orchestration::{LeaseCheckResult, RetryPolicy, RulePipeline, TransitionContext};
 use rustflow_proto::convert::datetime_to_proto;
 use rustflow_proto::v1;
 use rustflow_storage::StorageBackend;
+use serde_json::json;
 use uuid::Uuid;
 
+use crate::metrics::MetricsRegistry;
 use crate::signals::SignalHub;
 
 const DEFAULT_RETRY_DELAY_MS: u64 = 1_000;
@@ -28,6 +31,8 @@ pub struct OrchestrationCoordinator {
     storage: Arc<dyn StorageBackend>,
     pipeline: Arc<RulePipeline>,
     signals: Arc<SignalHub>,
+    events: Option<Arc<EventIngestor>>,
+    metrics: Option<Arc<MetricsRegistry>>,
 }
 
 struct ConcurrencySpec {
@@ -104,7 +109,21 @@ impl OrchestrationCoordinator {
             storage,
             pipeline,
             signals,
+            events: None,
+            metrics: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_events(mut self, events: Arc<EventIngestor>) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<MetricsRegistry>) -> Self {
+        self.metrics = Some(metrics);
+        self
     }
 
     #[must_use]
@@ -115,6 +134,36 @@ impl OrchestrationCoordinator {
     #[must_use]
     pub fn signals(&self) -> &Arc<SignalHub> {
         &self.signals
+    }
+
+    #[must_use]
+    pub fn metrics(&self) -> Option<&Arc<MetricsRegistry>> {
+        self.metrics.as_ref()
+    }
+
+    pub async fn emit_domain_event(
+        &self,
+        name: String,
+        resource_id: String,
+        resource_kind: &str,
+        payload: serde_json::Value,
+    ) {
+        let Some(ref ingestor) = self.events else {
+            return;
+        };
+        let now = now_utc();
+        let event = Event {
+            id: EventId::new(),
+            name,
+            resource_id,
+            resource_kind: resource_kind.to_string(),
+            payload,
+            occurred_at: now,
+            received_at: now,
+        };
+        if let Err(err) = ingestor.ingest(event).await {
+            tracing::warn!(error = %err, "failed to emit domain event");
+        }
     }
 
     async fn try_acquire_concurrency(
@@ -267,6 +316,23 @@ impl OrchestrationCoordinator {
             );
         }
 
+        if let Some(ref metrics) = self.metrics {
+            metrics.inc_flow_run_state(updated.state_type);
+        }
+        self.emit_domain_event(
+            format!("rustflow.flow-run.{}", updated.state_type.as_str()),
+            flow_run_id.to_string(),
+            "flow_run",
+            json!({
+                "flow_id": updated.flow_id,
+                "state_type": updated.state_type,
+                "state_name": updated.state_name,
+                "message": updated.state_message,
+                "version": updated.version,
+            }),
+        )
+        .await;
+
         Ok((outcome.decision, updated.version))
     }
 
@@ -379,6 +445,23 @@ impl OrchestrationCoordinator {
             }
         };
 
+        if let Some(ref metrics) = self.metrics {
+            metrics.inc_task_run_state(updated.state_type);
+        }
+        self.emit_domain_event(
+            format!("rustflow.task-run.{}", updated.state_type.as_str()),
+            task_run_id.to_string(),
+            "task_run",
+            json!({
+                "flow_run_id": updated.flow_run_id,
+                "task_key": updated.task_key,
+                "state_type": updated.state_type,
+                "attempt": updated.attempt,
+                "version": updated.version,
+            }),
+        )
+        .await;
+
         Ok((outcome.decision, updated.version))
     }
 
@@ -405,6 +488,17 @@ impl OrchestrationCoordinator {
             .await?;
 
         self.emit_cancel_signal(flow_run_id, &reason);
+        self.emit_domain_event(
+            "rustflow.flow-run.cancelling".to_string(),
+            flow_run_id.to_string(),
+            "flow_run",
+            json!({
+                "flow_id": updated.flow_id,
+                "reason": reason,
+                "version": updated.version,
+            }),
+        )
+        .await;
         Ok(updated)
     }
 }

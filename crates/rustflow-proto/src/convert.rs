@@ -1,9 +1,12 @@
 //! Lossless conversions between `rustflow_core` domain types and `rustflow_proto::v1`.
 
+use std::str::FromStr;
+
 use chrono::{DateTime, Utc};
 use prost_types::Timestamp;
 use rustflow_core::{
-    Result, RunState, RustflowError, StateType, TransitionDecision, truncate_micros,
+    Event, EventId, Result, RunState, RustflowError, StateType, TransitionDecision, now_utc,
+    truncate_micros,
 };
 
 use crate::v1;
@@ -207,6 +210,66 @@ impl TryFrom<v1::TransitionDecision> for TransitionDecision {
     }
 }
 
+impl From<Event> for v1::EventMessage {
+    fn from(value: Event) -> Self {
+        let payload_json =
+            serde_json::to_string(&value.payload).unwrap_or_else(|_| "{}".to_string());
+        Self {
+            id: value.id.to_string(),
+            name: value.name,
+            resource_id: value.resource_id,
+            resource_kind: value.resource_kind,
+            payload_json,
+            occurred_at: Some(datetime_to_proto(value.occurred_at)),
+            received_at: Some(datetime_to_proto(value.received_at)),
+        }
+    }
+}
+
+impl TryFrom<v1::EventMessage> for Event {
+    type Error = RustflowError;
+
+    fn try_from(value: v1::EventMessage) -> Result<Self> {
+        let id = if value.id.trim().is_empty() {
+            EventId::new()
+        } else {
+            EventId::from_str(&value.id)
+                .map_err(|err| RustflowError::InvalidInput(format!("invalid event.id: {err}")))?
+        };
+        if value.name.trim().is_empty() {
+            return Err(RustflowError::InvalidInput(
+                "event.name must not be empty".to_string(),
+            ));
+        }
+        let payload: serde_json::Value = if value.payload_json.trim().is_empty() {
+            serde_json::Value::Object(serde_json::Map::new())
+        } else {
+            serde_json::from_str(&value.payload_json).map_err(|err| {
+                RustflowError::Serialization(format!("invalid EventMessage.payload_json: {err}"))
+            })?
+        };
+        let now = now_utc();
+        let occurred_at = match value.occurred_at {
+            Some(ts) => proto_to_datetime(ts)?,
+            None => now,
+        };
+        let received_at = match value.received_at {
+            Some(ts) => proto_to_datetime(ts)?,
+            None => now,
+        };
+
+        Ok(Self {
+            id,
+            name: value.name,
+            resource_id: value.resource_id,
+            resource_kind: value.resource_kind,
+            payload,
+            occurred_at,
+            received_at,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +350,62 @@ mod tests {
             nanos: 2_000_000_000,
         };
         assert!(proto_to_datetime(bad_ts).is_err());
+    }
+
+    #[test]
+    fn event_round_trips_and_rejects_invalid_inputs() {
+        let ts = now_utc();
+        let original = Event {
+            id: EventId::new(),
+            name: "rustflow.flow-run.completed".to_string(),
+            resource_id: "run-1".to_string(),
+            resource_kind: "flow_run".to_string(),
+            payload: json!({ "exit_code": 0, "tags": ["prod"] }),
+            occurred_at: ts,
+            received_at: ts,
+        };
+        let proto: v1::EventMessage = original.clone().into();
+        let back = Event::try_from(proto).expect("round-trip event");
+        assert_eq!(back, original);
+
+        let empty_id_event = Event::try_from(v1::EventMessage {
+            id: String::new(),
+            name: "custom.ping".to_string(),
+            resource_id: "svc-1".to_string(),
+            resource_kind: "service".to_string(),
+            payload_json: String::new(),
+            occurred_at: None,
+            received_at: None,
+        })
+        .expect("empty id generates new id");
+        assert_eq!(empty_id_event.payload, json!({}));
+
+        let bad_payload = v1::EventMessage {
+            id: String::new(),
+            name: "custom.bad".to_string(),
+            resource_id: "r".to_string(),
+            resource_kind: "k".to_string(),
+            payload_json: "{invalid".to_string(),
+            occurred_at: None,
+            received_at: None,
+        };
+        assert!(matches!(
+            Event::try_from(bad_payload),
+            Err(RustflowError::Serialization(_))
+        ));
+
+        let empty_name = v1::EventMessage {
+            id: String::new(),
+            name: "   ".to_string(),
+            resource_id: "r".to_string(),
+            resource_kind: "k".to_string(),
+            payload_json: "{}".to_string(),
+            occurred_at: None,
+            received_at: None,
+        };
+        assert!(matches!(
+            Event::try_from(empty_name),
+            Err(RustflowError::InvalidInput(_))
+        ));
     }
 }

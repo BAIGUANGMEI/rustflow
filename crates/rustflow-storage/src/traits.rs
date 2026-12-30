@@ -3,12 +3,12 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
-    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState,
-    ConcurrencyLease, ConcurrencyLimit, CreateFlowRun, CreateTaskRun, Deployment, DeploymentId,
-    Flow, FlowId, FlowRun, FlowRunFilter, FlowRunId, LeaseId, LogEntry, Pagination,
-    ReapLeasesSummary, RegisterWorker, Result, RunKind, StateTransition, TaskRun, TaskRunId,
-    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPool, WorkPoolId,
-    Worker, WorkerId,
+    AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, Automation,
+    AutomationBucket, AutomationId, ConcurrencyLease, ConcurrencyLimit, CreateFlowRun,
+    CreateTaskRun, Deployment, DeploymentId, Event, EventFilter, Flow, FlowId, FlowRun,
+    FlowRunFilter, FlowRunId, LeaseId, LogEntry, Pagination, ReapLeasesSummary, RegisterWorker,
+    Result, RunKind, StateTransition, TaskRun, TaskRunId, UpsertAutomation, UpsertConcurrencyLimit,
+    UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPool, WorkPoolId, Worker, WorkerId,
 };
 use uuid::Uuid;
 
@@ -47,6 +47,12 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
 
     /// Worker registration & heartbeat repository.
     fn workers(&self) -> &dyn WorkerRepo;
+
+    /// Domain event repository.
+    fn events(&self) -> &dyn EventRepo;
+
+    /// Automation rules and sliding-window/proactive bucket repository.
+    fn automations(&self) -> &dyn AutomationRepo;
 }
 
 /// Flow definition persistence.
@@ -230,4 +236,56 @@ pub trait LeaseRepo: Send + Sync {
 
     /// Reaps all leases with `expires_at <= now` and restores their slots to the parent limits.
     async fn reap_expired_leases(&self, now: DateTime<Utc>) -> Result<ReapLeasesSummary>;
+}
+
+/// Domain event persistence and dynamic querying.
+#[async_trait]
+pub trait EventRepo: Send + Sync {
+    /// Persists a batch of domain events inside a single transaction.
+    async fn insert_events_batch(&self, events: &[Event]) -> Result<u64>;
+
+    /// Lists events matching dynamic filter criteria ordered by `occurred_at DESC, id DESC`.
+    async fn list_events(&self, filter: &EventFilter, pagination: Pagination)
+    -> Result<Vec<Event>>;
+}
+
+/// Automation rule definitions and durable reactive/proactive bucket state.
+#[async_trait]
+pub trait AutomationRepo: Send + Sync {
+    /// Creates or updates an automation rule keyed by `name`.
+    async fn upsert_automation(&self, cmd: UpsertAutomation) -> Result<Automation>;
+
+    /// Retrieves an automation rule by its primary identifier.
+    async fn get_automation(&self, id: AutomationId) -> Result<Automation>;
+
+    /// Lists automation rules ordered by creation time.
+    async fn list_automations(&self, pagination: Pagination) -> Result<Vec<Automation>>;
+
+    /// Lists all currently enabled automation rules.
+    async fn list_enabled_automations(&self) -> Result<Vec<Automation>>;
+
+    /// Retrieves a specific bucket state for `(automation_id, bucket_key)`.
+    async fn get_bucket(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+    ) -> Result<Option<AutomationBucket>>;
+
+    /// Inserts or updates a bucket keyed by `(automation_id, bucket_key)`.
+    async fn upsert_bucket(&self, bucket: &AutomationBucket) -> Result<AutomationBucket>;
+
+    /// Atomically marks an unfired bucket as triggered. Returns `Ok(true)` only for the
+    /// single caller that transitioned `triggered_at` from `NULL` to `triggered_at`.
+    async fn mark_bucket_triggered(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        triggered_at: DateTime<Utc>,
+    ) -> Result<bool>;
+
+    /// Deletes a bucket keyed by `(automation_id, bucket_key)`.
+    async fn delete_bucket(&self, automation_id: AutomationId, bucket_key: &str) -> Result<bool>;
+
+    /// Lists unfired buckets whose `bucket_key` starts with `key_prefix`, ordered by `window_end ASC`.
+    async fn list_pending_buckets(&self, key_prefix: &str) -> Result<Vec<AutomationBucket>>;
 }

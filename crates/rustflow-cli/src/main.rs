@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use rustflow_core::{LogFormat, ObservabilityConfig, Result, RustflowConfig, RustflowError};
+use rustflow_messaging::open_broker;
 use rustflow_server::ServerState;
 use rustflow_storage::open_storage;
-use rustflow_worker::{ProcessDriver, RustflowWorker, WorkerConfig};
+use rustflow_worker::{InfraDriver, ProcessDriver, RustflowWorker, WorkerConfig};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -88,7 +89,7 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum WorkerCommands {
-    /// Connects to a server work pool and executes assignments using `ProcessDriver`.
+    /// Connects to a server work pool and executes assignments using the chosen driver.
     Start {
         /// Target work pool name.
         #[arg(short, long)]
@@ -109,6 +110,14 @@ enum WorkerCommands {
         /// Maximum concurrent job executions.
         #[arg(long, default_value_t = 4)]
         max_concurrent: usize,
+
+        /// Execution driver backend (`process` or `docker`).
+        #[arg(long, default_value = "process")]
+        driver: String,
+
+        /// Default Docker image when using `--driver docker` and template omits `image`.
+        #[arg(long)]
+        default_image: Option<String>,
     },
 }
 
@@ -232,6 +241,7 @@ async fn run() -> Result<()> {
                 init_tracing(&cfg.observability);
 
                 let storage = open_storage(&cfg.storage, true).await?;
+                let broker = open_broker(&cfg.messaging).await?;
                 let bind_addr = format!("{}:{}", cfg.server.host, cfg.server.port);
                 let listener = TcpListener::bind(&bind_addr).await.map_err(|err| {
                     RustflowError::Internal(format!("failed to bind {bind_addr}: {err}"))
@@ -243,7 +253,8 @@ async fn run() -> Result<()> {
                 tracing::info!(
                     %local_addr,
                     backend = storage.backend_name(),
-                    "rustflow server listening (gRPC + HTTP/JSON)"
+                    broker = broker.broker_name(),
+                    "rustflow server listening (gRPC + HTTP/JSON + SSE + Web UI)"
                 );
 
                 let shutdown = CancellationToken::new();
@@ -255,7 +266,12 @@ async fn run() -> Result<()> {
                     }
                 });
 
-                rustflow_server::serve(listener, ServerState::new(storage), shutdown).await
+                rustflow_server::serve(
+                    listener,
+                    ServerState::new(storage).with_broker(broker),
+                    shutdown,
+                )
+                .await
             }
         },
         Commands::Worker { command } => match command {
@@ -264,11 +280,36 @@ async fn run() -> Result<()> {
                 name,
                 api_url,
                 max_concurrent,
+                driver,
+                default_image,
             } => {
                 init_tracing(&ObservabilityConfig::default());
+                let infra_driver: Arc<dyn InfraDriver> = match driver.as_str() {
+                    "process" => Arc::new(ProcessDriver),
+                    "docker" => {
+                        #[cfg(feature = "docker")]
+                        {
+                            Arc::new(rustflow_worker::DockerDriver::connect_local(default_image)?)
+                        }
+                        #[cfg(not(feature = "docker"))]
+                        {
+                            let _ = default_image;
+                            return Err(RustflowError::Config(
+                                "docker driver requires compiling rustflow-worker with the `docker` feature"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(RustflowError::Config(format!(
+                            "unsupported worker driver `{other}` (expected `process` or `docker`)"
+                        )));
+                    }
+                };
+
                 let mut worker_cfg = WorkerConfig::new(api_url, pool, name);
                 worker_cfg.max_concurrent = max_concurrent.max(1);
-                let worker = RustflowWorker::new(worker_cfg, Arc::new(ProcessDriver));
+                let worker = RustflowWorker::new(worker_cfg, infra_driver);
 
                 let shutdown = CancellationToken::new();
                 let signal_token = shutdown.clone();
@@ -284,7 +325,7 @@ async fn run() -> Result<()> {
         },
         Commands::Version => {
             println!(
-                "rustflow {} (backends: sqlite, postgres)",
+                "rustflow {} (storage: sqlite, postgres | brokers: in_memory, redis, nats[opt] | drivers: process, docker)",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(())

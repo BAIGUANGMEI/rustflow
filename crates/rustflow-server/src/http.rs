@@ -1,28 +1,44 @@
 //! Axum HTTP/JSON inspection and control endpoints multiplexed on the same port as gRPC.
 
+use std::convert::Infallible;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::http::{StatusCode, header};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::StreamExt;
 use rustflow_core::{
-    CreateFlowRun, DeploymentId, FlowId, FlowRunFilter, FlowRunId, Pagination, RunKind, RunState,
-    RustflowError, Schedule, StateType, UpsertConcurrencyLimit, UpsertDeployment, UpsertWorkPool,
-    WorkPoolId, now_utc,
+    ActionSpec, CreateFlowRun, DeploymentId, Event, EventFilter, EventId, FlowId, FlowRunFilter,
+    FlowRunId, Pagination, RunKind, RunState, RustflowError, Schedule, StateType, TriggerSpec,
+    UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment, UpsertWorkPool, WorkPoolId,
+    now_utc,
 };
+use rustflow_events::EventIngestor;
+use rustflow_messaging::EventBroker;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 
 use crate::coordinator::OrchestrationCoordinator;
+use crate::metrics::MetricsRegistry;
 use crate::work_hub::WorkNotifyHub;
+
+const EMBEDDED_UI_HTML: &str = include_str!("ui/index.html");
+const SSE_BUFFER: usize = 128;
 
 #[derive(Clone, Debug)]
 pub(crate) struct HttpState {
     pub(crate) coordinator: OrchestrationCoordinator,
     pub(crate) work_hub: Arc<WorkNotifyHub>,
+    pub(crate) broker: Arc<dyn EventBroker>,
+    pub(crate) events: Arc<EventIngestor>,
+    pub(crate) metrics: Arc<MetricsRegistry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +102,30 @@ struct TriggerDeploymentRequest {
     name: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ListEventsQuery {
+    name_prefix: Option<String>,
+    resource_kind: Option<String>,
+    resource_id: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EventStreamQuery {
+    name_prefix: Option<String>,
+    resource_kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertAutomationRequest {
+    name: String,
+    #[serde(default = "default_active")]
+    enabled: bool,
+    trigger: TriggerSpec,
+    actions: Vec<ActionSpec>,
+}
+
 fn default_empty_obj() -> serde_json::Value {
     serde_json::Value::Object(serde_json::Map::new())
 }
@@ -105,21 +145,30 @@ fn error_response(err: RustflowError) -> Response {
     (status, Json(json!({ "error": err.to_string() }))).into_response()
 }
 
-/// Builds the HTTP/JSON inspection router.
+/// Builds the HTTP/JSON inspection, SSE, Prometheus, webhook, and embedded UI router.
 ///
 /// NOTE: intentionally defines NO `.fallback(...)` so it can be merged cleanly
 /// with Tonic's `Routes::into_axum_router()` on a single TCP port.
 pub(crate) fn build_http_router(
     coordinator: OrchestrationCoordinator,
     work_hub: Arc<WorkNotifyHub>,
+    broker: Arc<dyn EventBroker>,
+    events: Arc<EventIngestor>,
+    metrics: Arc<MetricsRegistry>,
 ) -> Router {
     let state = HttpState {
         coordinator,
         work_hub,
+        broker,
+        events,
+        metrics,
     };
     Router::new()
+        .route("/", get(index_html))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/metrics", get(prometheus_metrics))
+        .route("/api/v1/stats", get(get_stats))
         .route("/api/v1/flows", get(list_flows))
         .route("/api/v1/flow-runs", get(list_flow_runs))
         .route("/api/v1/flow-runs/{id}", get(get_flow_run))
@@ -140,7 +189,40 @@ pub(crate) fn build_http_router(
             get(list_deployments).post(upsert_deployment),
         )
         .route("/api/v1/deployments/{id}/run", post(trigger_deployment))
+        .route("/api/v1/events", get(list_events))
+        .route("/api/v1/events/stream", get(stream_events))
+        .route(
+            "/api/v1/automations",
+            get(list_automations).post(upsert_automation),
+        )
+        .route("/webhooks/{slug}", post(receive_webhook))
         .with_state(state)
+}
+
+async fn index_html() -> Html<&'static str> {
+    Html(EMBEDDED_UI_HTML)
+}
+
+async fn prometheus_metrics(State(state): State<HttpState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        state.metrics.render_prometheus(),
+    )
+}
+
+async fn get_stats(State(state): State<HttpState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "storage_backend": state.coordinator.storage().backend_name(),
+            "messaging_broker": state.broker.broker_name(),
+            "metrics": state.metrics.snapshot(),
+        })),
+    )
 }
 
 async fn healthz() -> impl IntoResponse {
@@ -527,7 +609,173 @@ async fn trigger_deployment(
             if let Some(pool_id) = run.work_pool_id {
                 state.work_hub.notify_pool(pool_id);
             }
+            state.metrics.inc_flow_runs_created();
+            state
+                .coordinator
+                .emit_domain_event(
+                    format!("rustflow.flow-run.{}", run.state_type.as_str()),
+                    run.id.to_string(),
+                    "flow_run",
+                    json!({
+                        "flow_id": run.flow_id,
+                        "deployment_id": run.deployment_id,
+                        "name": run.name,
+                        "state_type": run.state_type,
+                    }),
+                )
+                .await;
             (StatusCode::CREATED, Json(json!({ "flow_run": run }))).into_response()
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+async fn list_events(State(state): State<HttpState>, Query(q): Query<ListEventsQuery>) -> Response {
+    let filter = EventFilter {
+        name_prefix: q.name_prefix,
+        resource_kind: q.resource_kind,
+        resource_id: q.resource_id,
+        occurred_after: None,
+        occurred_before: None,
+    };
+    let pagination = Pagination::new(q.limit.unwrap_or(100), q.offset.unwrap_or(0));
+    match state
+        .coordinator
+        .storage()
+        .events()
+        .list_events(&filter, pagination)
+        .await
+    {
+        Ok(events) => (StatusCode::OK, Json(json!({ "events": events }))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn stream_events(
+    State(state): State<HttpState>,
+    Query(q): Query<EventStreamQuery>,
+) -> Response {
+    let mut sub = match state.broker.subscribe().await {
+        Ok(s) => s,
+        Err(err) => return error_response(err),
+    };
+
+    let (tx, rx) = mpsc::channel::<Result<SseEvent, Infallible>>(SSE_BUFFER);
+    let name_prefix = q.name_prefix;
+    let resource_kind = q.resource_kind;
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = tx.closed() => break,
+                maybe_event = sub.next() => {
+                    match maybe_event {
+                        Some(event) => {
+                            if let Some(ref prefix) = name_prefix
+                                && !prefix.is_empty()
+                                && prefix != "*"
+                                && !event.name.starts_with(prefix)
+                            {
+                                continue;
+                            }
+                            if let Some(ref kind) = resource_kind
+                                && !kind.is_empty()
+                                && &event.resource_kind != kind
+                            {
+                                continue;
+                            }
+                            if let Ok(data) = serde_json::to_string(&event) {
+                                // Emit default `message` event so browser `EventSource.onmessage`
+                                // receives all dynamic event names without pre-registration.
+                                let sse = SseEvent::default().id(event.id.to_string()).data(data);
+                                if tx.send(Ok(sse)).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    });
+
+    let stream = ReceiverStream::new(rx);
+    Sse::new(stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("ping"),
+        )
+        .into_response()
+}
+
+async fn receive_webhook(
+    State(state): State<HttpState>,
+    Path(slug): Path<String>,
+    body: Option<Json<serde_json::Value>>,
+) -> Response {
+    if slug.trim().is_empty() {
+        return error_response(RustflowError::InvalidInput(
+            "webhook slug must not be empty".to_string(),
+        ));
+    }
+
+    state.metrics.inc_webhook_requests();
+    let now = now_utc();
+    let event = Event {
+        id: EventId::new(),
+        name: format!("rustflow.webhook.{slug}"),
+        resource_id: slug,
+        resource_kind: "webhook".to_string(),
+        payload: body.map_or_else(default_empty_obj, |Json(val)| val),
+        occurred_at: now,
+        received_at: now,
+    };
+
+    match state.events.ingest(event).await {
+        Ok(saved) => (StatusCode::ACCEPTED, Json(json!({ "event": saved }))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn list_automations(
+    State(state): State<HttpState>,
+    Query(q): Query<PaginationQuery>,
+) -> Response {
+    let pagination = Pagination::new(q.limit.unwrap_or(50), q.offset.unwrap_or(0));
+    match state
+        .coordinator
+        .storage()
+        .automations()
+        .list_automations(pagination)
+        .await
+    {
+        Ok(automations) => {
+            (StatusCode::OK, Json(json!({ "automations": automations }))).into_response()
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+async fn upsert_automation(
+    State(state): State<HttpState>,
+    Json(req): Json<UpsertAutomationRequest>,
+) -> Response {
+    match state
+        .coordinator
+        .storage()
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: req.name,
+            enabled: req.enabled,
+            trigger: req.trigger,
+            actions: req.actions,
+        })
+        .await
+    {
+        Ok(automation) => {
+            (StatusCode::OK, Json(json!({ "automation": automation }))).into_response()
         }
         Err(err) => error_response(err),
     }

@@ -1,0 +1,225 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use rustflow_core::{
+    Automation, AutomationBucket, AutomationId, Pagination, Result, RustflowError,
+    UpsertAutomation, now_utc,
+};
+use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
+
+use super::SqliteStorage;
+use super::codec::{decode_json, decode_ts, decode_uuid, encode_ts, encode_uuid, map_sqlx_err};
+use crate::query::escape_like_prefix;
+use crate::traits::AutomationRepo;
+
+fn row_to_automation(row: &SqliteRow) -> Result<Automation> {
+    Ok(Automation {
+        id: AutomationId::from_uuid(decode_uuid(&row.get::<String, _>("id"), "automations.id")?),
+        name: row.get("name"),
+        enabled: row.get::<i64, _>("enabled") != 0,
+        trigger_spec: decode_json(
+            &row.get::<String, _>("trigger_spec_json"),
+            "automations.trigger_spec_json",
+        )?,
+        actions_spec: decode_json(
+            &row.get::<String, _>("actions_spec_json"),
+            "automations.actions_spec_json",
+        )?,
+        created_at: decode_ts(row.get("created_at"), "automations.created_at")?,
+        updated_at: decode_ts(row.get("updated_at"), "automations.updated_at")?,
+    })
+}
+
+fn row_to_bucket(row: &SqliteRow) -> Result<AutomationBucket> {
+    let triggered_raw: Option<i64> = row.get("triggered_at");
+    Ok(AutomationBucket {
+        automation_id: AutomationId::from_uuid(decode_uuid(
+            &row.get::<String, _>("automation_id"),
+            "automation_buckets.automation_id",
+        )?),
+        bucket_key: row.get("bucket_key"),
+        count: row.get("count"),
+        window_start: decode_ts(row.get("window_start"), "automation_buckets.window_start")?,
+        window_end: decode_ts(row.get("window_end"), "automation_buckets.window_end")?,
+        triggered_at: triggered_raw
+            .map(|v| decode_ts(v, "automation_buckets.triggered_at"))
+            .transpose()?,
+    })
+}
+
+#[async_trait]
+impl AutomationRepo for SqliteStorage {
+    async fn upsert_automation(&self, cmd: UpsertAutomation) -> Result<Automation> {
+        if cmd.name.trim().is_empty() {
+            return Err(RustflowError::InvalidInput(
+                "automation name must not be empty".to_string(),
+            ));
+        }
+        cmd.trigger.validate()?;
+
+        let trigger_json = serde_json::to_string(&cmd.trigger)
+            .map_err(|err| RustflowError::Serialization(err.to_string()))?;
+        let actions_json = serde_json::to_string(&cmd.actions)
+            .map_err(|err| RustflowError::Serialization(err.to_string()))?;
+        let now = encode_ts(now_utc());
+        let id_str = encode_uuid(AutomationId::new().into_uuid());
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO automations (
+                id, name, enabled, trigger_spec_json, actions_spec_json, created_at, updated_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+            ON CONFLICT (name) DO UPDATE SET
+                enabled = excluded.enabled,
+                trigger_spec_json = excluded.trigger_spec_json,
+                actions_spec_json = excluded.actions_spec_json,
+                updated_at = excluded.updated_at
+            RETURNING id, name, enabled, trigger_spec_json, actions_spec_json, created_at, updated_at
+            "#,
+        )
+        .bind(id_str)
+        .bind(&cmd.name)
+        .bind(i64::from(cmd.enabled))
+        .bind(trigger_json)
+        .bind(actions_json)
+        .bind(now)
+        .fetch_one(self.write_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row_to_automation(&row)
+    }
+
+    async fn get_automation(&self, id: AutomationId) -> Result<Automation> {
+        let row = sqlx::query(
+            "SELECT id, name, enabled, trigger_spec_json, actions_spec_json, created_at, updated_at FROM automations WHERE id = ?1",
+        )
+        .bind(encode_uuid(id.into_uuid()))
+        .fetch_optional(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        match row {
+            Some(row) => row_to_automation(&row),
+            None => Err(RustflowError::NotFound {
+                entity: "automation",
+                id: id.to_string(),
+            }),
+        }
+    }
+
+    async fn list_automations(&self, pagination: Pagination) -> Result<Vec<Automation>> {
+        let rows = sqlx::query(
+            "SELECT id, name, enabled, trigger_spec_json, actions_spec_json, created_at, updated_at FROM automations ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
+        )
+        .bind(i64::from(pagination.limit))
+        .bind(i64::from(pagination.offset))
+        .fetch_all(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_automation).collect()
+    }
+
+    async fn list_enabled_automations(&self) -> Result<Vec<Automation>> {
+        let rows = sqlx::query(
+            "SELECT id, name, enabled, trigger_spec_json, actions_spec_json, created_at, updated_at FROM automations WHERE enabled = 1 ORDER BY created_at ASC, id ASC",
+        )
+        .fetch_all(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_automation).collect()
+    }
+
+    async fn get_bucket(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+    ) -> Result<Option<AutomationBucket>> {
+        let row = sqlx::query(
+            "SELECT automation_id, bucket_key, count, window_start, window_end, triggered_at FROM automation_buckets WHERE automation_id = ?1 AND bucket_key = ?2",
+        )
+        .bind(encode_uuid(automation_id.into_uuid()))
+        .bind(bucket_key)
+        .fetch_optional(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_bucket).transpose()
+    }
+
+    async fn upsert_bucket(&self, bucket: &AutomationBucket) -> Result<AutomationBucket> {
+        let row = sqlx::query(
+            r#"
+            INSERT INTO automation_buckets (
+                automation_id, bucket_key, count, window_start, window_end, triggered_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT (automation_id, bucket_key) DO UPDATE SET
+                count = excluded.count,
+                window_start = excluded.window_start,
+                window_end = excluded.window_end,
+                triggered_at = excluded.triggered_at
+            RETURNING automation_id, bucket_key, count, window_start, window_end, triggered_at
+            "#,
+        )
+        .bind(encode_uuid(bucket.automation_id.into_uuid()))
+        .bind(&bucket.bucket_key)
+        .bind(bucket.count)
+        .bind(encode_ts(bucket.window_start))
+        .bind(encode_ts(bucket.window_end))
+        .bind(bucket.triggered_at.map(encode_ts))
+        .fetch_one(self.write_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row_to_bucket(&row)
+    }
+
+    async fn mark_bucket_triggered(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        triggered_at: DateTime<Utc>,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE automation_buckets SET triggered_at = ?1 WHERE automation_id = ?2 AND bucket_key = ?3 AND triggered_at IS NULL",
+        )
+        .bind(encode_ts(triggered_at))
+        .bind(encode_uuid(automation_id.into_uuid()))
+        .bind(bucket_key)
+        .execute(self.write_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn delete_bucket(&self, automation_id: AutomationId, bucket_key: &str) -> Result<bool> {
+        let res = sqlx::query(
+            "DELETE FROM automation_buckets WHERE automation_id = ?1 AND bucket_key = ?2",
+        )
+        .bind(encode_uuid(automation_id.into_uuid()))
+        .bind(bucket_key)
+        .execute(self.write_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn list_pending_buckets(&self, key_prefix: &str) -> Result<Vec<AutomationBucket>> {
+        let pattern = escape_like_prefix(key_prefix);
+        let rows = sqlx::query(
+            "SELECT automation_id, bucket_key, count, window_start, window_end, triggered_at FROM automation_buckets WHERE triggered_at IS NULL AND bucket_key LIKE ?1 ESCAPE '\\' ORDER BY window_end ASC",
+        )
+        .bind(pattern)
+        .fetch_all(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_bucket).collect()
+    }
+}

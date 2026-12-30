@@ -5,8 +5,10 @@
 //! `read_only` `read_pool` for queries. In-memory databases (`:memory:`) share a
 //! single-connection pool across reads and writes.
 
+mod automations;
 mod codec;
 mod deployments;
+mod events;
 mod flow_runs;
 mod flows;
 mod leases;
@@ -192,6 +194,14 @@ impl StorageBackend for SqliteStorage {
     }
 
     fn workers(&self) -> &dyn crate::traits::WorkerRepo {
+        self
+    }
+
+    fn events(&self) -> &dyn crate::traits::EventRepo {
+        self
+    }
+
+    fn automations(&self) -> &dyn crate::traits::AutomationRepo {
         self
     }
 }

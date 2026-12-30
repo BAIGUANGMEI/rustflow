@@ -1,0 +1,213 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use rustflow_core::{
+    Automation, AutomationBucket, AutomationId, Pagination, Result, RustflowError,
+    UpsertAutomation, now_utc, truncate_micros,
+};
+use sqlx::Row;
+use sqlx::postgres::PgRow;
+use uuid::Uuid;
+
+use super::{PostgresStorage, map_pg_err};
+use crate::query::escape_like_prefix;
+use crate::traits::AutomationRepo;
+
+fn row_to_automation(row: &PgRow) -> Result<Automation> {
+    Ok(Automation {
+        id: AutomationId::from_uuid(row.get::<Uuid, _>("id")),
+        name: row.get("name"),
+        enabled: row.get("enabled"),
+        trigger_spec: row.get::<serde_json::Value, _>("trigger_spec"),
+        actions_spec: row.get::<serde_json::Value, _>("actions_spec"),
+        created_at: row.get::<DateTime<Utc>, _>("created_at"),
+        updated_at: row.get::<DateTime<Utc>, _>("updated_at"),
+    })
+}
+
+fn row_to_bucket(row: &PgRow) -> Result<AutomationBucket> {
+    Ok(AutomationBucket {
+        automation_id: AutomationId::from_uuid(row.get::<Uuid, _>("automation_id")),
+        bucket_key: row.get("bucket_key"),
+        count: row.get("count"),
+        window_start: row.get::<DateTime<Utc>, _>("window_start"),
+        window_end: row.get::<DateTime<Utc>, _>("window_end"),
+        triggered_at: row.get::<Option<DateTime<Utc>>, _>("triggered_at"),
+    })
+}
+
+#[async_trait]
+impl AutomationRepo for PostgresStorage {
+    async fn upsert_automation(&self, cmd: UpsertAutomation) -> Result<Automation> {
+        if cmd.name.trim().is_empty() {
+            return Err(RustflowError::InvalidInput(
+                "automation name must not be empty".to_string(),
+            ));
+        }
+        cmd.trigger.validate()?;
+
+        let trigger_val = serde_json::to_value(&cmd.trigger)
+            .map_err(|err| RustflowError::Serialization(err.to_string()))?;
+        let actions_val = serde_json::to_value(&cmd.actions)
+            .map_err(|err| RustflowError::Serialization(err.to_string()))?;
+        let now = now_utc();
+        let id = AutomationId::new().into_uuid();
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO automations (
+                id, name, enabled, trigger_spec, actions_spec, created_at, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $6)
+            ON CONFLICT (name) DO UPDATE SET
+                enabled = EXCLUDED.enabled,
+                trigger_spec = EXCLUDED.trigger_spec,
+                actions_spec = EXCLUDED.actions_spec,
+                updated_at = EXCLUDED.updated_at
+            RETURNING id, name, enabled, trigger_spec, actions_spec, created_at, updated_at
+            "#,
+        )
+        .bind(id)
+        .bind(&cmd.name)
+        .bind(cmd.enabled)
+        .bind(trigger_val)
+        .bind(actions_val)
+        .bind(now)
+        .fetch_one(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        row_to_automation(&row)
+    }
+
+    async fn get_automation(&self, id: AutomationId) -> Result<Automation> {
+        let row = sqlx::query(
+            "SELECT id, name, enabled, trigger_spec, actions_spec, created_at, updated_at FROM automations WHERE id = $1",
+        )
+        .bind(id.into_uuid())
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        match row {
+            Some(row) => row_to_automation(&row),
+            None => Err(RustflowError::NotFound {
+                entity: "automation",
+                id: id.to_string(),
+            }),
+        }
+    }
+
+    async fn list_automations(&self, pagination: Pagination) -> Result<Vec<Automation>> {
+        let rows = sqlx::query(
+            "SELECT id, name, enabled, trigger_spec, actions_spec, created_at, updated_at FROM automations ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2",
+        )
+        .bind(i64::from(pagination.limit))
+        .bind(i64::from(pagination.offset))
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        rows.iter().map(row_to_automation).collect()
+    }
+
+    async fn list_enabled_automations(&self) -> Result<Vec<Automation>> {
+        let rows = sqlx::query(
+            "SELECT id, name, enabled, trigger_spec, actions_spec, created_at, updated_at FROM automations WHERE enabled = TRUE ORDER BY created_at ASC, id ASC",
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        rows.iter().map(row_to_automation).collect()
+    }
+
+    async fn get_bucket(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+    ) -> Result<Option<AutomationBucket>> {
+        let row = sqlx::query(
+            "SELECT automation_id, bucket_key, count, window_start, window_end, triggered_at FROM automation_buckets WHERE automation_id = $1 AND bucket_key = $2",
+        )
+        .bind(automation_id.into_uuid())
+        .bind(bucket_key)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        row.as_ref().map(row_to_bucket).transpose()
+    }
+
+    async fn upsert_bucket(&self, bucket: &AutomationBucket) -> Result<AutomationBucket> {
+        let row = sqlx::query(
+            r#"
+            INSERT INTO automation_buckets (
+                automation_id, bucket_key, count, window_start, window_end, triggered_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (automation_id, bucket_key) DO UPDATE SET
+                count = EXCLUDED.count,
+                window_start = EXCLUDED.window_start,
+                window_end = EXCLUDED.window_end,
+                triggered_at = EXCLUDED.triggered_at
+            RETURNING automation_id, bucket_key, count, window_start, window_end, triggered_at
+            "#,
+        )
+        .bind(bucket.automation_id.into_uuid())
+        .bind(&bucket.bucket_key)
+        .bind(bucket.count)
+        .bind(truncate_micros(bucket.window_start))
+        .bind(truncate_micros(bucket.window_end))
+        .bind(bucket.triggered_at.map(truncate_micros))
+        .fetch_one(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        row_to_bucket(&row)
+    }
+
+    async fn mark_bucket_triggered(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        triggered_at: DateTime<Utc>,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE automation_buckets SET triggered_at = $1 WHERE automation_id = $2 AND bucket_key = $3 AND triggered_at IS NULL",
+        )
+        .bind(truncate_micros(triggered_at))
+        .bind(automation_id.into_uuid())
+        .bind(bucket_key)
+        .execute(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn delete_bucket(&self, automation_id: AutomationId, bucket_key: &str) -> Result<bool> {
+        let res = sqlx::query(
+            "DELETE FROM automation_buckets WHERE automation_id = $1 AND bucket_key = $2",
+        )
+        .bind(automation_id.into_uuid())
+        .bind(bucket_key)
+        .execute(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn list_pending_buckets(&self, key_prefix: &str) -> Result<Vec<AutomationBucket>> {
+        let pattern = escape_like_prefix(key_prefix);
+        let rows = sqlx::query(
+            "SELECT automation_id, bucket_key, count, window_start, window_end, triggered_at FROM automation_buckets WHERE triggered_at IS NULL AND bucket_key LIKE $1 ESCAPE '\\' ORDER BY window_end ASC",
+        )
+        .bind(pattern)
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        rows.iter().map(row_to_bucket).collect()
+    }
+}

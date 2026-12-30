@@ -31,16 +31,17 @@ busy_timeout_ms = 5000
 backend = "in_memory"
 channel_capacity = 4096
 
-# Distributed event bus options (wired in M3):
-# [messaging]
-# backend = "nats"
-# url = "nats://127.0.0.1:4222"
-# stream_name = "RUSTFLOW_EVENTS"
-#
+# Distributed event bus options:
 # [messaging]
 # backend = "redis"
 # url = "redis://127.0.0.1:6379"
 # stream_prefix = "rustflow:events"
+#
+# Requires compiling with `--features rustflow-messaging/nats`:
+# [messaging]
+# backend = "nats"
+# url = "nats://127.0.0.1:4222"
+# stream_name = "RUSTFLOW_EVENTS"
 
 [observability]
 log_level = "info"
