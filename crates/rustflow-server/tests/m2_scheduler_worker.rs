@@ -377,3 +377,80 @@ async fn e2e_lease_reaper_recovers_expired_slots() {
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn e2e_scheduler_interval_and_rrule_without_explicit_anchor_do_not_drift_across_ticks() {
+    let server = M2TestServer::start().await;
+    let flow = server
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m2", "no-drift-flow"))
+        .await
+        .expect("upsert flow");
+
+    let dep_interval = server
+        .storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: None,
+            name: "hourly-interval".to_string(),
+            schedule: Some(Schedule::Interval {
+                seconds: 3600,
+                anchor_time: None,
+            }),
+            parameters: json!({ "kind": "interval" }),
+            paused: false,
+        })
+        .await
+        .expect("upsert interval deployment");
+
+    server
+        .storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: None,
+            name: "hourly-rrule".to_string(),
+            schedule: Some(Schedule::RRule {
+                rrule: "FREQ=HOURLY".to_string(),
+                timezone: "UTC".to_string(),
+            }),
+            parameters: json!({ "kind": "rrule" }),
+            paused: false,
+        })
+        .await
+        .expect("upsert rrule deployment");
+
+    let scheduler = SchedulerService::new(
+        server.storage.clone(),
+        SchedulerConfig {
+            poll_interval: Duration::from_secs(60),
+            lookahead: ChronoDuration::seconds(60),
+            max_runs_per_deployment: 5,
+        },
+    );
+
+    let t0 = dep_interval.created_at + ChronoDuration::seconds(2);
+    for tick_ts in [
+        t0,
+        t0 + ChronoDuration::seconds(5),
+        t0 + ChronoDuration::seconds(10),
+    ] {
+        let s = scheduler.tick(tick_ts).await.expect("early scheduler tick");
+        assert_eq!(s.deployments_evaluated, 2);
+        assert_eq!(s.runs_created, 0);
+    }
+
+    let t_near = dep_interval.created_at + ChronoDuration::seconds(3570);
+    let near_first = scheduler.tick(t_near).await.expect("near scheduler tick");
+    assert_eq!(near_first.runs_created, 2);
+
+    let near_second = scheduler
+        .tick(t_near + ChronoDuration::seconds(5))
+        .await
+        .expect("near follow-up tick");
+    assert_eq!(near_second.runs_created, 0);
+
+    server.stop().await;
+}

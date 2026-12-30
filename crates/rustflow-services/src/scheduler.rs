@@ -8,7 +8,7 @@ use rustflow_core::{CreateFlowRun, Result, RunState, StateType, WorkPoolId, now_
 use rustflow_storage::StorageBackend;
 use tokio_util::sync::CancellationToken;
 
-use crate::schedule::upcoming_occurrences;
+use crate::schedule::upcoming_occurrences_anchored;
 
 /// Callback invoked whenever a scheduled run is ready for immediate claiming on a work pool.
 pub type WorkAvailableCallback = Arc<dyn Fn(WorkPoolId) + Send + Sync>;
@@ -89,11 +89,12 @@ impl SchedulerService {
             let Some(ref schedule) = dep.schedule else {
                 continue;
             };
-            let occurrences = match upcoming_occurrences(
+            let occurrences = match upcoming_occurrences_anchored(
                 schedule,
                 now,
                 until,
                 self.config.max_runs_per_deployment,
+                Some(dep.created_at),
             ) {
                 Ok(occ) => occ,
                 Err(err) => {

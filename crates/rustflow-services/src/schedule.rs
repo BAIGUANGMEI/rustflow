@@ -16,6 +16,18 @@ pub fn upcoming_occurrences(
     until_inclusive: DateTime<Utc>,
     max_runs: usize,
 ) -> Result<Vec<DateTime<Utc>>> {
+    upcoming_occurrences_anchored(schedule, from_inclusive, until_inclusive, max_runs, None)
+}
+
+/// Computes upcoming UTC occurrences using `default_anchor` when a schedule omits an explicit
+/// anchor (`Interval::anchor_time` or `DTSTART` in `RRule`).
+pub fn upcoming_occurrences_anchored(
+    schedule: &Schedule,
+    from_inclusive: DateTime<Utc>,
+    until_inclusive: DateTime<Utc>,
+    max_runs: usize,
+    default_anchor: Option<DateTime<Utc>>,
+) -> Result<Vec<DateTime<Utc>>> {
     if max_runs == 0 || from_inclusive > until_inclusive {
         return Ok(Vec::new());
     }
@@ -31,10 +43,22 @@ pub fn upcoming_occurrences(
         Schedule::Interval {
             seconds,
             anchor_time,
-        } => evaluate_interval(*seconds, *anchor_time, from_utc, until_utc, max_runs),
-        Schedule::RRule { rrule, timezone } => {
-            evaluate_rrule(rrule, timezone, from_utc, until_utc, max_runs)
-        }
+        } => evaluate_interval(
+            *seconds,
+            *anchor_time,
+            default_anchor,
+            from_utc,
+            until_utc,
+            max_runs,
+        ),
+        Schedule::RRule { rrule, timezone } => evaluate_rrule(
+            rrule,
+            timezone,
+            default_anchor,
+            from_utc,
+            until_utc,
+            max_runs,
+        ),
     }
 }
 
@@ -79,6 +103,7 @@ fn evaluate_cron(
 fn evaluate_interval(
     seconds: u64,
     anchor_time: Option<DateTime<Utc>>,
+    default_anchor: Option<DateTime<Utc>>,
     from_utc: DateTime<Utc>,
     until_utc: DateTime<Utc>,
     max_runs: usize,
@@ -96,7 +121,7 @@ fn evaluate_interval(
         RustflowError::InvalidInput(format!("interval seconds overflow in micros: {seconds}"))
     })?;
 
-    let anchor = truncate_micros(anchor_time.unwrap_or(from_utc));
+    let anchor = truncate_micros(anchor_time.or(default_anchor).unwrap_or(from_utc));
     let mut current = if anchor >= from_utc {
         anchor
     } else {
@@ -119,6 +144,7 @@ fn evaluate_interval(
 fn evaluate_rrule(
     rrule_expr: &str,
     timezone: &str,
+    default_anchor: Option<DateTime<Utc>>,
     from_utc: DateTime<Utc>,
     until_utc: DateTime<Utc>,
     max_runs: usize,
@@ -129,7 +155,8 @@ fn evaluate_rrule(
     let full_spec = if rrule_expr.contains("DTSTART") {
         rrule_expr.to_string()
     } else {
-        let start_local = from_utc.with_timezone(&tz);
+        let anchor_utc = truncate_micros(default_anchor.unwrap_or(from_utc));
+        let start_local = anchor_utc.with_timezone(&tz);
         let dtstart = start_local.format("%Y%m%dT%H%M%S");
         let normalized = rrule_expr.strip_prefix("RRULE:").unwrap_or(rrule_expr);
         format!("DTSTART;TZID={timezone}:{dtstart}\nRRULE:{normalized}")
@@ -237,5 +264,95 @@ mod tests {
             timezone: "UTC".to_string(),
         };
         assert!(upcoming_occurrences(&bad_cron, now, now + Duration::hours(1), 5).is_err());
+    }
+
+    #[test]
+    fn interval_without_anchor_stays_stable_with_default_anchor() {
+        let anchor = Utc.with_ymd_and_hms(2026, 12, 30, 6, 0, 0).unwrap();
+        let sched = Schedule::Interval {
+            seconds: 3600,
+            anchor_time: None,
+        };
+
+        for offset_secs in [1_i64, 6, 11] {
+            let from = anchor + Duration::seconds(offset_secs);
+            let occ = upcoming_occurrences_anchored(
+                &sched,
+                from,
+                from + Duration::seconds(60),
+                10,
+                Some(anchor),
+            )
+            .expect("interval early window");
+            assert!(
+                occ.is_empty(),
+                "expected no occurrences at +{offset_secs}s, got {occ:?}"
+            );
+        }
+
+        let expected = vec![anchor + Duration::seconds(3600)];
+        let near_a = upcoming_occurrences_anchored(
+            &sched,
+            anchor + Duration::seconds(3570),
+            anchor + Duration::seconds(3630),
+            10,
+            Some(anchor),
+        )
+        .expect("interval window a");
+        let near_b = upcoming_occurrences_anchored(
+            &sched,
+            anchor + Duration::seconds(3575),
+            anchor + Duration::seconds(3635),
+            10,
+            Some(anchor),
+        )
+        .expect("interval window b");
+        assert_eq!(near_a, expected);
+        assert_eq!(near_b, expected);
+    }
+
+    #[test]
+    fn rrule_without_dtstart_stays_stable_with_default_anchor() {
+        let anchor = Utc.with_ymd_and_hms(2026, 12, 30, 6, 0, 0).unwrap();
+        let sched = Schedule::RRule {
+            rrule: "FREQ=HOURLY".to_string(),
+            timezone: "UTC".to_string(),
+        };
+
+        for offset_secs in [1_i64, 6, 11] {
+            let from = anchor + Duration::seconds(offset_secs);
+            let occ = upcoming_occurrences_anchored(
+                &sched,
+                from,
+                from + Duration::seconds(60),
+                10,
+                Some(anchor),
+            )
+            .expect("rrule early window");
+            assert!(
+                occ.is_empty(),
+                "expected no occurrences at +{offset_secs}s, got {occ:?}"
+            );
+        }
+
+        let expected = vec![anchor + Duration::seconds(3600)];
+        let near_a = upcoming_occurrences_anchored(
+            &sched,
+            anchor + Duration::seconds(3570),
+            anchor + Duration::seconds(3630),
+            10,
+            Some(anchor),
+        )
+        .expect("rrule window a");
+        let near_b = upcoming_occurrences_anchored(
+            &sched,
+            anchor + Duration::seconds(3575),
+            anchor + Duration::seconds(3635),
+            10,
+            Some(anchor),
+        )
+        .expect("rrule window b");
+        assert_eq!(near_a, expected);
+        assert_eq!(near_b, expected);
     }
 }
