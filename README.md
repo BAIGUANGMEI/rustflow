@@ -313,6 +313,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 
 ## Documentation
 
+- [API Reference](docs/api.md) (plus live `/docs` & `/openapi.json` when the server is running)
 - [Architecture](docs/architecture.md)
 - [Deployment Guide](docs/deployment.md)
 - [Benchmark Report](docs/benchmarks.md)

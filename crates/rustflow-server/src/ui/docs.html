@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>rustflow — Interactive API Reference</title>
+  <link rel="stylesheet" href="/assets/app.css" />
+  <style>
+    .docs-shell {
+      display: grid;
+      grid-template-columns: 300px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+    .docs-sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 14px 12px;
+      overflow: hidden;
+    }
+    .docs-brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 2px 4px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      margin-bottom: 10px;
+    }
+    .docs-brand-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .docs-brand-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .docs-brand-sub {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+    .docs-links {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .docs-filter {
+      width: 100%;
+      margin-bottom: 10px;
+    }
+    .docs-nav {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-right: 2px;
+    }
+    .docs-group-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      padding: 10px 8px 4px;
+    }
+    .docs-op-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      border-radius: 7px;
+      padding: 7px 8px;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .docs-op-btn:hover {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    .docs-op-btn.active {
+      background: var(--accent-soft);
+      border-color: rgba(249, 115, 22, 0.3);
+      color: var(--text);
+    }
+    .method-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 10px;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .method-get {
+      background: var(--info-soft);
+      color: var(--info);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .method-post {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+    .method-put, .method-patch {
+      background: var(--warn-soft);
+      color: var(--warn);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+    }
+    .method-delete {
+      background: var(--bad-soft);
+      color: var(--bad);
+      border: 1px solid rgba(244, 63, 94, 0.3);
+    }
+    .docs-op-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .docs-op-path {
+      font-size: 11.5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .docs-op-sum {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .docs-main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .docs-topbar {
+      position: sticky;
+      top: 0;
+      height: 54px;
+      background: var(--bg-topbar);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 20;
+    }
+    .docs-content {
+      padding: 20px 24px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 1160px;
+      width: 100%;
+    }
+    .op-hero {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .op-hero-path {
+      font-size: 16px;
+      font-weight: 680;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .param-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 10px;
+    }
+    .docs-resp-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .docs-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .docs-schema-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .schema-card {
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      background: var(--surface-2);
+      padding: 8px 12px;
+    }
+    .schema-card summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--text);
+      user-select: none;
+    }
+    .schema-card[open] summary {
+      margin-bottom: 8px;
+    }
+    @media (max-width: 980px) {
+      .docs-shell { grid-template-columns: minmax(0, 1fr); }
+      .docs-sidebar { position: static; height: auto; max-height: 320px; }
+      .docs-split { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div class="docs-shell">
+    <aside class="docs-sidebar">
+      <div class="docs-brand">
+        <div class="docs-brand-left">
+          <svg viewBox="0 0 28 28" width="22" height="22" fill="none" aria-hidden="true">
+            <rect width="28" height="28" rx="7" fill="#f97316" />
+            <path d="M8 9.5h7.2a3.3 3.3 0 0 1 0 6.6H11v3.4" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M14.6 16.1 19 20.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round" />
+            <circle cx="20" cy="9.5" r="2.1" fill="#fff" />
+          </svg>
+          <div>
+            <div class="docs-brand-title">rustflow API</div>
+            <div class="docs-brand-sub" id="specVersion">OpenAPI 3.1.0</div>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" id="docsThemeBtn" title="Toggle theme" aria-label="Toggle theme">◐</button>
+      </div>
+
+      <div class="docs-links">
+        <a href="/" class="btn btn-ghost btn-sm" style="justify-content:center">← Workbench</a>
+        <a href="/openapi.json" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" style="justify-content:center">openapi.json</a>
+      </div>
+
+      <input type="search" id="docsSearch" class="input-control docs-filter" placeholder="Filter endpoints..." autocomplete="off" />
+
+      <nav class="docs-nav" id="docsNav" aria-label="API endpoints"></nav>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <span class="badge badge-accent mono" id="specBadge">HTTP/JSON + SSE + Webhook</span>
+          <span class="muted truncate" id="topbarSummary">Loading /openapi.json…</span>
+        </div>
+        <span class="pill-tag mono">gRPC: proto/rustflow/v1/*.proto</span>
+      </header>
+
+      <main class="docs-content" id="docsMain">
+        <div class="panel"><div class="empty-state">Loading OpenAPI 3.1 specification from <code>/openapi.json</code>…</div></div>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="docsToast" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const state = {
+        theme: localStorage.getItem('rf_theme') === 'light' ? 'light' : 'dark',
+        spec: null,
+        operations: [],
+        selectedKey: null,
+        search: '',
+        abortController: null,
+      };
+
+      const $ = (sel) => document.querySelector(sel);
+
+      function escHtml(v) {
+        return String(v ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function toast(msg, kind = 'ok') {
+        const stack = $('#docsToast');
+        const el = document.createElement('div');
+        el.className = `toast ${kind}`;
+        el.textContent = msg;
+        stack.appendChild(el);
+        setTimeout(() => el.remove(), 2600);
+      }
+
+      function applyTheme() {
+        document.documentElement.setAttribute('data-theme', state.theme);
+      }
+
+      function flattenOperations(spec) {
+        const ops = [];
+        const paths = spec.paths || {};
+        for (const [path, item] of Object.entries(paths)) {
+          for (const [method, op] of Object.entries(item)) {
+            const tag = (op.tags && op.tags[0]) || 'General';
+            const key = `${method.toUpperCase()} ${path}`;
+            ops.push({ key, method: method.toUpperCase(), path, tag, op });
+          }
+        }
+        return ops;
+      }
+
+      function renderNav() {
+        const nav = $('#docsNav');
+        const q = state.search.trim().toLowerCase();
+        const filtered = q
+          ? state.operations.filter(
+              (o) =>
+                o.path.toLowerCase().includes(q) ||
+                o.method.toLowerCase().includes(q) ||
+                (o.op.summary || '').toLowerCase().includes(q) ||
+                o.tag.toLowerCase().includes(q)
+            )
+          : state.operations;
+
+        const tagOrder = (state.spec?.tags || []).map((t) => t.name);
+        const groups = new Map();
+        for (const o of filtered) {
+          if (!groups.has(o.tag)) groups.set(o.tag, []);
+          groups.get(o.tag).push(o);
+        }
+
+        const orderedTags = [
+          ...tagOrder.filter((t) => groups.has(t)),
+          ...[...groups.keys()].filter((t) => !tagOrder.includes(t)),
+        ];
+
+        let html = '';
+        for (const tag of orderedTags) {
+          html += `<div class="docs-group-label">${escHtml(tag)}</div>`;
+          for (const o of groups.get(tag)) {
+            const active = state.selectedKey === o.key ? 'active' : '';
+            html += `
+              <button type="button" class="docs-op-btn ${active}" data-op="${escHtml(o.key)}">
+                <span class="method-badge method-${escHtml(o.method.toLowerCase())}">${escHtml(o.method)}</span>
+                <span class="docs-op-meta">
+                  <span class="docs-op-path">${escHtml(o.path)}</span>
+                  <span class="docs-op-sum">${escHtml(o.op.summary || o.op.operationId || '')}</span>
+                </span>
+              </button>`;
+          }
+        }
+        nav.innerHTML = html || `<div class="empty-state">No matching endpoints.</div>`;
+      }
+
+      function extractBodyExample(op) {
+        const jsonMedia = op?.requestBody?.content?.['application/json'];
+        if (!jsonMedia) return '';
+        if (jsonMedia.example !== undefined) {
+          return JSON.stringify(jsonMedia.example, null, 2);
+        }
+        return '{\n  \n}';
+      }
+
+      function buildUrlFromInputs(entry) {
+        let path = entry.path;
+        const query = new URLSearchParams();
+        const params = entry.op.parameters || [];
+        for (const p of params) {
+          const el = document.querySelector(`[data-param-in="${p.in}"][data-param-name="${p.name}"]`);
+          const val = el ? el.value.trim() : '';
+          if (p.in === 'path') {
+            path = path.replace(`{${p.name}}`, encodeURIComponent(val || `{${p.name}}`));
+          } else if (p.in === 'query' && val !== '') {
+            query.set(p.name, val);
+          }
+        }
+        const qs = query.toString();
+        return qs ? `${path}?${qs}` : path;
+      }
+
+      function updateCurl(entry) {
+        const pre = $('#curlPreview');
+        if (!pre) return;
+        const relUrl = buildUrlFromInputs(entry);
+        const fullUrl = `${location.origin}${relUrl}`;
+        const lines = [`curl -i -X ${entry.method} "${fullUrl}"`];
+        const bodyEl = $('#reqBodyInput');
+        if (bodyEl && bodyEl.value.trim()) {
+          lines[0] += ' \\';
+          lines.push('  -H "Content-Type: application/json" \\');
+          const single = bodyEl.value.trim().replace(/'/g, "'\\''");
+          lines.push(`  -d '${single}'`);
+        }
+        pre.textContent = lines.join('\n');
+      }
+
+      function renderSchemasSection() {
+        const schemas = state.spec?.components?.schemas || {};
+        const names = Object.keys(schemas).sort();
+        return `
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Component Schemas (${names.length})</h2>
+                <span class="panel-subtitle">Derived from rustflow-core &amp; rustflow-server</span>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="docs-schema-list">
+                ${names
+                  .map(
+                    (name) => `
+                  <details class="schema-card">
+                    <summary class="mono">${escHtml(name)}</summary>
+                    <pre class="code-box">${escHtml(JSON.stringify(schemas[name], null, 2))}</pre>
+                  </details>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </div>`;
+      }
+
+      function renderOperation() {
+        const main = $('#docsMain');
+        const entry = state.operations.find((o) => o.key === state.selectedKey) || state.operations[0];
+        if (!entry) {
+          main.innerHTML = `<div class="panel"><div class="empty-state">No endpoints found in OpenAPI document.</div></div>`;
+          return;
+        }
+        state.selectedKey = entry.key;
+        $('#topbarSummary').textContent = `${entry.method} ${entry.path} — ${entry.op.summary || ''}`;
+
+        const params = entry.op.parameters || [];
+        const hasBody = Boolean(entry.op.requestBody?.content?.['application/json']);
+        const defaultBody = extractBodyExample(entry);
+        const respCodes = Object.entries(entry.op.responses || {});
+
+        const paramsHtml = params.length
+          ? `<div class="param-grid">
+              ${params
+                .map((p) => {
+                  const defaultVal = p.schema?.default !== undefined ? String(p.schema.default) : '';
+                  const enumVals = p.schema?.enum;
+                  const inputHtml = Array.isArray(enumVals)
+                    ? `<select class="select-control mono" data-param-in="${escHtml(p.in)}" data-param-name="${escHtml(p.name)}">
+                        <option value="">(any)</option>
+                        ${enumVals.map((v) => `<option value="${escHtml(v)}">${escHtml(v)}</option>`).join('')}
+                       </select>`
+                    : `<input type="text" class="input-control mono" data-param-in="${escHtml(p.in)}" data-param-name="${escHtml(p.name)}" value="${escHtml(defaultVal)}" placeholder="${escHtml(p.in === 'path' ? p.name : 'optional')}" />`;
+                  return `
+                    <div class="field">
+                      <label>
+                        <span class="mono">${escHtml(p.name)}</span>
+                        <span class="pill-tag" style="margin-left:4px">${escHtml(p.in)}</span>
+                        ${p.required ? '<span style="color:var(--bad)">*</span>' : ''}
+                      </label>
+                      ${inputHtml}
+                      ${p.description ? `<span class="field-hint">${escHtml(p.description)}</span>` : ''}
+                    </div>`;
+                })
+                .join('')}
+             </div>`
+          : `<div class="muted">No path or query parameters.</div>`;
+
+        main.innerHTML = `
+          <div class="panel">
+            <div class="panel-body" style="display:flex;flex-direction:column;gap:10px">
+              <div class="op-hero">
+                <span class="method-badge method-${escHtml(entry.method.toLowerCase())}" style="font-size:12px;padding:4px 9px">${escHtml(entry.method)}</span>
+                <span class="op-hero-path">${escHtml(entry.path)}</span>
+                <span class="pill-tag">${escHtml(entry.tag)}</span>
+              </div>
+              <div style="font-size:14px;font-weight:600">${escHtml(entry.op.summary || '')}</div>
+              ${entry.op.description ? `<div class="text-secondary">${escHtml(entry.op.description)}</div>` : ''}
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                ${respCodes.map(([code, r]) => `<span class="badge ${code.startsWith('2') ? 'badge-ok' : code.startsWith('4') ? 'badge-warn' : 'badge-bad'} mono" title="${escHtml(r.description || '')}">${escHtml(code)} ${escHtml(r.description || '')}</span>`).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="docs-split">
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title-wrap"><h2 class="panel-title">Try It Live</h2></div>
+                <div class="panel-actions">
+                  <button type="button" class="btn btn-sm btn-danger" id="abortReqBtn" hidden>Stop Stream</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="sendReqBtn">Send Request</button>
+                </div>
+              </div>
+              <div class="panel-body" style="display:flex;flex-direction:column;gap:12px">
+                <div>
+                  <div class="muted" style="font-size:11px;font-weight:600;text-transform:uppercase;margin-bottom:6px">Parameters</div>
+                  ${paramsHtml}
+                </div>
+                ${hasBody
+                  ? `<div class="field">
+                      <label for="reqBodyInput">Request Body (application/json)</label>
+                      <textarea id="reqBodyInput" class="textarea-control mono" rows="9">${escHtml(defaultBody)}</textarea>
+                    </div>`
+                  : ''}
+                <div class="field">
+                  <div style="display:flex;align-items:center;justify-content:space-between">
+                    <label>cURL</label>
+                    <button type="button" class="btn btn-xs btn-ghost" id="copyCurlBtn">Copy</button>
+                  </div>
+                  <pre class="code-box" id="curlPreview"></pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title-wrap"><h2 class="panel-title">Response</h2></div>
+                <div class="docs-resp-meta" id="respMeta">
+                  <span class="muted">Not sent yet</span>
+                </div>
+              </div>
+              <div class="panel-body">
+                <pre class="code-box" id="respBody" style="min-height:220px;max-height:520px">Click "Send Request" to call this endpoint on the live server.</pre>
+              </div>
+            </div>
+          </div>
+
+          ${renderSchemasSection()}`;
+
+        updateCurl(entry);
+
+        main.querySelectorAll('[data-param-in], #reqBodyInput').forEach((el) => {
+          el.addEventListener('input', () => updateCurl(entry));
+          el.addEventListener('change', () => updateCurl(entry));
+        });
+
+        $('#copyCurlBtn')?.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText($('#curlPreview').textContent || '');
+            toast('cURL copied');
+          } catch {
+            toast('Copy failed', 'bad');
+          }
+        });
+
+        $('#abortReqBtn')?.addEventListener('click', () => {
+          if (state.abortController) {
+            state.abortController.abort();
+            state.abortController = null;
+          }
+        });
+
+        $('#sendReqBtn')?.addEventListener('click', () => sendRequest(entry));
+      }
+
+      async function sendRequest(entry) {
+        if (state.abortController) {
+          state.abortController.abort();
+          state.abortController = null;
+        }
+        const url = buildUrlFromInputs(entry);
+        const bodyEl = $('#reqBodyInput');
+        const opts = { method: entry.method, headers: {} };
+        if (bodyEl && bodyEl.value.trim()) {
+          try {
+            JSON.parse(bodyEl.value);
+          } catch {
+            toast('Invalid JSON body', 'bad');
+            return;
+          }
+          opts.headers['Content-Type'] = 'application/json';
+          opts.body = bodyEl.value;
+        }
+
+        const controller = new AbortController();
+        state.abortController = controller;
+        opts.signal = controller.signal;
+
+        const abortBtn = $('#abortReqBtn');
+        const sendBtn = $('#sendReqBtn');
+        const metaEl = $('#respMeta');
+        const outEl = $('#respBody');
+
+        if (sendBtn) sendBtn.disabled = true;
+        if (abortBtn) abortBtn.hidden = false;
+        outEl.textContent = 'Requesting…';
+        const t0 = performance.now();
+
+        try {
+          const resp = await fetch(url, opts);
+          const elapsed = Math.round(performance.now() - t0);
+          const ct = resp.headers.get('content-type') || '';
+          const cls = resp.ok ? 'badge-ok' : resp.status < 500 ? 'badge-warn' : 'badge-bad';
+          metaEl.innerHTML = `<span class="badge ${cls} mono">HTTP ${resp.status}</span><span class="pill-tag mono">${elapsed}ms</span>${ct ? `<span class="pill-tag mono">${escHtml(ct.split(';')[0])}</span>` : ''}`;
+
+          if (ct.includes('text/event-stream') && resp.body) {
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            outEl.textContent = '[SSE connected — click "Stop Stream" to disconnect]\n';
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              outEl.textContent += decoder.decode(value, { stream: true });
+              outEl.scrollTop = outEl.scrollHeight;
+            }
+          } else {
+            const text = await resp.text();
+            if (ct.includes('application/json')) {
+              try {
+                outEl.textContent = JSON.stringify(JSON.parse(text), null, 2);
+              } catch {
+                outEl.textContent = text;
+              }
+            } else {
+              outEl.textContent = text || '(empty response body)';
+            }
+          }
+        } catch (err) {
+          if (err.name === 'AbortError') {
+            outEl.textContent += '\n[Stream stopped]';
+          } else {
+            metaEl.innerHTML = `<span class="badge badge-bad mono">ERROR</span>`;
+            outEl.textContent = String(err.message || err);
+          }
+        } finally {
+          if (sendBtn) sendBtn.disabled = false;
+          if (abortBtn) abortBtn.hidden = true;
+          if (state.abortController === controller) state.abortController = null;
+        }
+      }
+
+      document.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-op]');
+        if (btn) {
+          state.selectedKey = btn.dataset.op;
+          renderNav();
+          renderOperation();
+        }
+      });
+
+      $('#docsSearch').addEventListener('input', (e) => {
+        state.search = e.target.value;
+        renderNav();
+      });
+
+      $('#docsThemeBtn').addEventListener('click', () => {
+        state.theme = state.theme === 'dark' ? 'light' : 'dark';
+        localStorage.setItem('rf_theme', state.theme);
+        applyTheme();
+      });
+
+      async function boot() {
+        applyTheme();
+        try {
+          const resp = await fetch('/openapi.json');
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          state.spec = await resp.json();
+          $('#specVersion').textContent = `OpenAPI ${state.spec.openapi} · v${state.spec.info?.version || ''}`;
+          state.operations = flattenOperations(state.spec);
+          if (state.operations.length > 0) {
+            state.selectedKey = state.operations[0].key;
+          }
+          renderNav();
+          renderOperation();
+        } catch (err) {
+          $('#docsMain').innerHTML = `<div class="panel"><div class="empty-state">Failed to load /openapi.json: ${escHtml(err.message)}</div></div>`;
+        }
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>

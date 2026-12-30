@@ -1,0 +1,1445 @@
+//! OpenAPI 3.1.0 specification generated from canonical `rustflow-core` metadata.
+
+use std::sync::OnceLock;
+
+use rustflow_core::{RunKind, StateType};
+use serde_json::{Value, json};
+
+/// Returns the cached OpenAPI 3.1.0 specification document served at `GET /openapi.json`.
+#[must_use]
+pub fn openapi_document() -> &'static Value {
+    static SPEC: OnceLock<Value> = OnceLock::new();
+    SPEC.get_or_init(build_openapi_spec)
+}
+
+fn schema_ref(name: &str) -> Value {
+    json!({ "$ref": format!("#/components/schemas/{name}") })
+}
+
+fn pagination_params() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum number of rows to return.",
+            "schema": { "type": "integer", "minimum": 1, "default": 50 }
+        }),
+        json!({
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Zero-based pagination offset.",
+            "schema": { "type": "integer", "minimum": 0, "default": 0 }
+        }),
+    ]
+}
+
+fn path_id_param(name: &str, description: &str) -> Value {
+    json!({
+        "name": name,
+        "in": "path",
+        "required": true,
+        "description": description,
+        "schema": { "type": "string", "format": "uuid" }
+    })
+}
+
+fn json_response(description: &str, schema: Value) -> Value {
+    json!({
+        "description": description,
+        "content": {
+            "application/json": { "schema": schema }
+        }
+    })
+}
+
+fn error_responses() -> Value {
+    json!({
+        "400": json_response("Invalid input or malformed JSON", schema_ref("ErrorResponse")),
+        "404": json_response("Entity not found", schema_ref("ErrorResponse")),
+        "409": json_response("Conflict, version mismatch, or invalid state transition", schema_ref("ErrorResponse")),
+        "429": json_response("Concurrency limit exceeded", schema_ref("ErrorResponse")),
+        "500": json_response("Internal server or storage error", schema_ref("ErrorResponse")),
+    })
+}
+
+fn merge_responses(mut base: Value, extra: Value) -> Value {
+    if let (Some(base_map), Some(extra_map)) = (base.as_object_mut(), extra.as_object()) {
+        for (k, v) in extra_map {
+            base_map.insert(k.clone(), v.clone());
+        }
+    }
+    base
+}
+
+fn build_openapi_spec() -> Value {
+    let state_types: Vec<&str> = StateType::all().iter().map(|s| s.as_str()).collect();
+    let run_kinds = [RunKind::Flow.as_str(), RunKind::Task.as_str()];
+
+    let mut flow_runs_params = vec![
+        json!({
+            "name": "flow_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter runs belonging to this flow UUID.",
+            "schema": { "type": "string", "format": "uuid" }
+        }),
+        json!({
+            "name": "state_type",
+            "in": "query",
+            "required": false,
+            "description": "Filter runs matching a canonical StateType value.",
+            "schema": schema_ref("StateType")
+        }),
+    ];
+    flow_runs_params.extend(pagination_params());
+
+    let mut events_params = vec![
+        json!({
+            "name": "name_prefix",
+            "in": "query",
+            "required": false,
+            "description": "Filter events whose name begins with this prefix.",
+            "schema": { "type": "string" }
+        }),
+        json!({
+            "name": "resource_kind",
+            "in": "query",
+            "required": false,
+            "description": "Filter events by resource_kind (e.g. flow_run, webhook).",
+            "schema": { "type": "string" }
+        }),
+        json!({
+            "name": "resource_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter events by exact resource_id.",
+            "schema": { "type": "string" }
+        }),
+    ];
+    events_params.extend(vec![
+        json!({
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "default": 100 }
+        }),
+        json!({
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0, "default": 0 }
+        }),
+    ]);
+
+    let logs_params = vec![
+        path_id_param("id", "Flow run UUID."),
+        json!({
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "default": 200 }
+        }),
+        json!({
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0, "default": 0 }
+        }),
+    ];
+
+    let concurrency_list_params = vec![
+        json!({
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "default": 100 }
+        }),
+        json!({
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0, "default": 0 }
+        }),
+    ];
+
+    let std_errors = error_responses();
+
+    let paths = build_paths(
+        flow_runs_params,
+        events_params,
+        logs_params,
+        concurrency_list_params,
+        &std_errors,
+    );
+    let schemas = build_schemas(&state_types, &run_kinds);
+
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "rustflow HTTP API",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "REST/JSON, SSE, Prometheus metrics, and webhook endpoints multiplexed on the same TCP port as gRPC (`rustflow.v1.OrchestrationService`, `WorkerService`, `EventService`). See `docs/api.md` and `proto/rustflow/v1/*.proto` for gRPC contracts.",
+            "license": {
+                "name": "Apache-2.0 OR MIT"
+            }
+        },
+        "servers": [
+            {
+                "url": "/",
+                "description": "Current rustflow server origin"
+            }
+        ],
+        "tags": [
+            { "name": "System", "description": "Probes, runtime metrics, and OpenAPI schema." },
+            { "name": "Flows & Runs", "description": "Inspect workflows, task runs, transition audits, logs, and cancellations." },
+            { "name": "Deployments", "description": "Scheduled flow definitions and manual triggers." },
+            { "name": "Work Pools", "description": "Execution pools, job templates, and registered workers." },
+            { "name": "Concurrency", "description": "Global slot concurrency limits." },
+            { "name": "Events & Webhooks", "description": "Historical events, live SSE stream, and webhook ingress." },
+            { "name": "Automations", "description": "Reactive sliding-window and proactive SLA timer rules." }
+        ],
+        "paths": paths,
+        "components": {
+            "schemas": schemas
+        }
+    })
+}
+
+fn build_paths(
+    flow_runs_params: Vec<Value>,
+    events_params: Vec<Value>,
+    logs_params: Vec<Value>,
+    concurrency_list_params: Vec<Value>,
+    std_errors: &Value,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "/healthz".to_string(),
+        json!({
+            "get": {
+                "operationId": "getHealthz",
+                "tags": ["System"],
+                "summary": "Liveness probe",
+                "description": "Returns HTTP 200 when the HTTP server process is alive.",
+                "responses": {
+                    "200": json_response("Server is alive", json!({
+                        "type": "object",
+                        "required": ["status"],
+                        "properties": {
+                            "status": { "type": "string", "const": "ok" }
+                        }
+                    }))
+                }
+            }
+        }),
+    );
+    map.insert(
+        "/readyz".to_string(),
+        json!({
+            "get": {
+                "operationId": "getReadyz",
+                "tags": ["System"],
+                "summary": "Readiness probe",
+                "description": "Verifies connectivity to the configured storage backend (SQLite or PostgreSQL).",
+                "responses": {
+                    "200": json_response("Server is ready", json!({
+                        "type": "object",
+                        "required": ["status", "backend"],
+                        "properties": {
+                            "status": { "type": "string", "const": "ready" },
+                            "backend": { "type": "string" }
+                        }
+                    })),
+                    "503": json_response("Storage backend unavailable", json!({
+                        "type": "object",
+                        "required": ["status", "error"],
+                        "properties": {
+                            "status": { "type": "string", "const": "unavailable" },
+                            "error": { "type": "string" }
+                        }
+                    }))
+                }
+            }
+        }),
+    );
+    map.insert(
+        "/metrics".to_string(),
+        json!({
+            "get": {
+                "operationId": "getMetrics",
+                "tags": ["System"],
+                "summary": "Prometheus metrics",
+                "description": "Exports process-local atomic counters in Prometheus text exposition format (0.0.4).",
+                "responses": {
+                    "200": {
+                        "description": "Prometheus text metrics payload",
+                        "content": {
+                            "text/plain; version=0.0.4; charset=utf-8": {
+                                "schema": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    map.insert(
+        "/openapi.json".to_string(),
+        json!({
+            "get": {
+                "operationId": "getOpenApiSpec",
+                "tags": ["System"],
+                "summary": "OpenAPI 3.1.0 specification",
+                "description": "Returns the canonical OpenAPI JSON description of the HTTP/JSON, SSE, and webhook API.",
+                "responses": {
+                    "200": json_response("OpenAPI 3.1.0 document", json!({ "type": "object" }))
+                }
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/stats".to_string(),
+        json!({
+            "get": {
+                "operationId": "getStats",
+                "tags": ["System"],
+                "summary": "Runtime backend info and metric counters",
+                "responses": {
+                    "200": json_response("Runtime statistics snapshot", schema_ref("StatsResponse"))
+                }
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/flows".to_string(),
+        json!({
+            "get": {
+                "operationId": "listFlows",
+                "tags": ["Flows & Runs"],
+                "summary": "List registered flows",
+                "parameters": pagination_params(),
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("List of flows", json!({
+                            "type": "object",
+                            "required": ["flows"],
+                            "properties": {
+                                "flows": { "type": "array", "items": schema_ref("Flow") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/flow-runs".to_string(),
+        json!({
+            "get": {
+                "operationId": "listFlowRuns",
+                "tags": ["Flows & Runs"],
+                "summary": "List flow runs",
+                "description": "Supports filtering by `flow_id` and `state_type` with offset pagination.",
+                "parameters": flow_runs_params,
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Filtered flow runs", json!({
+                            "type": "object",
+                            "required": ["flow_runs"],
+                            "properties": {
+                                "flow_runs": { "type": "array", "items": schema_ref("FlowRun") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/flow-runs/{id}".to_string(),
+        json!({
+            "get": {
+                "operationId": "getFlowRun",
+                "tags": ["Flows & Runs"],
+                "summary": "Get flow run and its task runs",
+                "parameters": [path_id_param("id", "Flow run UUID.")],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Flow run details", json!({
+                            "type": "object",
+                            "required": ["flow_run", "task_runs"],
+                            "properties": {
+                                "flow_run": schema_ref("FlowRun"),
+                                "task_runs": { "type": "array", "items": schema_ref("TaskRun") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/flow-runs/{id}/transitions".to_string(),
+        json!({
+            "get": {
+                "operationId": "listFlowRunTransitions",
+                "tags": ["Flows & Runs"],
+                "summary": "List state transition audit trail",
+                "parameters": [path_id_param("id", "Flow run UUID.")],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Chronological state transitions", json!({
+                            "type": "object",
+                            "required": ["transitions"],
+                            "properties": {
+                                "transitions": { "type": "array", "items": schema_ref("StateTransition") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/flow-runs/{id}/logs".to_string(),
+        json!({
+            "get": {
+                "operationId": "listFlowRunLogs",
+                "tags": ["Flows & Runs"],
+                "summary": "List execution logs for a flow run",
+                "parameters": logs_params,
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Structured log entries", json!({
+                            "type": "object",
+                            "required": ["logs"],
+                            "properties": {
+                                "logs": { "type": "array", "items": schema_ref("LogEntry") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/flow-runs/{id}/cancel".to_string(),
+        json!({
+            "post": {
+                "operationId": "cancelFlowRun",
+                "tags": ["Flows & Runs"],
+                "summary": "Cancel a flow run",
+                "description": "Transitions a non-terminal run toward cancelling/cancelled and broadcasts a cancellation signal over gRPC.",
+                "parameters": [path_id_param("id", "Flow run UUID.")],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": schema_ref("CancelRequest"),
+                            "example": { "reason": "cancelled via API docs" }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Updated flow run", json!({
+                            "type": "object",
+                            "required": ["flow_run"],
+                            "properties": {
+                                "flow_run": schema_ref("FlowRun")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/deployments".to_string(),
+        json!({
+            "get": {
+                "operationId": "listDeployments",
+                "tags": ["Deployments"],
+                "summary": "List deployments",
+                "parameters": pagination_params(),
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("List of deployments", json!({
+                            "type": "object",
+                            "required": ["deployments"],
+                            "properties": {
+                                "deployments": { "type": "array", "items": schema_ref("Deployment") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            },
+            "post": {
+                "operationId": "upsertDeployment",
+                "tags": ["Deployments"],
+                "summary": "Create or update a deployment",
+                "description": "Upserts a deployment keyed by `(flow_id, name)` and increments its version on update.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": schema_ref("UpsertDeploymentRequest"),
+                            "example": {
+                                "flow_id": "01950000-0000-7000-8000-000000000001",
+                                "work_pool_id": null,
+                                "name": "nightly-etl",
+                                "schedule": {
+                                    "kind": "cron",
+                                    "expression": "0 2 * * *",
+                                    "timezone": "UTC"
+                                },
+                                "parameters": { "env": "prod" },
+                                "paused": false
+                            }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Upserted deployment", json!({
+                            "type": "object",
+                            "required": ["deployment"],
+                            "properties": {
+                                "deployment": schema_ref("Deployment")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/deployments/{id}/run".to_string(),
+        json!({
+            "post": {
+                "operationId": "triggerDeployment",
+                "tags": ["Deployments"],
+                "summary": "Trigger a deployment run",
+                "description": "Creates a new `Scheduled` flow run using the deployment's parameters (or overrides in the request body) and notifies subscribed workers.",
+                "parameters": [path_id_param("id", "Deployment UUID.")],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": schema_ref("TriggerDeploymentRequest"),
+                            "example": {
+                                "name": "manual-backfill",
+                                "parameters": { "partition": "2026-12-30" }
+                            }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "201": json_response("Scheduled flow run created", json!({
+                            "type": "object",
+                            "required": ["flow_run"],
+                            "properties": {
+                                "flow_run": schema_ref("FlowRun")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/work-pools".to_string(),
+        json!({
+            "get": {
+                "operationId": "listWorkPools",
+                "tags": ["Work Pools"],
+                "summary": "List work pools",
+                "parameters": pagination_params(),
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("List of work pools", json!({
+                            "type": "object",
+                            "required": ["work_pools"],
+                            "properties": {
+                                "work_pools": { "type": "array", "items": schema_ref("WorkPool") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            },
+            "post": {
+                "operationId": "upsertWorkPool",
+                "tags": ["Work Pools"],
+                "summary": "Create or update a work pool",
+                "description": "Upserts a work pool keyed by unique `name`.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": schema_ref("UpsertWorkPoolRequest"),
+                            "example": {
+                                "name": "docker-batch",
+                                "pool_type": "docker",
+                                "base_job_template": {
+                                    "image": "python:3.12-slim",
+                                    "command": ["python", "-m", "pipeline"]
+                                },
+                                "paused": false
+                            }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Upserted work pool", json!({
+                            "type": "object",
+                            "required": ["work_pool"],
+                            "properties": {
+                                "work_pool": schema_ref("WorkPool")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/work-pools/{id}/workers".to_string(),
+        json!({
+            "get": {
+                "operationId": "listWorkers",
+                "tags": ["Work Pools"],
+                "summary": "List workers in a work pool",
+                "parameters": [path_id_param("id", "Work pool UUID.")],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Registered workers", json!({
+                            "type": "object",
+                            "required": ["workers"],
+                            "properties": {
+                                "workers": { "type": "array", "items": schema_ref("Worker") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/concurrency-limits".to_string(),
+        json!({
+            "get": {
+                "operationId": "listConcurrencyLimits",
+                "tags": ["Concurrency"],
+                "summary": "List global concurrency limits",
+                "parameters": concurrency_list_params,
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("List of concurrency limits", json!({
+                            "type": "object",
+                            "required": ["limits"],
+                            "properties": {
+                                "limits": { "type": "array", "items": schema_ref("ConcurrencyLimit") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            },
+            "post": {
+                "operationId": "upsertConcurrencyLimit",
+                "tags": ["Concurrency"],
+                "summary": "Create or update a concurrency limit",
+                "description": "Upserts a global concurrency limit keyed by unique `tag`.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": schema_ref("UpsertConcurrencyLimitRequest"),
+                            "example": {
+                                "tag": "gpu-pool",
+                                "max_slots": 4,
+                                "slot_decay_per_second": 0.0,
+                                "active": true
+                            }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Upserted concurrency limit", json!({
+                            "type": "object",
+                            "required": ["limit"],
+                            "properties": {
+                                "limit": schema_ref("ConcurrencyLimit")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/events".to_string(),
+        json!({
+            "get": {
+                "operationId": "listEvents",
+                "tags": ["Events & Webhooks"],
+                "summary": "Query historical domain events",
+                "description": "Returns persisted events ordered by `occurred_at DESC, id DESC`.",
+                "parameters": events_params,
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Persisted domain events", json!({
+                            "type": "object",
+                            "required": ["events"],
+                            "properties": {
+                                "events": { "type": "array", "items": schema_ref("Event") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/events/stream".to_string(),
+        json!({
+            "get": {
+                "operationId": "streamEvents",
+                "tags": ["Events & Webhooks"],
+                "summary": "Subscribe to live event stream (SSE)",
+                "description": "Server-Sent Events endpoint emitting default `message` events with JSON-encoded `Event` payloads. Use `name_prefix` or `resource_kind` to filter.",
+                "parameters": [
+                    {
+                        "name": "name_prefix",
+                        "in": "query",
+                        "required": false,
+                        "description": "Optional event name prefix filter (`*` matches all).",
+                        "schema": { "type": "string" }
+                    },
+                    {
+                        "name": "resource_kind",
+                        "in": "query",
+                        "required": false,
+                        "description": "Optional exact resource_kind filter.",
+                        "schema": { "type": "string" }
+                    }
+                ],
+                "responses": merge_responses(
+                    json!({
+                        "200": {
+                            "description": "Live SSE stream of Event JSON payloads",
+                            "content": {
+                                "text/event-stream": {
+                                    "schema": { "type": "string" }
+                                }
+                            }
+                        }
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/automations".to_string(),
+        json!({
+            "get": {
+                "operationId": "listAutomations",
+                "tags": ["Automations"],
+                "summary": "List automation rules",
+                "parameters": pagination_params(),
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("List of automations", json!({
+                            "type": "object",
+                            "required": ["automations"],
+                            "properties": {
+                                "automations": { "type": "array", "items": schema_ref("Automation") }
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            },
+            "post": {
+                "operationId": "upsertAutomation",
+                "tags": ["Automations"],
+                "summary": "Create or update an automation rule",
+                "description": "Upserts a reactive or proactive automation rule keyed by unique `name`. Note: POST uses `trigger` / `actions`, while GET returns `trigger_spec` / `actions_spec`.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": schema_ref("UpsertAutomationRequest"),
+                            "example": {
+                                "name": "alert-on-webhook",
+                                "enabled": true,
+                                "trigger": {
+                                    "kind": "reactive",
+                                    "event_name_prefix": "rustflow.webhook.demo",
+                                    "threshold": 1,
+                                    "within_ms": 60000
+                                },
+                                "actions": [
+                                    {
+                                        "kind": "log_alert",
+                                        "level": "info",
+                                        "message": "Webhook received"
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("Upserted automation", json!({
+                            "type": "object",
+                            "required": ["automation"],
+                            "properties": {
+                                "automation": schema_ref("Automation")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
+        "/webhooks/{slug}".to_string(),
+        json!({
+            "post": {
+                "operationId": "receiveWebhook",
+                "tags": ["Events & Webhooks"],
+                "summary": "Ingest inbound webhook event",
+                "description": "Persists and fans out an event named `rustflow.webhook.{slug}` with `resource_kind = \"webhook\"` and `resource_id = slug`.",
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": true,
+                        "description": "Webhook endpoint identifier.",
+                        "schema": { "type": "string", "minLength": 1 }
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": { "type": "object", "additionalProperties": true },
+                            "example": { "source": "docs-explorer", "batch": 1 }
+                        }
+                    }
+                },
+                "responses": merge_responses(
+                    json!({
+                        "202": json_response("Webhook event persisted and published", json!({
+                            "type": "object",
+                            "required": ["event"],
+                            "properties": {
+                                "event": schema_ref("Event")
+                            }
+                        }))
+                    }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    Value::Object(map)
+}
+
+fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "ErrorResponse".to_string(),
+        json!({
+            "type": "object",
+            "required": ["error"],
+            "properties": {
+                "error": { "type": "string" }
+            }
+        }),
+    );
+    map.insert(
+        "StateType".to_string(),
+        json!({
+            "type": "string",
+            "enum": state_types
+        }),
+    );
+    map.insert(
+        "RunKind".to_string(),
+        json!({
+            "type": "string",
+            "enum": run_kinds
+        }),
+    );
+    map.insert(
+        "StatsResponse".to_string(),
+        json!({
+            "type": "object",
+            "required": ["storage_backend", "messaging_broker", "metrics"],
+            "properties": {
+                "storage_backend": { "type": "string", "examples": ["sqlite", "postgres"] },
+                "messaging_broker": { "type": "string", "examples": ["in_memory", "redis", "nats"] },
+                "metrics": {
+                    "type": "object",
+                    "properties": {
+                        "flow_runs_created": { "type": "integer" },
+                        "flow_runs_completed": { "type": "integer" },
+                        "flow_runs_failed": { "type": "integer" },
+                        "flow_runs_cancelled": { "type": "integer" },
+                        "flow_runs_crashed": { "type": "integer" },
+                        "task_runs_created": { "type": "integer" },
+                        "task_runs_completed": { "type": "integer" },
+                        "task_runs_failed": { "type": "integer" },
+                        "events_ingested": { "type": "integer" },
+                        "automations_triggered": { "type": "integer" },
+                        "webhook_requests": { "type": "integer" }
+                    }
+                }
+            }
+        }),
+    );
+    map.insert(
+        "Flow".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "namespace", "name", "labels", "created_at", "updated_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "namespace": { "type": "string" },
+                "name": { "type": "string" },
+                "labels": { "type": "object", "additionalProperties": true },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "FlowRun".to_string(),
+        json!({
+            "type": "object",
+            "required": [
+                "id", "flow_id", "name", "state_type", "state_name",
+                "state_details", "parameters", "version", "created_at", "updated_at"
+            ],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "flow_id": { "type": "string", "format": "uuid" },
+                "deployment_id": { "type": ["string", "null"], "format": "uuid" },
+                "work_pool_id": { "type": ["string", "null"], "format": "uuid" },
+                "parent_task_run_id": { "type": ["string", "null"], "format": "uuid" },
+                "root_flow_run_id": { "type": ["string", "null"], "format": "uuid" },
+                "name": { "type": "string" },
+                "state_type": schema_ref("StateType"),
+                "state_name": { "type": "string" },
+                "state_message": { "type": ["string", "null"] },
+                "state_data_ref": { "type": ["string", "null"] },
+                "state_details": { "type": "object", "additionalProperties": true },
+                "parameters": { "type": "object", "additionalProperties": true },
+                "idempotency_key": { "type": ["string", "null"] },
+                "scheduled_start_time": { "type": ["string", "null"], "format": "date-time" },
+                "start_time": { "type": ["string", "null"], "format": "date-time" },
+                "end_time": { "type": ["string", "null"], "format": "date-time" },
+                "version": { "type": "integer" },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "TaskRun".to_string(),
+        json!({
+            "type": "object",
+            "required": [
+                "id", "flow_run_id", "task_key", "name", "state_type", "state_name",
+                "state_details", "attempt", "version", "created_at", "updated_at"
+            ],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "flow_run_id": { "type": "string", "format": "uuid" },
+                "task_key": { "type": "string" },
+                "name": { "type": "string" },
+                "cache_key": { "type": ["string", "null"] },
+                "state_type": schema_ref("StateType"),
+                "state_name": { "type": "string" },
+                "state_message": { "type": ["string", "null"] },
+                "state_data_ref": { "type": ["string", "null"] },
+                "state_details": { "type": "object", "additionalProperties": true },
+                "attempt": { "type": "integer" },
+                "start_time": { "type": ["string", "null"], "format": "date-time" },
+                "end_time": { "type": ["string", "null"], "format": "date-time" },
+                "version": { "type": "integer" },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "StateTransition".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "run_kind", "run_id", "to_state", "state_name", "details", "occurred_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "run_kind": schema_ref("RunKind"),
+                "run_id": { "type": "string", "format": "uuid" },
+                "from_state": { "oneOf": [schema_ref("StateType"), { "type": "null" }] },
+                "to_state": schema_ref("StateType"),
+                "state_name": { "type": "string" },
+                "reason": { "type": ["string", "null"] },
+                "details": { "type": "object", "additionalProperties": true },
+                "occurred_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "LogEntry".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "level", "message", "logger_name", "timestamp"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "flow_run_id": { "type": ["string", "null"], "format": "uuid" },
+                "task_run_id": { "type": ["string", "null"], "format": "uuid" },
+                "level": { "type": "string" },
+                "message": { "type": "string" },
+                "logger_name": { "type": "string" },
+                "timestamp": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "CancelRequest".to_string(),
+        json!({
+            "type": "object",
+            "properties": {
+                "reason": { "type": "string" }
+            }
+        }),
+    );
+    map.insert(
+        "Schedule".to_string(),
+        json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "required": ["kind", "expression", "timezone"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "cron" },
+                        "expression": { "type": "string" },
+                        "timezone": { "type": "string" }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "seconds"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "interval" },
+                        "seconds": { "type": "integer", "minimum": 1 },
+                        "anchor_time": { "type": ["string", "null"], "format": "date-time" }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "rrule", "timezone"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "rrule" },
+                        "rrule": { "type": "string" },
+                        "timezone": { "type": "string" }
+                    }
+                }
+            ]
+        }),
+    );
+    map.insert(
+        "Deployment".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "flow_id", "name", "parameters", "paused", "version", "created_at", "updated_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "flow_id": { "type": "string", "format": "uuid" },
+                "work_pool_id": { "type": ["string", "null"], "format": "uuid" },
+                "name": { "type": "string" },
+                "schedule": { "oneOf": [schema_ref("Schedule"), { "type": "null" }] },
+                "parameters": { "type": "object", "additionalProperties": true },
+                "paused": { "type": "boolean" },
+                "version": { "type": "integer" },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "UpsertDeploymentRequest".to_string(),
+        json!({
+            "type": "object",
+            "required": ["flow_id", "name"],
+            "properties": {
+                "flow_id": { "type": "string", "format": "uuid" },
+                "work_pool_id": { "type": ["string", "null"], "format": "uuid" },
+                "name": { "type": "string" },
+                "schedule": { "oneOf": [schema_ref("Schedule"), { "type": "null" }] },
+                "parameters": { "type": "object", "additionalProperties": true },
+                "paused": { "type": "boolean", "default": false }
+            }
+        }),
+    );
+    map.insert(
+        "TriggerDeploymentRequest".to_string(),
+        json!({
+            "type": "object",
+            "properties": {
+                "parameters": { "type": "object", "additionalProperties": true },
+                "name": { "type": "string" }
+            }
+        }),
+    );
+    map.insert(
+        "WorkPool".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "name", "pool_type", "base_job_template", "paused", "created_at", "updated_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "name": { "type": "string" },
+                "pool_type": { "type": "string", "examples": ["process", "docker", "kubernetes"] },
+                "base_job_template": { "type": "object", "additionalProperties": true },
+                "paused": { "type": "boolean" },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "UpsertWorkPoolRequest".to_string(),
+        json!({
+            "type": "object",
+            "required": ["name", "pool_type"],
+            "properties": {
+                "name": { "type": "string" },
+                "pool_type": { "type": "string" },
+                "base_job_template": { "type": "object", "additionalProperties": true },
+                "paused": { "type": "boolean", "default": false }
+            }
+        }),
+    );
+    map.insert(
+        "Worker".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "work_pool_id", "name", "status", "metadata", "last_heartbeat_at", "created_at", "updated_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "work_pool_id": { "type": "string", "format": "uuid" },
+                "name": { "type": "string" },
+                "status": { "type": "string" },
+                "metadata": { "type": "object", "additionalProperties": true },
+                "last_heartbeat_at": { "type": "string", "format": "date-time" },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "ConcurrencyLimit".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "tag", "max_slots", "active_slots", "slot_decay_per_second", "active", "created_at", "updated_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "tag": { "type": "string" },
+                "max_slots": { "type": "integer", "minimum": 0 },
+                "active_slots": { "type": "integer", "minimum": 0 },
+                "slot_decay_per_second": { "type": "number" },
+                "active": { "type": "boolean" },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "UpsertConcurrencyLimitRequest".to_string(),
+        json!({
+            "type": "object",
+            "required": ["tag", "max_slots"],
+            "properties": {
+                "tag": { "type": "string" },
+                "max_slots": { "type": "integer", "minimum": 0 },
+                "slot_decay_per_second": { "type": "number", "default": 0.0 },
+                "active": { "type": "boolean", "default": true }
+            }
+        }),
+    );
+    map.insert(
+        "Event".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "name", "resource_id", "resource_kind", "payload", "occurred_at", "received_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "name": { "type": "string" },
+                "resource_id": { "type": "string" },
+                "resource_kind": { "type": "string" },
+                "payload": { "type": "object", "additionalProperties": true },
+                "occurred_at": { "type": "string", "format": "date-time" },
+                "received_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "TriggerSpec".to_string(),
+        json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "required": ["kind", "event_name_prefix", "within_ms"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "reactive" },
+                        "event_name_prefix": { "type": "string" },
+                        "resource_kind": { "type": ["string", "null"] },
+                        "resource_id": { "type": ["string", "null"] },
+                        "threshold": { "type": "integer", "minimum": 1, "default": 1 },
+                        "within_ms": { "type": "integer", "minimum": 1 },
+                        "group_by_resource": { "type": "boolean", "default": false }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "after_event_prefix", "expect_event_prefix", "within_ms"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "proactive" },
+                        "after_event_prefix": { "type": "string" },
+                        "expect_event_prefix": { "type": "string" },
+                        "resource_kind": { "type": ["string", "null"] },
+                        "within_ms": { "type": "integer", "minimum": 1 }
+                    }
+                }
+            ]
+        }),
+    );
+    map.insert(
+        "ActionSpec".to_string(),
+        json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "required": ["kind", "deployment_id"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "trigger_deployment" },
+                        "deployment_id": { "type": "string", "format": "uuid" },
+                        "parameters": { "type": "object", "additionalProperties": true },
+                        "name_prefix": { "type": ["string", "null"] }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "cancel_flow_run" },
+                        "flow_run_id": { "type": ["string", "null"], "format": "uuid" },
+                        "reason": { "type": ["string", "null"] }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "url"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "webhook" },
+                        "url": { "type": "string", "format": "uri" },
+                        "headers": {
+                            "type": "object",
+                            "additionalProperties": { "type": "string" }
+                        }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "level", "message"],
+                    "properties": {
+                        "kind": { "type": "string", "const": "log_alert" },
+                        "level": { "type": "string" },
+                        "message": { "type": "string" }
+                    }
+                }
+            ]
+        }),
+    );
+    map.insert(
+        "Automation".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "name", "enabled", "trigger_spec", "actions_spec", "created_at", "updated_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "name": { "type": "string" },
+                "enabled": { "type": "boolean" },
+                "trigger_spec": schema_ref("TriggerSpec"),
+                "actions_spec": { "type": "array", "items": schema_ref("ActionSpec") },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "UpsertAutomationRequest".to_string(),
+        json!({
+            "type": "object",
+            "required": ["name", "trigger", "actions"],
+            "properties": {
+                "name": { "type": "string" },
+                "enabled": { "type": "boolean", "default": true },
+                "trigger": schema_ref("TriggerSpec"),
+                "actions": { "type": "array", "items": schema_ref("ActionSpec") }
+            }
+        }),
+    );
+    Value::Object(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REGISTERED_API_PATHS: &[(&str, &[&str])] = &[
+        ("/healthz", &["get"]),
+        ("/readyz", &["get"]),
+        ("/metrics", &["get"]),
+        ("/openapi.json", &["get"]),
+        ("/api/v1/stats", &["get"]),
+        ("/api/v1/flows", &["get"]),
+        ("/api/v1/flow-runs", &["get"]),
+        ("/api/v1/flow-runs/{id}", &["get"]),
+        ("/api/v1/flow-runs/{id}/transitions", &["get"]),
+        ("/api/v1/flow-runs/{id}/logs", &["get"]),
+        ("/api/v1/flow-runs/{id}/cancel", &["post"]),
+        ("/api/v1/deployments", &["get", "post"]),
+        ("/api/v1/deployments/{id}/run", &["post"]),
+        ("/api/v1/work-pools", &["get", "post"]),
+        ("/api/v1/work-pools/{id}/workers", &["get"]),
+        ("/api/v1/concurrency-limits", &["get", "post"]),
+        ("/api/v1/events", &["get"]),
+        ("/api/v1/events/stream", &["get"]),
+        ("/api/v1/automations", &["get", "post"]),
+        ("/webhooks/{slug}", &["post"]),
+    ];
+
+    fn collect_refs(node: &Value, out: &mut Vec<String>) {
+        match node {
+            Value::Object(map) => {
+                if let Some(Value::String(r)) = map.get("$ref") {
+                    out.push(r.clone());
+                }
+                for val in map.values() {
+                    collect_refs(val, out);
+                }
+            }
+            Value::Array(arr) => {
+                for val in arr {
+                    collect_refs(val, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn openapi_spec_is_valid_3_1_and_all_refs_resolve() {
+        let doc = openapi_document();
+        assert_eq!(doc["openapi"], "3.1.0");
+        assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
+
+        let schemas = doc["components"]["schemas"]
+            .as_object()
+            .expect("components.schemas object");
+        let mut refs = Vec::new();
+        collect_refs(doc, &mut refs);
+        assert!(!refs.is_empty());
+
+        for r in refs {
+            let name = r
+                .strip_prefix("#/components/schemas/")
+                .unwrap_or_else(|| panic!("unexpected $ref format: {r}"));
+            assert!(
+                schemas.contains_key(name),
+                "unresolved OpenAPI schema $ref: {r}"
+            );
+        }
+
+        let paths = doc["paths"].as_object().expect("paths object");
+        for (path, item) in paths {
+            let methods = item.as_object().expect("path item object");
+            for (method, op) in methods {
+                assert!(
+                    op["operationId"].as_str().is_some_and(|s| !s.is_empty()),
+                    "{method} {path} missing operationId"
+                );
+                assert!(
+                    op["summary"].as_str().is_some_and(|s| !s.is_empty()),
+                    "{method} {path} missing summary"
+                );
+                assert!(
+                    op["tags"].as_array().is_some_and(|a| !a.is_empty()),
+                    "{method} {path} missing tags"
+                );
+                assert!(
+                    op["responses"].as_object().is_some_and(|m| !m.is_empty()),
+                    "{method} {path} missing responses"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn openapi_state_type_enum_matches_core_exactly() {
+        let doc = openapi_document();
+        let enum_vals: Vec<&str> = doc["components"]["schemas"]["StateType"]["enum"]
+            .as_array()
+            .expect("StateType enum array")
+            .iter()
+            .map(|v| v.as_str().expect("string enum value"))
+            .collect();
+        let expected: Vec<&str> = StateType::all().iter().map(|s| s.as_str()).collect();
+        assert_eq!(enum_vals, expected);
+    }
+
+    #[test]
+    fn openapi_covers_all_registered_http_api_routes() {
+        let doc = openapi_document();
+        let paths = doc["paths"].as_object().expect("paths object");
+        for (path, methods) in REGISTERED_API_PATHS {
+            let item = paths
+                .get(*path)
+                .unwrap_or_else(|| panic!("missing OpenAPI path: {path}"));
+            for method in *methods {
+                assert!(
+                    item.get(*method).is_some(),
+                    "missing OpenAPI operation: {method} {path}"
+                );
+            }
+        }
+    }
+}

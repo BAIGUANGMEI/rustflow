@@ -313,6 +313,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 
 ## 文档导航
 
+- [API 文档 (docs/api.md)](docs/api.md)（服务启动后可直接访问 `/docs` 与 `/openapi.json`）
 - [架构设计 (docs/architecture.md)](docs/architecture.md)
 - [部署指南 (docs/deployment.md)](docs/deployment.md)
 - [性能基准报告 (docs/benchmarks.md)](docs/benchmarks.md)

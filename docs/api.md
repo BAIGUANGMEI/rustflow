@@ -1,0 +1,219 @@
+# rustflow API Reference
+
+`rustflow-server` serves **HTTP/1.1 + HTTP/2 JSON REST, SSE, Prometheus metrics, webhooks, the embedded Web UI, and gRPC (`h2c`)** on a **single TCP port** (default: `http://127.0.0.1:4200`).
+
+- **Interactive API Explorer**: `GET http://127.0.0.1:4200/docs` (zero-CDN UI backed by live `/openapi.json`)
+- **OpenAPI 3.1.0 Spec**: `GET http://127.0.0.1:4200/openapi.json`
+- **Operations Workbench**: `GET http://127.0.0.1:4200/`
+- **Prometheus Metrics**: `GET http://127.0.0.1:4200/metrics`
+- **Protobuf / gRPC Contracts**: [`proto/rustflow/v1/`](../proto/rustflow/v1/)
+
+---
+
+## 1. Error Format & HTTP Status Mapping
+
+All JSON error responses use:
+
+```json
+{
+  "error": "entity flow_run with id ... not found"
+}
+```
+
+| `RustflowError` Variant | HTTP Status | Meaning |
+| --- | --- | --- |
+| `InvalidInput`, `Serialization` | `400 Bad Request` | Invalid UUID, enum value, filter, or malformed JSON |
+| `NotFound` | `404 Not Found` | Requested entity does not exist |
+| `Conflict`, `VersionMismatch`, `InvalidStateTransition` | `409 Conflict` | Optimistic CAS mismatch or invalid lifecycle transition |
+| `ConcurrencyLimitExceeded` | `429 Too Many Requests` | Concurrency slot budget exhausted |
+| `Config`, `Database`, `Internal` | `500 Internal Server Error` | Server or storage backend failure |
+| Storage probe failure on `GET /readyz` | `503 Service Unavailable` | Database health check failed |
+
+---
+
+## 2. HTTP / JSON REST, SSE & Webhook API
+
+Source of truth: [`crates/rustflow-server/src/http.rs`](../crates/rustflow-server/src/http.rs) and [`crates/rustflow-server/src/openapi.rs`](../crates/rustflow-server/src/openapi.rs).
+
+### System & Observability
+
+| Method & Path | Query | Description |
+| --- | --- | --- |
+| `GET /healthz` | — | Liveness probe returning `{"status":"ok"}` |
+| `GET /readyz` | — | Readiness probe verifying DB connectivity (`200` / `503`) |
+| `GET /metrics` | — | Prometheus text format (`0.0.4`) counters |
+| `GET /openapi.json` | — | OpenAPI 3.1.0 specification document |
+| `GET /api/v1/stats` | — | `storage_backend`, `messaging_broker`, and atomic counter snapshot |
+
+### Flows & Flow Runs
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
+| `GET /api/v1/flow-runs` | `?flow_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
+| `GET /api/v1/flow-runs/{id}` | Path `id` (UUID) | `200 { "flow_run": FlowRun, "task_runs": TaskRun[] }` |
+| `GET /api/v1/flow-runs/{id}/transitions` | Path `id` (UUID) | `200 { "transitions": StateTransition[] }` |
+| `GET /api/v1/flow-runs/{id}/logs` | Path `id` (UUID), `?limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
+| `POST /api/v1/flow-runs/{id}/cancel` | Optional `{ "reason": "..." }` | `200 { "flow_run": FlowRun }` |
+
+Canonical `StateType` values (from `rustflow_core::StateType`):
+
+`scheduled`, `pending`, `running`, `paused`, `awaiting_retry`, `awaiting_concurrency_slot`, `cancelling`, `completed`, `failed`, `crashed`, `cancelled`.
+
+```bash
+# Filter failed runs
+curl "http://127.0.0.1:4200/api/v1/flow-runs?state_type=failed&limit=20"
+
+# Cancel a running flow run
+curl -X POST "http://127.0.0.1:4200/api/v1/flow-runs/<RUN_ID>/cancel" \
+  -H "Content-Type: application/json" \
+  -d '{"reason":"operator requested abort"}'
+```
+
+### Deployments
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
+| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, name, schedule?, parameters?, paused? }` | `200 { "deployment": Deployment }` (upsert by `(flow_id, name)`) |
+| `POST /api/v1/deployments/{id}/run` | Optional `{ parameters?, name? }` | `201 { "flow_run": FlowRun }` |
+
+Supported `schedule` variants (`Schedule` tagged enum):
+- `{"kind": "cron", "expression": "0 2 * * *", "timezone": "UTC"}`
+- `{"kind": "interval", "seconds": 3600, "anchor_time": null}`
+- `{"kind": "rrule", "rrule": "FREQ=DAILY;BYHOUR=9", "timezone": "UTC"}`
+
+```bash
+curl -X POST "http://127.0.0.1:4200/api/v1/deployments/<DEPLOYMENT_ID>/run" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"manual-backfill","parameters":{"partition":"2026-12-30"}}'
+```
+
+### Work Pools & Workers
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/work-pools` | `?limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` |
+| `POST /api/v1/work-pools` | `{ name, pool_type, base_job_template?, paused? }` | `200 { "work_pool": WorkPool }` (upsert by `name`) |
+| `GET /api/v1/work-pools/{id}/workers` | Path `id` (UUID) | `200 { "workers": Worker[] }` |
+
+```bash
+curl -X POST "http://127.0.0.1:4200/api/v1/work-pools" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"docker-batch","pool_type":"docker","base_job_template":{"image":"python:3.12-slim","command":["python","-m","pipeline"]},"paused":false}'
+```
+
+### Concurrency Limits
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/concurrency-limits` | `?limit=100&offset=0` | `200 { "limits": ConcurrencyLimit[] }` |
+| `POST /api/v1/concurrency-limits` | `{ tag, max_slots, slot_decay_per_second?, active? }` | `200 { "limit": ConcurrencyLimit }` (upsert by `tag`) |
+
+```bash
+curl -X POST "http://127.0.0.1:4200/api/v1/concurrency-limits" \
+  -H "Content-Type: application/json" \
+  -d '{"tag":"gpu-pool","max_slots":4,"slot_decay_per_second":0.0,"active":true}'
+```
+
+### Events, SSE & Webhooks
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/events` | `?name_prefix&resource_kind&resource_id&limit=100&offset=0` | `200 { "events": Event[] }` |
+| `GET /api/v1/events/stream` | `?name_prefix&resource_kind` | `200 text/event-stream` (default `message` events containing `Event` JSON) |
+| `POST /webhooks/{slug}` | Arbitrary JSON object | `202 { "event": Event }` (`name = "rustflow.webhook.{slug}"`) |
+
+```bash
+# Subscribe to real-time webhook events
+curl -N "http://127.0.0.1:4200/api/v1/events/stream?name_prefix=rustflow.webhook"
+
+# Send an inbound webhook event
+curl -X POST "http://127.0.0.1:4200/webhooks/deploy-trigger" \
+  -H "Content-Type: application/json" \
+  -d '{"batch":1}'
+```
+
+### Automations
+
+| Method & Path | Parameters / Body | Response |
+| --- | --- | --- |
+| `GET /api/v1/automations` | `?limit=50&offset=0` | `200 { "automations": Automation[] }` |
+| `POST /api/v1/automations` | `{ name, enabled?, trigger, actions }` | `200 { "automation": Automation }` (upsert by `name`) |
+
+> **Field name note**: `POST /api/v1/automations` expects `trigger` and `actions`, while `GET /api/v1/automations` returns persisted records with `trigger_spec` and `actions_spec`.
+
+```bash
+# Reactive rule: trigger log alert after 2 matching webhooks within 60s
+curl -X POST "http://127.0.0.1:4200/api/v1/automations" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "webhook-alert",
+    "enabled": true,
+    "trigger": {
+      "kind": "reactive",
+      "event_name_prefix": "rustflow.webhook.deploy-trigger",
+      "threshold": 2,
+      "within_ms": 60000
+    },
+    "actions": [
+      { "kind": "log_alert", "level": "info", "message": "threshold reached" }
+    ]
+  }'
+```
+
+Supported `actions` kinds: `trigger_deployment`, `cancel_flow_run`, `webhook` (`http://` or `https://`), `log_alert`.
+
+---
+
+## 3. gRPC API (`rustflow.v1`, Single-Port `h2c`)
+
+All SDK and Worker hot paths use Tonic gRPC on the same port (`http://127.0.0.1:4200`). Shared types live in [`common.proto`](../proto/rustflow/v1/common.proto).
+
+### `OrchestrationService` ([`orchestration.proto`](../proto/rustflow/v1/orchestration.proto))
+
+| RPC | Kind | Purpose |
+| --- | --- | --- |
+| `UpsertFlow` | Unary | Register/update flow metadata by `(namespace, name)` |
+| `CreateFlowRun` | Unary | Create a flow run (idempotent with `idempotency_key`) |
+| `GetFlowRun` | Unary | Fetch a flow run by ID |
+| `ListFlowRuns` | Unary | Query flow runs by flow, pool, root run, state types, time, pagination |
+| `CreateTaskRun` | Unary | Create a task run attached to a flow run |
+| `ProposeFlowRunState` | Unary | Evaluate `RulePipeline` and atomically CAS flow run state (`expected_version`) |
+| `ProposeTaskRunState` | Unary | Evaluate `RulePipeline` and atomically CAS task run state (`expected_version`) |
+| `AcquireConcurrencyLease` | Unary | Acquire TTL-bound concurrency slot lease |
+| `RenewConcurrencyLease` | Unary | Extend expiry of an active lease |
+| `ReleaseConcurrencyLease` | Unary | Release lease idempotently |
+| `StreamLogs` | Client stream | Batch-ingest structured logs |
+| `SubscribeSignals` | Server stream | Receive live cancellation control signals |
+
+### `WorkerService` ([`worker.proto`](../proto/rustflow/v1/worker.proto))
+
+| RPC | Kind | Purpose |
+| --- | --- | --- |
+| `RegisterWorker` | Unary | Register/refresh worker in a work pool |
+| `Heartbeat` | Unary | Update worker status and heartbeat timestamp |
+| `StreamWork` | Server stream | Push-based work assignment stream |
+| `PollWork` | Unary | Pull-based fallback work claim |
+| `ReportInfraEvent` | Unary | Report worker/infrastructure lifecycle events |
+
+### `EventService` ([`events.proto`](../proto/rustflow/v1/events.proto))
+
+| RPC | Kind | Purpose |
+| --- | --- | --- |
+| `IngestEvents` | Unary | Persist-before-fanout batch ingestion of domain events |
+| `SubscribeEvents` | Server stream | Real-time filtered event subscription |
+
+### Example with `grpcurl`
+
+Since gRPC reflection is not enabled by default, pass the `.proto` path explicitly:
+
+```bash
+grpcurl -plaintext \
+  -import-path proto \
+  -proto rustflow/v1/orchestration.proto \
+  -d '{"namespace":"analytics","name":"demo-flow","labels_json":"{}"}' \
+  127.0.0.1:4200 rustflow.v1.OrchestrationService/UpsertFlow
+```
+
+For Python integration using the native PyO3 SDK, see [`crates/rustflow-sdk-python/`](../crates/rustflow-sdk-python/).

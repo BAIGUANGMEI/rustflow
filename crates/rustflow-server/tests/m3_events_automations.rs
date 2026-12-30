@@ -566,6 +566,29 @@ async fn m3_single_port_grpc_event_service_sse_metrics_and_web_ui() {
     );
     assert!(!js_body.is_empty());
 
+    // 1a. Built-in OpenAPI 3.1.0 spec and interactive zero-CDN API explorer
+    let (oa_status, oa_ct, oa_body) = srv.http_raw(Method::GET, "/openapi.json", None).await;
+    assert_eq!(oa_status, StatusCode::OK);
+    assert!(
+        oa_ct.contains("application/json"),
+        "unexpected openapi content-type: {oa_ct}"
+    );
+    let oa_json: Value = serde_json::from_str(&oa_body).expect("valid openapi json");
+    assert_eq!(oa_json["openapi"], "3.1.0");
+    assert!(oa_json["paths"]["/api/v1/flow-runs"].is_object());
+    assert!(oa_json["paths"]["/api/v1/concurrency-limits"].is_object());
+    assert!(oa_json["paths"]["/api/v1/events/stream"].is_object());
+    assert!(oa_json["paths"]["/webhooks/{slug}"].is_object());
+    assert!(oa_json["components"]["schemas"]["StateType"].is_object());
+
+    let (docs_status, docs_ct, docs_html) = srv.http_raw(Method::GET, "/docs", None).await;
+    assert_eq!(docs_status, StatusCode::OK);
+    assert!(
+        docs_ct.contains("text/html"),
+        "unexpected docs content-type: {docs_ct}"
+    );
+    assert!(docs_html.contains("/openapi.json"));
+
     // 1b. Concurrency limits upsert + list endpoint
     let (up_status, up_json) = srv
         .http_json(

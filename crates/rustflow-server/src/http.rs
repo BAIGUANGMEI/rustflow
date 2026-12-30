@@ -33,6 +33,7 @@ use crate::work_hub::WorkNotifyHub;
 const EMBEDDED_UI_HTML: &str = include_str!("ui/index.html");
 const EMBEDDED_UI_CSS: &str = include_str!("ui/app.css");
 const EMBEDDED_UI_JS: &str = include_str!("ui/app.js");
+const EMBEDDED_DOCS_HTML: &str = include_str!("ui/docs.html");
 const SSE_BUFFER: usize = 128;
 
 #[derive(Clone, Debug)]
@@ -171,6 +172,8 @@ pub(crate) fn build_http_router(
     };
     Router::new()
         .route("/", get(index_html))
+        .route("/docs", get(docs_html))
+        .route("/openapi.json", get(openapi_json))
         .route("/assets/app.css", get(ui_css))
         .route("/assets/app.js", get(ui_js))
         .route("/healthz", get(healthz))
@@ -212,6 +215,17 @@ pub(crate) fn build_http_router(
 
 async fn index_html() -> Html<&'static str> {
     Html(EMBEDDED_UI_HTML)
+}
+
+async fn docs_html() -> Html<&'static str> {
+    Html(EMBEDDED_DOCS_HTML)
+}
+
+async fn openapi_json() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(crate::openapi::openapi_document().clone()),
+    )
 }
 
 async fn ui_css() -> impl IntoResponse {

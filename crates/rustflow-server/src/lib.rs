@@ -5,6 +5,7 @@ pub mod event_grpc;
 pub mod grpc;
 pub mod http;
 pub mod metrics;
+pub mod openapi;
 pub mod signals;
 pub mod work_hub;
 pub mod worker_grpc;
