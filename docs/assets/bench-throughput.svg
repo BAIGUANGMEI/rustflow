@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="466" viewBox="0 0 960 466" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <rect width="960" height="466" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="44" fill="#e6edf3" font-size="20" font-weight="700">rustflow-bench Throughput Comparison (higher is better)</text>
+  <text x="36" y="67" fill="#8b949e" font-size="12.5">Measured in --release mode · Windows 10 (14 logical CPUs) · rustc 1.96.0 · concurrency=8 (event batch=10, conc=1)</text>
+
+  <!-- Legend (own row below subtitle to prevent any overlap) -->
+  <rect x="36" y="83" width="13" height="13" rx="3" fill="#3b82f6"/>
+  <text x="56" y="94" fill="#c9d1d9" font-size="12.5" font-weight="500">SQLite WAL (200 ops, local SSD)</text>
+  <rect x="290" y="83" width="13" height="13" rx="3" fill="#10b981"/>
+  <text x="310" y="94" fill="#c9d1d9" font-size="12.5" font-weight="500">PostgreSQL 17 (100 ops, Docker loopback TCP)</text>
+
+  <!-- Gridlines (x=270..780 => width 510, max=7000) -->
+  <g stroke="#21262d" stroke-width="1">
+    <line x1="270" y1="120" x2="270" y2="408"/>
+    <line x1="342.9" y1="120" x2="342.9" y2="408"/>
+    <line x1="415.7" y1="120" x2="415.7" y2="408"/>
+    <line x1="488.6" y1="120" x2="488.6" y2="408"/>
+    <line x1="561.4" y1="120" x2="561.4" y2="408"/>
+    <line x1="634.3" y1="120" x2="634.3" y2="408"/>
+    <line x1="707.1" y1="120" x2="707.1" y2="408"/>
+    <line x1="780" y1="120" x2="780" y2="408"/>
+  </g>
+
+  <!-- X-axis labels -->
+  <g fill="#8b949e" font-size="11" text-anchor="middle">
+    <text x="270" y="428">0</text>
+    <text x="342.9" y="428">1,000</text>
+    <text x="415.7" y="428">2,000</text>
+    <text x="488.6" y="428">3,000</text>
+    <text x="561.4" y="428">4,000</text>
+    <text x="634.3" y="428">5,000</text>
+    <text x="707.1" y="428">6,000</text>
+    <text x="780" y="428">7,000 ops/s</text>
+  </g>
+
+  <!-- Row 1: event_ingest_and_fanout -->
+  <text x="256" y="146" fill="#e6edf3" font-size="13" font-weight="600" text-anchor="end">event_ingest_and_fanout</text>
+  <text x="256" y="162" fill="#8b949e" font-size="11" text-anchor="end">events/s (batch=10)</text>
+  <rect x="270" y="132" width="464.9" height="17" rx="4" fill="#3b82f6"/>
+  <text x="742.9" y="145" fill="#93c5fd" font-size="12" font-weight="600">6,380.3 events/s</text>
+  <rect x="270" y="153" width="95.9" height="17" rx="4" fill="#10b981"/>
+  <text x="373.9" y="166" fill="#6ee7b7" font-size="12" font-weight="600">1,316.7 events/s</text>
+
+  <!-- Row 2: concurrency_lease_contention -->
+  <text x="256" y="204" fill="#e6edf3" font-size="13" font-weight="600" text-anchor="end">concurrency_lease_contention</text>
+  <text x="256" y="220" fill="#8b949e" font-size="11" text-anchor="end">acquire + release</text>
+  <rect x="270" y="190" width="274.9" height="17" rx="4" fill="#3b82f6"/>
+  <text x="552.9" y="203" fill="#93c5fd" font-size="12" font-weight="600">3,773.8 ops/s</text>
+  <rect x="270" y="211" width="19.0" height="17" rx="4" fill="#10b981"/>
+  <text x="297.0" y="224" fill="#6ee7b7" font-size="12" font-weight="600">260.8 ops/s</text>
+
+  <!-- Row 3: work_claiming_contention -->
+  <text x="256" y="262" fill="#e6edf3" font-size="13" font-weight="600" text-anchor="end">work_claiming_contention</text>
+  <text x="256" y="278" fill="#8b949e" font-size="11" text-anchor="end">0 duplicate claims</text>
+  <rect x="270" y="248" width="231.4" height="17" rx="4" fill="#3b82f6"/>
+  <text x="509.4" y="261" fill="#93c5fd" font-size="12" font-weight="600">3,176.0 ops/s</text>
+  <rect x="270" y="269" width="83.0" height="17" rx="4" fill="#10b981"/>
+  <text x="361.0" y="282" fill="#6ee7b7" font-size="12" font-weight="600">1,138.8 ops/s</text>
+
+  <!-- Row 4: flow_run_lifecycle -->
+  <text x="256" y="320" fill="#e6edf3" font-size="13" font-weight="600" text-anchor="end">flow_run_lifecycle</text>
+  <text x="256" y="336" fill="#8b949e" font-size="11" text-anchor="end">4 CAS writes + audit</text>
+  <rect x="270" y="306" width="50.0" height="17" rx="4" fill="#3b82f6"/>
+  <text x="328.0" y="319" fill="#93c5fd" font-size="12" font-weight="600">685.9 ops/s</text>
+  <rect x="270" y="327" width="23.2" height="17" rx="4" fill="#10b981"/>
+  <text x="301.2" y="340" fill="#6ee7b7" font-size="12" font-weight="600">318.6 ops/s</text>
+
+  <!-- Row 5: grpc_end_to_end -->
+  <text x="256" y="378" fill="#e6edf3" font-size="13" font-weight="600" text-anchor="end">grpc_end_to_end</text>
+  <text x="256" y="394" fill="#8b949e" font-size="11" text-anchor="end">2 tasks + logs over h2c</text>
+  <rect x="270" y="364" width="9.0" height="17" rx="4" fill="#3b82f6"/>
+  <text x="287.0" y="377" fill="#93c5fd" font-size="12" font-weight="600">122.9 flows/s</text>
+  <rect x="270" y="385" width="5.3" height="17" rx="4" fill="#10b981"/>
+  <text x="283.3" y="398" fill="#6ee7b7" font-size="12" font-weight="600">72.7 flows/s</text>
+
+  <!-- Footer -->
+  <text x="36" y="451" fill="#6e7681" font-size="11">Source: docs/benchmarks.md · Run `cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --format markdown` to reproduce.</text>
+</svg>

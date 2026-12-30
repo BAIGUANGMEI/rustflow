@@ -1,127 +1,161 @@
+<div align="center">
+
 # rustflow
 
-A dynamic, code-first workflow orchestration engine written in Rust—inspired by Prefect's developer experience, engineered as a single binary for local SQLite development and horizontally scalable PostgreSQL clusters.
+**用 Rust 构建的高性能动态工作流编排引擎**
 
-## Architecture Overview
+汲取 Prefect 的代码优先开发体验，兼顾**单二进制 + SQLite 开箱即用**与 **PostgreSQL + Redis/NATS 生产集群**
+
+<p>
+  <img alt="Rust 1.95+" src="https://img.shields.io/badge/Rust-1.95%2B-orange?logo=rust&logoColor=white" />
+  <img alt="Edition 2024" src="https://img.shields.io/badge/Edition-2024-blue" />
+  <img alt="unsafe_code forbid" src="https://img.shields.io/badge/unsafe__code-forbid-success" />
+  <img alt="Release v0.1.0" src="https://img.shields.io/badge/version-v0.1.0-informational" />
+  <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-green" />
+</p>
+
+<p>
+  <a href="#核心特性">核心特性</a> ·
+  <a href="#内置-web-ui">Web UI</a> ·
+  <a href="#系统架构">架构设计</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#性能对比与基准图表">性能对比</a> ·
+  <a href="#文档导航">文档</a>
+</p>
+
+</div>
+
+---
+
+## 产品简介
+
+**rustflow** 是一个面向数据工程、ML 流水线与分布式任务编排的开源工作流引擎。它没有沉重的 DAG 静态编译限制，也不需要启动一堆外部组件才能跑起来：
+
+- **本地开发**：一个 `rustflow` 二进制 + SQLite WAL 文件，几秒钟内即可拉起完整控制面、调度器、自动化引擎、gRPC API 与 Web 控制台。
+- **生产部署**：通过配置文件或 `RUSTFLOW_*` 环境变量零代码切换至 PostgreSQL 17 集群与 Redis Streams / NATS JetStream 事件总线，并按需对接 Process、Docker 或 Kubernetes Worker。
+- **跨语言体验**：核心状态机、租约、日志批处理与并发控制下沉至 Rust 内核，Python 开发者通过 `PyO3` 原生绑定享受 `@flow` / `@task` 装饰器并自动释放 GIL。
+
+## 核心特性
+
+| 维度 | 能力说明 |
+| --- | --- |
+| **单二进制单端口** | 同一 TCP 端口同时承载 gRPC（`OrchestrationService` / `WorkerService` / `EventService`，`h2c`）、HTTP/JSON REST、SSE 实时流、Prometheus `/metrics` 与内置 Web UI |
+| **双引擎持久化存储** | **SQLite WAL**（单写池 + 并发只读池物理分离）与 **PostgreSQL 17**（原生 `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED` 无重复认领），共享 10 场景一致性测试 |
+| **纳秒级纯规则管道** | `RulePipeline` 完全 I/O 无关，内置终态保护、取消传播、缓存短路、并发闸门与指数退避重试，经 `proptest` 属性测试验证 |
+| **Hybrid Push+Pull Worker** | `WorkNotifyHub` 实时推送 + 250ms 拉取兜底，MiniJinja `base_job_template` 动态渲染，支持 **Process**、**Docker** 与 **Kubernetes**（`--features kubernetes`）三种执行驱动 |
+| **事件驱动自动化** | `EventIngestor` 先落库后扇出；支持滑窗 **Reactive** 阈值触发与 `DelayQueue` **Proactive** SLA 超时/解除触发（含重启自动恢复），内置部署触发、任务取消、HTTP/HTTPS Webhook 与告警日志动作 |
+| **优雅关机与安全** | 共享 `CancellationToken` 贯通 SSE、gRPC 长流与后台守护服务；出站 Webhook 支持 `rustls` + `webpki-roots` TLS；全工作区启用 `unsafe_code = "forbid"` |
+
+## 内置 Web UI
+
+启动服务后访问 `http://127.0.0.1:4200/` 即可打开零外部 CDN 依赖的内嵌深色控制台：
+
+![rustflow 内置 Web UI 控制台截图](docs/assets/webui-dashboard.png)
+
+- **实时指标总览**：Flow Runs 创建 / 完成 / 失败 / 崩溃、事件摄取量、自动化触发次数与 Webhook 接收量。
+- **全链路运行检查**：查看最近 Flow Runs、展开 Task Runs 与重试次数、完整状态迁移链（`from -> to`）与异步日志，支持一键取消。
+- **部署与资源池**：浏览 Flows、Work Pools、在线 Worker 心跳状态，以及手动触发 Deployments 运行。
+- **自动化与事件流**：可视化查看/创建 Reactive 与 Proactive JSON 规则，一键发送 Demo Webhook，并通过 **SSE**（`/api/v1/events/stream`）实时观察事件流与历史记录。
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    subgraph Clients["客户端与事件源"]
+        PY["Python SDK (PyO3)"]
+        RS["Rust SDK"]
+        WH["HTTP / HTTPS Webhooks"]
+        UI["Browser Web UI (SSE)"]
+    end
+
+    subgraph Server["rustflow-server (单端口 gRPC + HTTP)"]
+        API["Axum HTTP + Tonic gRPC"]
+        PIPE["RulePipeline (纯内存)"]
+        SCHED["Scheduler & LeaseReaper"]
+        AUTO["AutomationEngine (DelayQueue)"]
+        MET["Prometheus /metrics"]
+    end
+
+    subgraph Infra["存储与事件总线"]
+        DB["SQLite WAL / PostgreSQL 17"]
+        BUS["InMemory / Redis Streams / NATS"]
+    end
+
+    subgraph Workers["执行层 (Hybrid Push + Pull)"]
+        W1["ProcessDriver"]
+        W2["DockerDriver"]
+        W3["KubernetesDriver"]
+    end
+
+    PY --> API
+    RS --> API
+    WH --> API
+    UI --> API
+    API --> PIPE
+    API --> DB
+    API --> BUS
+    API --> MET
+    SCHED --> DB
+    BUS --> AUTO
+    AUTO --> DB
+    AUTO --> WH
+    API <--> W1
+    API <--> W2
+    API <--> W3
+```
+
+<details>
+<summary><b>展开查看 Workspace 目录与模块职责</b></summary>
 
 ```text
 rustflow/
-├── proto/rustflow/v1/          # Unified Protobuf / gRPC contracts
-├── config/                     # Example configuration files
+├── proto/rustflow/v1/          # 统一 Protobuf / gRPC 契约
+├── config/                     # 配置模板（rustflow.example.toml）
+├── docs/                       # 架构、部署、基准测试报告与图表资源
 └── crates/
-    ├── rustflow-core/          # Domain models, UUIDv7 IDs, state types, errors, layered config
-    ├── rustflow-proto/         # Compiled Tonic/Prost bindings (vendored protoc) + domain conversions
-    ├── rustflow-storage/       # Dyn-compatible Repository traits + SQLite (WAL) & PostgreSQL adapters
-    ├── rustflow-orchestration/ # Pure I/O-free OrchestrationRule pipeline + proptest invariants
-    ├── rustflow-services/      # Cron/Interval/RRule evaluator, SchedulerService, LeaseReaperService
-    ├── rustflow-messaging/     # Pluggable EventBroker (InMemory, Redis Streams, optional NATS)
-    ├── rustflow-events/        # EventIngestor, ActionExecutor, Reactive & Proactive AutomationEngine
-    ├── rustflow-worker/        # MiniJinja job renderer, Process / Docker / Kubernetes drivers
-    ├── rustflow-server/        # Single-port Axum (HTTP/JSON + SSE + Web UI + /metrics) + Tonic gRPC
-    ├── rustflow-sdk-core/      # Shared cross-language gRPC client, LeaseGuard, LogBatcher
-    ├── rustflow-sdk-rust/      # Ergonomic async Rust SDK (FlowRunner, FlowContext, TaskContext)
-    ├── rustflow-sdk-python/    # Thin PyO3 0.30 + maturin Python SDK (@flow, @task, get_run_logger)
-    ├── rustflow-bench/         # End-to-end throughput & p50/p95/p99 latency benchmark CLI
-    └── rustflow-cli/           # Single binary CLI (init-config, db, server start, worker start, version)
+    ├── rustflow-core/          # 领域模型、UUIDv7 ID、状态机、figment 分层配置
+    ├── rustflow-proto/         # Tonic/Prost 绑定（内置 vendored protoc）与无损互转
+    ├── rustflow-storage/       # 10 个仓储 trait + SQLite WAL / PostgreSQL 双实现
+    ├── rustflow-orchestration/ # 纯内存 RulePipeline + proptest 属性测试 + criterion 基准
+    ├── rustflow-services/      # Cron/Interval/RRule 调度器 + LeaseReaperService
+    ├── rustflow-messaging/     # InMemory / Redis Streams / 可选 NATS JetStream 总线
+    ├── rustflow-events/        # EventIngestor、HTTP/HTTPS ActionExecutor、AutomationEngine
+    ├── rustflow-worker/        # MiniJinja 模板渲染 + Process / Docker / Kubernetes 驱动
+    ├── rustflow-server/        # 单端口 Axum 0.8 + Tonic 0.14 + SSE + Prometheus + Web UI
+    ├── rustflow-sdk-core/      # 跨语言 gRPC 客户端、LeaseGuard、LogBatcher
+    ├── rustflow-sdk-rust/      # 异步 Rust SDK（FlowRunner / FlowContext / TaskContext）
+    ├── rustflow-sdk-python/    # PyO3 0.30 + maturin Python SDK（@flow / @task / 日志）
+    ├── rustflow-bench/         # 端到端吞吐与 p50/p95/p99 延迟基准 CLI
+    └── rustflow-cli/           # 单二进制入口（init-config / db / server / worker / version）
 ```
 
-## M0 Deliverables
+</details>
 
-- **Workspace & Tooling**: Rust Edition 2024 (`rustc >= 1.95`), `unsafe_code = "forbid"`, CI matrix for `fmt`, `clippy`, SQLite, PostgreSQL 17, Redis 7, NATS 2 JetStream, and Python SDK E2E.
-- **`rustflow-core`**:
-  - Monotonic `UUIDv7` strongly-typed IDs (`FlowId`, `FlowRunId`, `TaskRunId`, `LeaseId`, etc.).
-  - Microsecond-normalized UTC timestamps so SQLite and PostgreSQL preserve identical precision.
-  - Exhaustive `StateType`, `RunState`, `TransitionDecision`, `StateTransition`, and domain DTOs.
-  - Layered `figment` configuration (`defaults -> TOML -> RUSTFLOW_* env vars -> validate()`).
-- **`rustflow-proto`**:
-  - `common.proto`, `orchestration.proto`, `worker.proto`, `events.proto`.
-  - Self-contained code generation via `protoc-bin-vendored` (no system `protoc` required).
-  - Lossless bidirectional conversions between `rustflow-core` and `rustflow_proto::v1`.
-- **`rustflow-storage`**:
-  - Full 9-group initial schema migrations for both SQLite (`INTEGER` epoch-microsecond timestamps, canonical 36-char `TEXT` UUIDv7) and PostgreSQL (`TIMESTAMPTZ`, `UUID`, `JSONB`, schema-relative DDL).
-  - Physical SQLite read/write pool split (`max_connections = 1` writer in `WAL` mode + concurrent `read_only` reader pool).
-  - PostgreSQL `FOR UPDATE SKIP LOCKED` atomic work claiming and row-locked concurrency leases.
-  - Dynamic `flow_runs` filtering powered by `sea-query` + `sea-query-sqlx`.
-  - Shared **Conformance Test Suite** covering high-contention concurrency leases, optimistic locking CAS conflicts, lease renewal/reaping, idempotency, and concurrent work claiming.
-- **`rustflow-cli`**:
-  - `rustflow init-config`, `rustflow db migrate`, `rustflow db status`, `rustflow version`.
+## 快速开始
 
-## M1 Deliverables
-
-- **`rustflow-orchestration`**: Pure, I/O-free rule pipeline with `TerminalStateGuardRule`, `CancellationPropagatorRule`, `CacheLookupRule`, `ConcurrencyGateRule`, and `RetryPolicyRule`, verified by `proptest` property tests.
-- **`rustflow-server`**: Single-port multiplexed Axum HTTP/JSON + Tonic gRPC (`h2c`) server implementing all 12 `OrchestrationService` RPCs, live `SignalHub` cancellation streaming, lease rollback on rejected/conflicted proposals, and REST inspection/control endpoints (`/healthz`, `/readyz`, `/api/v1/flows`, `/api/v1/flow-runs`, `/api/v1/flow-runs/{id}/cancel`, `/api/v1/concurrency-limits`).
-- **`rustflow-sdk-core` & `rustflow-sdk-rust`**: Shared gRPC client with transient retry backoff, automatic `LeaseGuard` renewal, buffered `LogBatcher` streaming, and ergonomic `FlowRunner` / `FlowContext::run_task`.
-- **Storage Migration #2**: Added `state_data_ref`, atomic task `attempt` updates, `find_completed_task_by_cache_key`, and `LogRepo` batch writes across SQLite and PostgreSQL.
-- **CLI**: Added `rustflow server start [--config <path>] [--host <ip>] [--port <port>]`.
-
-## M2 Deliverables
-
-- **Storage (`DeploymentRepo` & `WorkerRepo`)**: Full SQLite and PostgreSQL implementations with deployment schedule round-tripping, worker registration/heartbeat tracking, and stale worker detection (conformance suite expanded to **9 scenarios**).
-- **`rustflow-services`**: Pure schedule evaluator (`croner 5.1`, `chrono-tz 0.10`, `rrule 0.14`, anchored `Interval`), idempotent `SchedulerService`, and `LeaseReaperService` (reclaims expired TTL leases and marks stale workers offline).
-- **`rustflow-server` Extensions**: Added `WorkerService` gRPC server with Hybrid Push+Pull `StreamWork` (`WorkNotifyHub`), `report_infra_event` crash handling, REST routes (`/api/v1/work-pools`, `/api/v1/work-pools/{id}/workers`, `/api/v1/deployments`, `/api/v1/deployments/{id}/run`), and background scheduler/reaper lifecycle management.
-- **`rustflow-worker` & CLI**: Pluggable `InfraDriver` trait, MiniJinja `base_job_template` renderer, `ProcessDriver`, `RustflowWorker` with heartbeat & concurrency semaphore, and `rustflow worker start`.
-- **`rustflow-sdk-python` (`PyO3 0.30` + `maturin`)**: Thin Rust-backed Python SDK (`abi3-py311`) with GIL-releasing `py.detach`, `@flow`/`@task` decorators, `CachedResult`, `get_run_logger()`, retry/concurrency/lease-guard support, and seamless attachment to Worker-spawned `RUSTFLOW_FLOW_RUN_ID`.
-
-## M3 Deliverables
-
-- **Storage (`EventRepo` & `AutomationRepo`)**: Dual SQLite and PostgreSQL implementations with dynamic `sea-query` event filtering (including literal `LIKE` escaping), automation rules, and durable `automation_buckets` with atomic `mark_bucket_triggered` CAS semantics (conformance suite expanded to **10 scenarios**).
-- **`rustflow-messaging`**: Dyn-compatible `EventBroker` trait with `InMemoryBroker` (default), `RedisStreamsBroker` (`XADD`/`XREVRANGE`/`XREAD`, race-free subscriber tail capture, live Redis 7 test), and feature-gated `NatsBroker` (JetStream, `--features nats`).
-- **`rustflow-events`**: Durable `EventIngestor`, `ActionExecutor` (`TriggerDeployment`, `CancelFlowRun`, real HTTP `Webhook`, `LogAlert`), and `AutomationEngine` supporting sliding-window **Reactive** triggers and `DelayQueue`-backed **Proactive** SLA timers with crash recovery via `recover_pending_buckets()`.
-- **`rustflow-server` Observability, Events & Web UI**: Single-port `EventService` gRPC (`IngestEvents` / `SubscribeEvents`), `POST /webhooks/{slug}`, `GET /api/v1/events`, `GET /api/v1/events/stream` (SSE), `GET/POST /api/v1/automations`, `GET /metrics` (Prometheus text exposition), `GET /api/v1/stats`, and zero-CDN embedded dark-mode Web UI (`GET /`).
-- **`rustflow-worker` & CLI**: Added `DockerDriver` via `bollard 0.22` (MiniJinja `image` & `network_mode` rendering, bounded stdout/stderr log capture, guaranteed container cleanup), `--driver process|docker` and `--default-image` flags on `rustflow worker start`, and `open_broker(&cfg.messaging)` wiring in `rustflow server start`.
-
-## M4 Deliverables (`v0.1.0` Release Readiness)
-
-- **Graceful Stream Shutdown**: Coordinated `CancellationToken` shutdown threaded into SSE (`GET /api/v1/events/stream`), `EventService::SubscribeEvents`, `WorkerService::StreamWork`, and `OrchestrationService::SubscribeSignals`, verified by live E2E test.
-- **HTTPS / TLS Outbound Webhooks**: `DefaultActionExecutor` now supports `https://` webhooks via `rustls` (`ring` + `webpki-roots`) alongside `http://`, with unit tests covering TLS config init, scheme validation, and HTTP status handling.
-- **Kubernetes Driver (`--features kubernetes`)**: Added `KubernetesDriver` (`kube 5.3` + `k8s-openapi 0.29`) with MiniJinja `namespace`/`service_account` rendering, `build_job_manifest`, `evaluate_job_status`, pod log tailing, cleanup deletion, and CLI `--driver kubernetes` / `--namespace` flags.
-- **NATS JetStream Integration Test**: Added live test in `crates/rustflow-messaging/tests/nats_integration.rs` and wired into `.github/workflows/ci.yml`.
-- **Benchmarks**: Added `criterion` micro-benchmarks (`rustflow-orchestration`, `rustflow-services`) and end-to-end async benchmark CLI `rustflow-bench` (real measured results in [docs/benchmarks.md](docs/benchmarks.md)).
-- **Open-Source Packaging**: Multi-stage `Dockerfile`, updated `docker-compose.yml`, `LICENSE-MIT`, `LICENSE-APACHE`, [docs/architecture.md](docs/architecture.md), [docs/deployment.md](docs/deployment.md), [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and cross-platform [release.yml](.github/workflows/release.yml).
-
-## Quickstart
-
-### Build & Run Unit, Property, SQLite Conformance, and E2E Tests
-
-```bash
-cargo test --workspace
-```
-
-### Run PostgreSQL 17 Conformance Tests
-
-```bash
-docker compose up -d postgres
-RUSTFLOW_TEST_POSTGRES_URL=postgres://rustflow:rustflow@127.0.0.1:5432/rustflow_test \
-  cargo test -p rustflow-storage --test conformance postgres_conformance -- --ignored --nocapture
-```
-
-### CLI Usage
+### 1. 单二进制本地启动（SQLite WAL）
 
 ```bash
 cargo run -p rustflow-cli -- init-config --output rustflow.toml
 cargo run -p rustflow-cli -- db migrate --config rustflow.toml
 cargo run -p rustflow-cli -- server start --config rustflow.toml
-cargo run -p rustflow-cli -- worker start --pool py-process --api-url http://127.0.0.1:4200
-cargo run -p rustflow-cli -- worker start --pool docker-pool --driver docker --default-image python:3.12-slim --api-url http://127.0.0.1:4200
 ```
 
-### Run Live Redis Streams & Docker Driver Tests
+启动后可直接访问：
+- Web UI：`http://127.0.0.1:4200/`
+- Prometheus 指标：`http://127.0.0.1:4200/metrics`
+- SSE 实时事件流：`http://127.0.0.1:4200/api/v1/events/stream`
+- 健康检查：`/healthz`、`/readyz`
 
-```bash
-RUSTFLOW_TEST_REDIS_URL=redis://127.0.0.1:6379 \
-  cargo test -p rustflow-messaging --test redis_integration -- --ignored --nocapture
-cargo test -p rustflow-worker --test docker_driver -- --ignored --nocapture
-```
-
-### Python SDK Quickstart & E2E Tests
+### 2. 用 Python SDK 运行第一个工作流
 
 ```bash
 cargo build -p rustflow-cli
 cd crates/rustflow-sdk-python
-uv venv --python 3.12 .venv
-uv pip install --python .venv/Scripts/python.exe maturin pytest
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+pip install maturin pytest
 maturin develop
-pytest -v
 ```
 
 ```python
@@ -132,27 +166,134 @@ def extract():
     get_run_logger().info("extracting data")
     return {"rows": 42}
 
-@flow(name="daily-etl", namespace="analytics")
+@flow(name="daily-etl", namespace="analytics", api_url="http://127.0.0.1:4200")
 def pipeline():
     return extract()
+
+if __name__ == "__main__":
+    print(pipeline())
 ```
 
-## Roadmap
+<details>
+<summary><b>查看 Rust SDK 最小示例</b></summary>
 
-- **M0 (Done)**: Workspace foundation, Protobuf contracts, config system, dual-engine SQLite/PostgreSQL storage & conformance suite.
-- **M1 (Done)**: `rustflow-orchestration` rule pipeline, single-port gRPC/HTTP server, `rustflow-sdk-core` & `rustflow-sdk-rust`, full E2E closure.
-- **M2 (Done)**: Deployments, Scheduler (Cron/Interval/RRule), LeaseReaper, `WorkerService` Hybrid Push+Pull, `ProcessDriver` Worker, and PyO3 Python SDK.
-- **M3 (Done)**: EventBus (InMemory + Redis Streams + optional NATS), Reactive/Proactive Automations with crash recovery, `EventService` gRPC, Webhooks, SSE, Prometheus `/metrics`, embedded Web UI, and `DockerDriver`.
-- **M4 (Done)**: Graceful stream shutdown, HTTPS webhooks, `KubernetesDriver`, NATS integration test, `criterion` & `rustflow-bench` benchmarks, Docker packaging, documentation, and `v0.1.0` release workflow.
+```rust
+use std::time::Duration;
+use rustflow_sdk_rust::{ClientConfig, FlowOptions, FlowRunner, TaskOptions};
 
-## Documentation
+let client = rustflow_sdk_rust::RustflowClient::connect(
+    ClientConfig::new("http://127.0.0.1:4200"),
+).await?;
 
-- [Architecture](docs/architecture.md)
-- [Deployment Guide](docs/deployment.md)
-- [Benchmarks](docs/benchmarks.md)
-- [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md)
+let exec = FlowRunner::run(
+    &client,
+    FlowOptions::new("analytics", "daily-etl"),
+    |ctx| async move {
+        ctx.run_task(
+            TaskOptions::new("extract").with_retries(2, Duration::from_millis(200)),
+            |tctx| async move {
+                tctx.log_info("extracting rows");
+                Ok::<_, String>(42u32)
+            },
+        )
+        .await
+    },
+).await?;
+```
 
-## License
+</details>
 
-Dual-licensed under [Apache-2.0](LICENSE-APACHE) OR [MIT](LICENSE-MIT).
+### 3. 启动多形态 Worker
+
+```bash
+# 本地子进程 Worker
+rustflow worker start --pool py-process --api-url http://127.0.0.1:4200
+
+# Docker 容器 Worker（默认开启 docker feature）
+rustflow worker start --pool docker-pool --driver docker \
+  --default-image python:3.12-slim --api-url http://127.0.0.1:4200
+
+# Kubernetes Job Worker（需 --features kubernetes 编译）
+cargo build --release -p rustflow-cli --features kubernetes
+rustflow worker start --pool k8s-pool --driver kubernetes \
+  --namespace batch-prod --default-image ghcr.io/example/rustflow-job:0.1.0 \
+  --api-url http://rustflow-server:4200
+```
+
+### 4. 一键拉起生产集群（Docker Compose）
+
+```bash
+# 启动 PostgreSQL 17 + Redis 7 + rustflow-server + rustflow-worker
+docker compose --profile app up -d --build
+
+# 如需同时启动 NATS JetStream
+docker compose --profile nats up -d nats
+```
+
+## 性能对比与基准图表
+
+> 以下数据全部来自本机 `--release` 模式实测（`Windows 10`，14 逻辑核，`rustc 1.96.0`），完整数据与测试口径见 [docs/benchmarks.md](docs/benchmarks.md)。
+
+### 吞吐量对比：SQLite WAL vs PostgreSQL 17
+
+![rustflow-bench SQLite WAL 与 PostgreSQL 17 吞吐量对比](docs/assets/bench-throughput.svg)
+
+| 基准场景 | SQLite WAL (Ops/s) | SQLite p50 / p95 / p99 (ms) | PostgreSQL 17 (Ops/s) | PG 17 p50 / p95 / p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `event_ingest_and_fanout` | **6,380.3** | 0.25 / 1.65 / 25.05 | **1,316.7** | 7.68 / 9.26 / 9.26 |
+| `concurrency_lease_contention` | **3,773.8** | 1.06 / 1.90 / 28.09 | **260.8** | 30.40 / 50.97 / 70.05 |
+| `work_claiming_contention` | **3,176.0** | 1.41 / 3.25 / 26.05 | **1,138.8** | 6.01 / 10.64 / 11.21 |
+| `flow_run_lifecycle` | **685.9** | 6.56 / 35.03 / 38.76 | **318.6** | 22.99 / 41.48 / 53.58 |
+| `grpc_end_to_end` | **122.9** | 63.19 / 109.19 / 149.45 | **72.7** | 102.14 / 138.61 / 151.61 |
+
+*注：SQLite WAL 运行于本地 SSD 无网络开销；PostgreSQL 17 运行于本地 Docker Desktop 容器（loopback TCP）。`event_ingest_and_fanout` 的 `Ops/s` 为事件/秒，延迟列为每 10 条事件批次耗时。*
+
+### 纯内存核心热路径（Criterion）
+
+![RulePipeline 与 Schedule 计算耗时基准](docs/assets/bench-hotpath.svg)
+
+一键复现基准测试：
+
+```bash
+cargo bench -p rustflow-orchestration --bench pipeline_bench -- --quick
+cargo bench -p rustflow-services --bench schedule_bench -- --quick
+cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --format markdown
+```
+
+### 工程架构定位对比
+
+| 维度 | `rustflow` | 典型 Python 编排器 | 典型 JVM 编排器 |
+| --- | --- | --- | --- |
+| **部署形态** | 单一原生二进制（可选 Docker / K8s） | Python 运行时 + 多进程组件 | JVM + 较重常驻内存与启动时间 |
+| **本地开箱体验** | 零外部依赖（SQLite WAL + 内存总线 + 内嵌 UI） | 往往需安装虚拟环境与较多依赖包 | 常需搭配数据库或容器栈 |
+| **控制面协议** | 单端口 gRPC (`h2c`) + HTTP/JSON + SSE | 以 REST/HTTP 为主 | 多为 gRPC 或 REST |
+| **并发与争用模型** | Rust Tokio 异步 + 读写池分离 / `SKIP LOCKED` | 受 GIL 与协程/进程模型约束 | 线程/协程池，内存开销相对较高 |
+| **状态评估与 SLA** | 亚微秒纯内存 `RulePipeline` + 持久化 `DelayQueue` | 通常耦合数据库轮询与服务 I/O | 依赖外部定时轮询或队列 |
+
+*说明：上表仅作客观架构与工程取舍对比，不包含未实测的第三方竞品跑分。*
+
+## 验证与测试覆盖
+
+- **10 场景双后端一致性套件**：SQLite `:memory:`、SQLite 文件 WAL、PostgreSQL 17 全部通过。
+- **真实外部基础设施集成**：Redis 7 Streams、NATS 2 JetStream、Docker 守护进程（`python:3.12-slim`）与 PyO3 Python SDK 端到端测试均已实测通过。
+- **已知边界**：`KubernetesDriver` 当前完成编译、模板渲染、`build_job_manifest` 与状态机单测，尚未在真实 K8s 集群执行 Job；HTTPS Webhook 已完成 `rustls` 配置与协议校验测试，尚未对带证书的外部 HTTPS 接收端做实机握手测试。
+
+## 路线图
+
+- [x] **M0** — 工作区底座、Protobuf 契约、`figment` 配置、SQLite/PostgreSQL 双引擎仓储与一致性测试
+- [x] **M1** — 纯内存 `RulePipeline`、单端口 gRPC+HTTP Server、`rustflow-sdk-core` / `rustflow-sdk-rust`
+- [x] **M2** — Deployments、Cron/Interval/RRule 调度器、`LeaseReaperService`、Hybrid Push+Pull Worker、PyO3 Python SDK
+- [x] **M3** — `InMemory`/`Redis`/`NATS` 事件总线、Reactive/Proactive 自动化引擎、SSE、Prometheus `/metrics`、内置 Web UI、`DockerDriver`
+- [x] **M4** — 流式优雅关机、HTTPS Webhook、`KubernetesDriver`、NATS 实机测试、`criterion` 与 `rustflow-bench` 基准、`v0.1.0` 发布打包与文档
+
+## 文档导航
+
+- [架构设计 (docs/architecture.md)](docs/architecture.md)
+- [部署指南 (docs/deployment.md)](docs/deployment.md)
+- [性能基准报告 (docs/benchmarks.md)](docs/benchmarks.md)
+- [变更日志 (CHANGELOG.md)](CHANGELOG.md)
+- [贡献指南 (CONTRIBUTING.md)](CONTRIBUTING.md)
+
+## 开源协议
+
+本项目基于 [Apache-2.0](LICENSE-APACHE) OR [MIT](LICENSE-MIT) 双协议开源。
