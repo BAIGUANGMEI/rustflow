@@ -2,6 +2,8 @@
 
 use std::str::FromStr;
 
+use std::sync::Arc;
+
 use chrono::Duration;
 use rustflow_core::{
     AcquireLeaseOutcome, AcquireLeaseRequest, CreateFlowRun, CreateTaskRun, DeploymentId, Flow,
@@ -17,6 +19,7 @@ use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
 use crate::coordinator::OrchestrationCoordinator;
+use crate::work_hub::WorkNotifyHub;
 
 const LOG_BATCH_SIZE: usize = 128;
 
@@ -24,12 +27,16 @@ const LOG_BATCH_SIZE: usize = 128;
 #[derive(Clone, Debug)]
 pub struct OrchestrationGrpcService {
     coordinator: OrchestrationCoordinator,
+    work_hub: Arc<WorkNotifyHub>,
 }
 
 impl OrchestrationGrpcService {
     #[must_use]
-    pub fn new(coordinator: OrchestrationCoordinator) -> Self {
-        Self { coordinator }
+    pub fn new(coordinator: OrchestrationCoordinator, work_hub: Arc<WorkNotifyHub>) -> Self {
+        Self {
+            coordinator,
+            work_hub,
+        }
     }
 }
 
@@ -90,7 +97,7 @@ fn flow_to_proto(flow: Flow) -> v1::FlowMessage {
     }
 }
 
-fn flow_run_to_proto(run: FlowRun) -> v1::FlowRunMessage {
+pub(crate) fn flow_run_to_proto(run: FlowRun) -> v1::FlowRunMessage {
     let state = RunState {
         state_type: run.state_type,
         name: run.state_name,
@@ -219,6 +226,13 @@ impl OrchestrationService for OrchestrationGrpcService {
             })
             .await
             .map_err(map_err_to_status)?;
+
+        if run.state_type == StateType::Scheduled
+            && run.scheduled_start_time.is_none_or(|ts| ts <= now_utc())
+            && let Some(pool_id) = run.work_pool_id
+        {
+            self.work_hub.notify_pool(pool_id);
+        }
 
         Ok(Response::new(flow_run_to_proto(run)))
     }

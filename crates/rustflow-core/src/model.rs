@@ -92,6 +92,25 @@ pub struct Worker {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Command to register or heartbeat-upsert a worker in a work pool.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RegisterWorker {
+    pub work_pool_id: WorkPoolId,
+    pub name: String,
+    pub metadata: serde_json::Value,
+}
+
+impl RegisterWorker {
+    #[must_use]
+    pub fn new(work_pool_id: WorkPoolId, name: impl Into<String>) -> Self {
+        Self {
+            work_pool_id,
+            name: name.into(),
+            metadata: serde_json::Value::Object(serde_json::Map::new()),
+        }
+    }
+}
+
 /// Schedule specification attached to a deployment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -123,6 +142,31 @@ pub struct Deployment {
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Command to create or update a deployment keyed by `(flow_id, name)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpsertDeployment {
+    pub flow_id: FlowId,
+    pub work_pool_id: Option<WorkPoolId>,
+    pub name: String,
+    pub schedule: Option<Schedule>,
+    pub parameters: serde_json::Value,
+    pub paused: bool,
+}
+
+impl UpsertDeployment {
+    #[must_use]
+    pub fn new(flow_id: FlowId, name: impl Into<String>) -> Self {
+        Self {
+            flow_id,
+            work_pool_id: None,
+            name: name.into(),
+            schedule: None,
+            parameters: serde_json::Value::Object(serde_json::Map::new()),
+            paused: false,
+        }
+    }
 }
 
 /// Persisted flow execution instance.

@@ -1,0 +1,113 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use rustflow_core::{
+    RegisterWorker, Result, RustflowError, WorkPoolId, Worker, WorkerId, truncate_micros,
+};
+use sqlx::Row;
+use sqlx::postgres::PgRow;
+use uuid::Uuid;
+
+use super::{PostgresStorage, map_pg_err};
+use crate::traits::WorkerRepo;
+
+fn row_to_worker(row: &PgRow) -> Worker {
+    Worker {
+        id: WorkerId::from_uuid(row.get::<Uuid, _>("id")),
+        work_pool_id: WorkPoolId::from_uuid(row.get::<Uuid, _>("work_pool_id")),
+        name: row.get("name"),
+        status: row.get("status"),
+        metadata: row.get::<serde_json::Value, _>("metadata"),
+        last_heartbeat_at: row.get::<DateTime<Utc>, _>("last_heartbeat_at"),
+        created_at: row.get::<DateTime<Utc>, _>("created_at"),
+        updated_at: row.get::<DateTime<Utc>, _>("updated_at"),
+    }
+}
+
+#[async_trait]
+impl WorkerRepo for PostgresStorage {
+    async fn register_worker(&self, cmd: RegisterWorker, now: DateTime<Utc>) -> Result<Worker> {
+        let now_ts = truncate_micros(now);
+        let id = WorkerId::new().into_uuid();
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO workers (id, work_pool_id, name, status, metadata, last_heartbeat_at, created_at, updated_at)
+            VALUES ($1, $2, $3, 'online', $4, $5, $5, $5)
+            ON CONFLICT (work_pool_id, name) DO UPDATE SET
+                status = 'online',
+                metadata = EXCLUDED.metadata,
+                last_heartbeat_at = EXCLUDED.last_heartbeat_at,
+                updated_at = EXCLUDED.updated_at
+            RETURNING id, work_pool_id, name, status, metadata, last_heartbeat_at, created_at, updated_at
+            "#,
+        )
+        .bind(id)
+        .bind(cmd.work_pool_id.into_uuid())
+        .bind(&cmd.name)
+        .bind(&cmd.metadata)
+        .bind(now_ts)
+        .fetch_one(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(row_to_worker(&row))
+    }
+
+    async fn heartbeat_worker(
+        &self,
+        worker_id: WorkerId,
+        status: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Worker> {
+        let now_ts = truncate_micros(now);
+        let row = sqlx::query(
+            r#"
+            UPDATE workers
+            SET status = $1,
+                last_heartbeat_at = $2,
+                updated_at = $2
+            WHERE id = $3
+            RETURNING id, work_pool_id, name, status, metadata, last_heartbeat_at, created_at, updated_at
+            "#,
+        )
+        .bind(status)
+        .bind(now_ts)
+        .bind(worker_id.into_uuid())
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        match row {
+            Some(row) => Ok(row_to_worker(&row)),
+            None => Err(RustflowError::NotFound {
+                entity: "worker",
+                id: worker_id.to_string(),
+            }),
+        }
+    }
+
+    async fn list_workers_by_pool(&self, work_pool_id: WorkPoolId) -> Result<Vec<Worker>> {
+        let rows = sqlx::query(
+            "SELECT id, work_pool_id, name, status, metadata, last_heartbeat_at, created_at, updated_at FROM workers WHERE work_pool_id = $1 ORDER BY name ASC",
+        )
+        .bind(work_pool_id.into_uuid())
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(rows.iter().map(row_to_worker).collect())
+    }
+
+    async fn mark_stale_workers_offline(&self, cutoff: DateTime<Utc>) -> Result<u64> {
+        let cutoff_ts = truncate_micros(cutoff);
+        let res = sqlx::query(
+            "UPDATE workers SET status = 'offline', updated_at = $1 WHERE status != 'offline' AND last_heartbeat_at <= $2",
+        )
+        .bind(cutoff_ts)
+        .bind(cutoff_ts)
+        .execute(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+        Ok(res.rows_affected())
+    }
+}

@@ -13,10 +13,13 @@ rustflow/
     ├── rustflow-proto/         # Compiled Tonic/Prost bindings (vendored protoc) + domain conversions
     ├── rustflow-storage/       # Dyn-compatible Repository traits + SQLite (WAL) & PostgreSQL adapters
     ├── rustflow-orchestration/ # Pure I/O-free OrchestrationRule pipeline + proptest invariants
-    ├── rustflow-server/        # Single-port Axum (HTTP/JSON) + Tonic (gRPC h2c) server & SignalHub
+    ├── rustflow-services/      # Cron/Interval/RRule evaluator, SchedulerService, LeaseReaperService
+    ├── rustflow-worker/        # MiniJinja job renderer, ProcessDriver, Hybrid Push+Pull RustflowWorker
+    ├── rustflow-server/        # Single-port Axum (HTTP/JSON) + Tonic (Orchestration + Worker gRPC h2c)
     ├── rustflow-sdk-core/      # Shared cross-language gRPC client, LeaseGuard, LogBatcher
     ├── rustflow-sdk-rust/      # Ergonomic async Rust SDK (FlowRunner, FlowContext, TaskContext)
-    └── rustflow-cli/           # Single binary CLI (init-config, db migrate/status, server start, version)
+    ├── rustflow-sdk-python/    # Thin PyO3 0.30 + maturin Python SDK (@flow, @task, get_run_logger)
+    └── rustflow-cli/           # Single binary CLI (init-config, db, server start, worker start, version)
 ```
 
 ## M0 Deliverables
@@ -48,6 +51,14 @@ rustflow/
 - **Storage Migration #2**: Added `state_data_ref`, atomic task `attempt` updates, `find_completed_task_by_cache_key`, and `LogRepo` batch writes across SQLite and PostgreSQL.
 - **CLI**: Added `rustflow server start [--config <path>] [--host <ip>] [--port <port>]`.
 
+## M2 Deliverables
+
+- **Storage (`DeploymentRepo` & `WorkerRepo`)**: Full SQLite and PostgreSQL implementations with deployment schedule round-tripping, worker registration/heartbeat tracking, and stale worker detection (conformance suite expanded to **9 scenarios**).
+- **`rustflow-services`**: Pure schedule evaluator (`croner 5.1`, `chrono-tz 0.10`, `rrule 0.14`, anchored `Interval`), idempotent `SchedulerService`, and `LeaseReaperService` (reclaims expired TTL leases and marks stale workers offline).
+- **`rustflow-server` Extensions**: Added `WorkerService` gRPC server with Hybrid Push+Pull `StreamWork` (`WorkNotifyHub`), `report_infra_event` crash handling, REST routes (`/api/v1/work-pools`, `/api/v1/work-pools/{id}/workers`, `/api/v1/deployments`, `/api/v1/deployments/{id}/run`), and background scheduler/reaper lifecycle management.
+- **`rustflow-worker` & CLI**: Pluggable `InfraDriver` trait, MiniJinja `base_job_template` renderer, `ProcessDriver`, `RustflowWorker` with heartbeat & concurrency semaphore, and `rustflow worker start`.
+- **`rustflow-sdk-python` (`PyO3 0.30` + `maturin`)**: Thin Rust-backed Python SDK (`abi3-py311`) with GIL-releasing `py.detach`, `@flow`/`@task` decorators, `CachedResult`, `get_run_logger()`, retry/concurrency/lease-guard support, and seamless attachment to Worker-spawned `RUSTFLOW_FLOW_RUN_ID`.
+
 ## Quickstart
 
 ### Build & Run Unit, Property, SQLite Conformance, and E2E Tests
@@ -69,15 +80,39 @@ RUSTFLOW_TEST_POSTGRES_URL=postgres://rustflow:rustflow@127.0.0.1:5432/rustflow_
 ```bash
 cargo run -p rustflow-cli -- init-config --output rustflow.toml
 cargo run -p rustflow-cli -- db migrate --config rustflow.toml
-cargo run -p rustflow-cli -- db status --config rustflow.toml
 cargo run -p rustflow-cli -- server start --config rustflow.toml
+cargo run -p rustflow-cli -- worker start --pool py-process --api-url http://127.0.0.1:4200
+```
+
+### Python SDK Quickstart & E2E Tests
+
+```bash
+cargo build -p rustflow-cli
+cd crates/rustflow-sdk-python
+uv venv --python 3.12 .venv
+uv pip install --python .venv/Scripts/python.exe maturin pytest
+maturin develop
+pytest -v
+```
+
+```python
+from rustflow import flow, task, get_run_logger
+
+@task(retries=2, retry_delay_seconds=0.5, cache_key="daily-v1")
+def extract():
+    get_run_logger().info("extracting data")
+    return {"rows": 42}
+
+@flow(name="daily-etl", namespace="analytics")
+def pipeline():
+    return extract()
 ```
 
 ## Roadmap
 
 - **M0 (Done)**: Workspace foundation, Protobuf contracts, config system, dual-engine SQLite/PostgreSQL storage & conformance suite.
 - **M1 (Done)**: `rustflow-orchestration` rule pipeline, single-port gRPC/HTTP server, `rustflow-sdk-core` & `rustflow-sdk-rust`, full E2E closure.
-- **M2**: Deployments, Scheduler (Cron/Interval/RRule), Work Pool & ProcessDriver Worker, Python SDK (`PyO3`).
+- **M2 (Done)**: Deployments, Scheduler (Cron/Interval/RRule), LeaseReaper, `WorkerService` Hybrid Push+Pull, `ProcessDriver` Worker, and PyO3 Python SDK.
 - **M3**: EventBus (InMemory + NATS/Redis), Reactive/Proactive Automations, LogBatcher, Docker/K8s drivers, Web UI.
 - **M4**: Benchmarks, docs, and `v0.1.0` open-source release.
 

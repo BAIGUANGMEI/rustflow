@@ -6,12 +6,14 @@
 //! single-connection pool across reads and writes.
 
 mod codec;
+mod deployments;
 mod flow_runs;
 mod flows;
 mod leases;
 mod logs;
 mod task_runs;
 mod work_pools;
+mod workers;
 
 use std::path::Path;
 use std::str::FromStr;
@@ -182,6 +184,14 @@ impl StorageBackend for SqliteStorage {
     }
 
     fn logs(&self) -> &dyn crate::traits::LogRepo {
+        self
+    }
+
+    fn deployments(&self) -> &dyn crate::traits::DeploymentRepo {
+        self
+    }
+
+    fn workers(&self) -> &dyn crate::traits::WorkerRepo {
         self
     }
 }

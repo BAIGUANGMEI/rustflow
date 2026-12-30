@@ -4,10 +4,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
     AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState,
-    ConcurrencyLease, ConcurrencyLimit, CreateFlowRun, CreateTaskRun, Flow, FlowId, FlowRun,
-    FlowRunFilter, FlowRunId, LeaseId, LogEntry, Pagination, ReapLeasesSummary, Result, RunKind,
-    StateTransition, TaskRun, TaskRunId, UpsertConcurrencyLimit, UpsertFlow, UpsertWorkPool,
-    WorkPool, WorkPoolId,
+    ConcurrencyLease, ConcurrencyLimit, CreateFlowRun, CreateTaskRun, Deployment, DeploymentId,
+    Flow, FlowId, FlowRun, FlowRunFilter, FlowRunId, LeaseId, LogEntry, Pagination,
+    ReapLeasesSummary, RegisterWorker, Result, RunKind, StateTransition, TaskRun, TaskRunId,
+    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPool, WorkPoolId,
+    Worker, WorkerId,
 };
 use uuid::Uuid;
 
@@ -40,6 +41,12 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
 
     /// Structured execution log repository.
     fn logs(&self) -> &dyn LogRepo;
+
+    /// Deployment & schedule repository.
+    fn deployments(&self) -> &dyn DeploymentRepo;
+
+    /// Worker registration & heartbeat repository.
+    fn workers(&self) -> &dyn WorkerRepo;
 }
 
 /// Flow definition persistence.
@@ -143,6 +150,50 @@ pub trait LogRepo: Send + Sync {
         flow_run_id: FlowRunId,
         pagination: Pagination,
     ) -> Result<Vec<LogEntry>>;
+}
+
+/// Deployment and schedule persistence.
+#[async_trait]
+pub trait DeploymentRepo: Send + Sync {
+    /// Creates or updates a deployment keyed by `(flow_id, name)`, incrementing version on update.
+    async fn upsert_deployment(&self, cmd: UpsertDeployment) -> Result<Deployment>;
+
+    /// Retrieves a deployment by its primary identifier.
+    async fn get_deployment(&self, id: DeploymentId) -> Result<Deployment>;
+
+    /// Retrieves a deployment by `(flow_id, name)`.
+    async fn get_deployment_by_name(
+        &self,
+        flow_id: FlowId,
+        name: &str,
+    ) -> Result<Option<Deployment>>;
+
+    /// Lists deployments ordered by creation time.
+    async fn list_deployments(&self, pagination: Pagination) -> Result<Vec<Deployment>>;
+
+    /// Lists unpaused deployments that define a schedule.
+    async fn list_active_scheduled_deployments(&self) -> Result<Vec<Deployment>>;
+}
+
+/// Worker registration and heartbeat tracking.
+#[async_trait]
+pub trait WorkerRepo: Send + Sync {
+    /// Registers or refreshes a worker keyed by `(work_pool_id, name)`.
+    async fn register_worker(&self, cmd: RegisterWorker, now: DateTime<Utc>) -> Result<Worker>;
+
+    /// Updates a worker's heartbeat timestamp and status.
+    async fn heartbeat_worker(
+        &self,
+        worker_id: WorkerId,
+        status: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Worker>;
+
+    /// Lists workers belonging to `work_pool_id`.
+    async fn list_workers_by_pool(&self, work_pool_id: WorkPoolId) -> Result<Vec<Worker>>;
+
+    /// Marks online workers whose `last_heartbeat_at <= cutoff` as `'offline'`.
+    async fn mark_stale_workers_offline(&self, cutoff: DateTime<Utc>) -> Result<u64>;
 }
 
 /// Global concurrency limits and TTL-bound leases.

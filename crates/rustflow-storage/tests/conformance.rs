@@ -12,9 +12,9 @@ use std::sync::Arc;
 use chrono::Duration;
 use rustflow_core::{
     AcquireLeaseOutcome, AcquireLeaseRequest, ApplyFlowRunState, ApplyTaskRunState, CreateFlowRun,
-    CreateTaskRun, FlowId, FlowRunFilter, FlowRunId, LogEntry, Pagination, RunKind, RunState,
-    RustflowError, StateType, TaskRunId, UpsertConcurrencyLimit, UpsertFlow, UpsertWorkPool,
-    WorkPoolId, now_utc,
+    CreateTaskRun, FlowId, FlowRunFilter, FlowRunId, LogEntry, Pagination, RegisterWorker, RunKind,
+    RunState, RustflowError, Schedule, StateType, TaskRunId, UpsertConcurrencyLimit,
+    UpsertDeployment, UpsertFlow, UpsertWorkPool, WorkPoolId, now_utc,
 };
 use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend};
 use serde_json::json;
@@ -34,7 +34,8 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_concurrency_lease_high_contention(backend.clone()).await;
     conformance_lease_renewal_and_expiration_reaping(backend.clone()).await;
     conformance_atomic_work_claiming_no_duplicates(backend.clone()).await;
-    conformance_logs_batch_and_task_cache_lookup(backend).await;
+    conformance_logs_batch_and_task_cache_lookup(backend.clone()).await;
+    conformance_deployments_and_workers_lifecycle(backend).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
@@ -870,6 +871,134 @@ async fn conformance_logs_batch_and_task_cache_lookup(backend: Arc<dyn StorageBa
         .expect("list logs page");
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].message, "second");
+}
+
+async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("m2", "deploy-flow"))
+        .await
+        .expect("upsert flow");
+    let pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("m2-pool", "process"))
+        .await
+        .expect("upsert pool");
+
+    let cron_schedule = Schedule::Cron {
+        expression: "0 * * * *".to_string(),
+        timezone: "UTC".to_string(),
+    };
+    let dep1 = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            name: "hourly".to_string(),
+            schedule: Some(cron_schedule.clone()),
+            parameters: json!({ "mode": "full" }),
+            paused: false,
+        })
+        .await
+        .expect("insert deployment");
+    assert_eq!(dep1.version, 1);
+    assert_eq!(dep1.schedule, Some(cron_schedule));
+
+    // Upserting the same (flow_id, name) updates in place and bumps version.
+    let interval_schedule = Schedule::Interval {
+        seconds: 300,
+        anchor_time: None,
+    };
+    let dep1_updated = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            name: "hourly".to_string(),
+            schedule: Some(interval_schedule.clone()),
+            parameters: json!({ "mode": "delta" }),
+            paused: false,
+        })
+        .await
+        .expect("update deployment");
+    assert_eq!(dep1_updated.id, dep1.id);
+    assert_eq!(dep1_updated.version, 2);
+    assert_eq!(dep1_updated.schedule, Some(interval_schedule));
+
+    // Paused and unscheduled deployments must be excluded from active scheduled lookup.
+    let paused_dep = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            name: "paused-one".to_string(),
+            schedule: Some(Schedule::Interval {
+                seconds: 60,
+                anchor_time: None,
+            }),
+            parameters: json!({}),
+            paused: true,
+        })
+        .await
+        .expect("insert paused deployment");
+    let unscheduled_dep = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment::new(flow.id, "manual-only"))
+        .await
+        .expect("insert unscheduled deployment");
+
+    let active = backend
+        .deployments()
+        .list_active_scheduled_deployments()
+        .await
+        .expect("list active scheduled");
+    let active_ids: HashSet<_> = active.iter().map(|d| d.id).collect();
+    assert!(active_ids.contains(&dep1.id));
+    assert!(!active_ids.contains(&paused_dep.id));
+    assert!(!active_ids.contains(&unscheduled_dep.id));
+
+    // Worker registration, heartbeat, and stale offline marking.
+    let t0 = now_utc();
+    let w_stale = backend
+        .workers()
+        .register_worker(RegisterWorker::new(pool.id, "worker-stale"), t0)
+        .await
+        .expect("register stale worker");
+    let w_fresh = backend
+        .workers()
+        .register_worker(RegisterWorker::new(pool.id, "worker-fresh"), t0)
+        .await
+        .expect("register fresh worker");
+
+    let w_fresh_hb = backend
+        .workers()
+        .heartbeat_worker(w_fresh.id, "online", t0 + Duration::seconds(40))
+        .await
+        .expect("heartbeat fresh worker");
+    assert_eq!(w_fresh_hb.last_heartbeat_at, t0 + Duration::seconds(40));
+
+    let marked = backend
+        .workers()
+        .mark_stale_workers_offline(t0 + Duration::seconds(20))
+        .await
+        .expect("mark stale offline");
+    assert_eq!(marked, 1);
+
+    let workers = backend
+        .workers()
+        .list_workers_by_pool(pool.id)
+        .await
+        .expect("list pool workers");
+    let stale_after = workers
+        .iter()
+        .find(|w| w.id == w_stale.id)
+        .expect("stale exists");
+    let fresh_after = workers
+        .iter()
+        .find(|w| w.id == w_fresh.id)
+        .expect("fresh exists");
+    assert_eq!(stale_after.status, "offline");
+    assert_eq!(fresh_after.status, "online");
 }
 
 #[tokio::test]

@@ -1,12 +1,14 @@
 //! PostgreSQL storage backend utilizing MVCC, row-level locks (`FOR UPDATE`),
 //! and `FOR UPDATE SKIP LOCKED` for lock-free horizontal worker claiming.
 
+mod deployments;
 mod flow_runs;
 mod flows;
 mod leases;
 mod logs;
 mod task_runs;
 mod work_pools;
+mod workers;
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -122,6 +124,14 @@ impl StorageBackend for PostgresStorage {
     }
 
     fn logs(&self) -> &dyn crate::traits::LogRepo {
+        self
+    }
+
+    fn deployments(&self) -> &dyn crate::traits::DeploymentRepo {
+        self
+    }
+
+    fn workers(&self) -> &dyn crate::traits::WorkerRepo {
         self
     }
 }

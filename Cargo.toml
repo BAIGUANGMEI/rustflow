@@ -5,11 +5,14 @@ members = [
     "crates/rustflow-proto",
     "crates/rustflow-storage",
     "crates/rustflow-orchestration",
+    "crates/rustflow-services",
+    "crates/rustflow-worker",
     "crates/rustflow-server",
     "crates/rustflow-sdk-core",
     "crates/rustflow-sdk-rust",
     "crates/rustflow-cli",
 ]
+exclude = ["crates/rustflow-sdk-python"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,6 +28,8 @@ rustflow-core = { path = "crates/rustflow-core" }
 rustflow-proto = { path = "crates/rustflow-proto" }
 rustflow-storage = { path = "crates/rustflow-storage" }
 rustflow-orchestration = { path = "crates/rustflow-orchestration" }
+rustflow-services = { path = "crates/rustflow-services" }
+rustflow-worker = { path = "crates/rustflow-worker" }
 rustflow-server = { path = "crates/rustflow-server" }
 rustflow-sdk-core = { path = "crates/rustflow-sdk-core" }
 rustflow-sdk-rust = { path = "crates/rustflow-sdk-rust" }
@@ -42,6 +47,10 @@ serde_json = "1.0"
 thiserror = "2.0"
 uuid = { version = "1.30", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+croner = "5.1"
+rrule = "0.14"
+minijinja = { version = "3.1", features = ["serde"] }
 
 # Config, observability, CLI
 figment = { version = "0.11", features = ["toml", "env", "test"] }

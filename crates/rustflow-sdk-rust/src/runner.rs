@@ -35,26 +35,30 @@ impl FlowRunner {
         F: FnOnce(FlowContext) -> Fut,
         Fut: Future<Output = Result<T, SdkError>>,
     {
-        let flow = client
-            .upsert_flow(&opts.namespace, &opts.flow_name, opts.labels)
-            .await?;
+        let created = if let Some(attach_id) = opts.attach_flow_run_id {
+            client.get_flow_run(attach_id).await?
+        } else {
+            let flow = client
+                .upsert_flow(&opts.namespace, &opts.flow_name, opts.labels)
+                .await?;
 
-        let parameters_json = serde_json::to_string(&opts.parameters)
-            .map_err(|err| RustflowError::Serialization(err.to_string()))?;
+            let parameters_json = serde_json::to_string(&opts.parameters)
+                .map_err(|err| RustflowError::Serialization(err.to_string()))?;
 
-        let created = client
-            .create_flow_run(v1::CreateFlowRunRequest {
-                flow_id: flow.id,
-                deployment_id: None,
-                work_pool_id: None,
-                parent_task_run_id: None,
-                root_flow_run_id: None,
-                name: opts.run_name,
-                initial_state: Some(RunState::pending().into()),
-                parameters_json,
-                idempotency_key: opts.idempotency_key,
-            })
-            .await?;
+            client
+                .create_flow_run(v1::CreateFlowRunRequest {
+                    flow_id: flow.id,
+                    deployment_id: None,
+                    work_pool_id: None,
+                    parent_task_run_id: None,
+                    root_flow_run_id: None,
+                    name: opts.run_name,
+                    initial_state: Some(RunState::pending().into()),
+                    parameters_json,
+                    idempotency_key: opts.idempotency_key,
+                })
+                .await?
+        };
 
         let flow_run_id = FlowRunId::from_str(&created.id)
             .map_err(|err| RustflowError::Serialization(format!("invalid flow_run_id: {err}")))?;

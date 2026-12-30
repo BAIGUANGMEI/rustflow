@@ -1,0 +1,21 @@
+[package]
+name = "rustflow-sdk-python"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "Apache-2.0 OR MIT"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+chrono = "0.4"
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
+rustflow-core = { path = "../rustflow-core" }
+rustflow-proto = { path = "../rustflow-proto" }
+rustflow-sdk-core = { path = "../rustflow-sdk-core" }
+serde_json = "1.0"
+tokio = { version = "1.55", features = ["rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = { version = "1.30", features = ["v7"] }

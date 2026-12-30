@@ -2,11 +2,13 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use rustflow_core::{LogFormat, ObservabilityConfig, Result, RustflowConfig, RustflowError};
 use rustflow_server::ServerState;
 use rustflow_storage::open_storage;
+use rustflow_worker::{ProcessDriver, RustflowWorker, WorkerConfig};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -74,8 +76,40 @@ enum Commands {
         command: ServerCommands,
     },
 
+    /// Starts a worker agent consuming jobs from a work pool.
+    Worker {
+        #[command(subcommand)]
+        command: WorkerCommands,
+    },
+
     /// Prints build version and supported storage backends.
     Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum WorkerCommands {
+    /// Connects to a server work pool and executes assignments using `ProcessDriver`.
+    Start {
+        /// Target work pool name.
+        #[arg(short, long)]
+        pool: String,
+
+        /// Unique worker name within the work pool.
+        #[arg(short, long, default_value = "local-worker")]
+        name: String,
+
+        /// Control-plane gRPC endpoint URL.
+        #[arg(
+            long,
+            env = "RUSTFLOW_API_URL",
+            default_value = "http://127.0.0.1:4200"
+        )]
+        api_url: String,
+
+        /// Maximum concurrent job executions.
+        #[arg(long, default_value_t = 4)]
+        max_concurrent: usize,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -222,6 +256,30 @@ async fn run() -> Result<()> {
                 });
 
                 rustflow_server::serve(listener, ServerState::new(storage), shutdown).await
+            }
+        },
+        Commands::Worker { command } => match command {
+            WorkerCommands::Start {
+                pool,
+                name,
+                api_url,
+                max_concurrent,
+            } => {
+                init_tracing(&ObservabilityConfig::default());
+                let mut worker_cfg = WorkerConfig::new(api_url, pool, name);
+                worker_cfg.max_concurrent = max_concurrent.max(1);
+                let worker = RustflowWorker::new(worker_cfg, Arc::new(ProcessDriver));
+
+                let shutdown = CancellationToken::new();
+                let signal_token = shutdown.clone();
+                tokio::spawn(async move {
+                    if tokio::signal::ctrl_c().await.is_ok() {
+                        tracing::info!("worker shutdown signal received");
+                        signal_token.cancel();
+                    }
+                });
+
+                worker.run(shutdown).await
             }
         },
         Commands::Version => {

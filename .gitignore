@@ -1,4 +1,4 @@
-/target
+target/
 **/*.rs.bk
 Cargo.lock
 
@@ -18,3 +18,14 @@ Cargo.lock
 Thumbs.db
 .idea/
 .vscode/
+
+# Python SDK artifacts
+.venv/
+**/__pycache__/
+**/*.pyc
+**/*.pyd
+**/*.pdb
+**/*.so
+.pytest_cache/
+*.egg-info/
+target/wheels/

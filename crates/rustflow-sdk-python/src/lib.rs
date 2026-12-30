@@ -1,0 +1,365 @@
+//! Thin PyO3 0.30 binding wrapping `rustflow-sdk-core` (`RustflowClient`, `LeaseGuard`, `LogBatcher`).
+//!
+//! Every blocking network operation releases the Python GIL via `py.detach(...)`.
+
+use std::str::FromStr;
+use std::sync::{Mutex, OnceLock};
+
+use pyo3::exceptions::PyRuntimeError;
+use pyo3::prelude::*;
+use rustflow_core::{FlowRunId, LeaseId, RunState, StateType, TaskRunId};
+use rustflow_proto::v1;
+use rustflow_sdk_core::{ClientConfig, LeaseGuard, LogBatcher, LogSender, RustflowClient};
+use tokio::runtime::{Builder, Runtime};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+fn runtime() -> PyResult<&'static Runtime> {
+    static RT: OnceLock<std::result::Result<Runtime, String>> = OnceLock::new();
+    match RT.get_or_init(|| {
+        Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|err| err.to_string())
+    }) {
+        Ok(rt) => Ok(rt),
+        Err(err) => Err(PyRuntimeError::new_err(format!(
+            "failed to initialize tokio runtime: {err}"
+        ))),
+    }
+}
+
+fn to_py_err(err: impl std::fmt::Display) -> PyErr {
+    PyRuntimeError::new_err(err.to_string())
+}
+
+/// Active concurrency lease guard renewed automatically on a Tokio background task.
+#[pyclass]
+struct NativeLeaseGuard {
+    inner: Mutex<Option<LeaseGuard>>,
+}
+
+#[pymethods]
+impl NativeLeaseGuard {
+    fn release(&self, py: Python<'_>) -> PyResult<bool> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some(guard) = guard else {
+            return Ok(false);
+        };
+        let rt = runtime()?;
+        py.detach(move || rt.block_on(guard.release()))
+            .map_err(to_py_err)
+    }
+}
+
+/// Active flow run session owning a shared gRPC client, log batcher, and signal watcher.
+#[pyclass]
+struct NativeFlowSession {
+    client: RustflowClient,
+    flow_run_id: FlowRunId,
+    flow_run_version: Mutex<i64>,
+    log_sender: Mutex<Option<LogSender>>,
+    log_batcher: Mutex<Option<LogBatcher>>,
+    cancel_token: CancellationToken,
+    signal_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+#[pymethods]
+impl NativeFlowSession {
+    #[staticmethod]
+    #[pyo3(signature = (endpoint, namespace, flow_name, run_name, parameters_json="{}", attach_flow_run_id=None))]
+    fn start(
+        py: Python<'_>,
+        endpoint: String,
+        namespace: String,
+        flow_name: String,
+        run_name: String,
+        parameters_json: &str,
+        attach_flow_run_id: Option<String>,
+    ) -> PyResult<Self> {
+        let rt = runtime()?;
+        let params = parameters_json.to_string();
+
+        let (client, flow_run_id, version, log_batcher, cancel_token, signal_task) =
+            py.detach(move || {
+                rt.block_on(async move {
+                    let mut cfg = ClientConfig::new(endpoint);
+                    cfg.log_flush_interval = std::time::Duration::from_millis(50);
+                    let client = RustflowClient::connect(cfg).await?;
+
+                    let created = if let Some(raw_id) = attach_flow_run_id {
+                        let id = FlowRunId::from_str(&raw_id).map_err(|err| {
+                            rustflow_core::RustflowError::InvalidInput(format!(
+                                "invalid attach_flow_run_id: {err}"
+                            ))
+                        })?;
+                        client.get_flow_run(id).await?
+                    } else {
+                        let flow = client
+                            .upsert_flow(&namespace, &flow_name, serde_json::json!({}))
+                            .await?;
+                        client
+                            .create_flow_run(v1::CreateFlowRunRequest {
+                                flow_id: flow.id,
+                                deployment_id: None,
+                                work_pool_id: None,
+                                parent_task_run_id: None,
+                                root_flow_run_id: None,
+                                name: run_name,
+                                initial_state: Some(RunState::pending().into()),
+                                parameters_json: params,
+                                idempotency_key: None,
+                            })
+                            .await?
+                    };
+
+                    let flow_run_id = FlowRunId::from_str(&created.id).map_err(|err| {
+                        rustflow_core::RustflowError::Serialization(format!(
+                            "invalid flow_run_id: {err}"
+                        ))
+                    })?;
+
+                    let log_batcher = LogBatcher::spawn(client.clone());
+                    let cancel_token = CancellationToken::new();
+
+                    let mut signal_stream = client.subscribe_signals(flow_run_id).await?;
+                    let signal_cancel = cancel_token.clone();
+                    let signal_task = tokio::spawn(async move {
+                        while let Ok(Some(signal)) = signal_stream.message().await {
+                            if signal.signal_type == "cancel" {
+                                signal_cancel.cancel();
+                                break;
+                            }
+                        }
+                    });
+
+                    let (_decision, next_version) = client
+                        .propose_flow_run_state(
+                            flow_run_id,
+                            created.version,
+                            RunState::running(),
+                            None,
+                        )
+                        .await?;
+
+                    Ok::<_, rustflow_core::RustflowError>((
+                        client,
+                        flow_run_id,
+                        next_version,
+                        log_batcher,
+                        cancel_token,
+                        signal_task,
+                    ))
+                })
+            })
+            .map_err(to_py_err)?;
+
+        let log_sender = log_batcher.sender();
+        Ok(Self {
+            client,
+            flow_run_id,
+            flow_run_version: Mutex::new(version),
+            log_sender: Mutex::new(Some(log_sender)),
+            log_batcher: Mutex::new(Some(log_batcher)),
+            cancel_token,
+            signal_task: Mutex::new(Some(signal_task)),
+        })
+    }
+
+    #[getter]
+    fn flow_run_id(&self) -> String {
+        self.flow_run_id.to_string()
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel_token.is_cancelled()
+    }
+
+    #[pyo3(signature = (level, logger_name, message, task_run_id=None))]
+    fn emit_log(
+        &self,
+        level: String,
+        logger_name: String,
+        message: String,
+        task_run_id: Option<String>,
+    ) -> PyResult<()> {
+        let parsed_task = match task_run_id {
+            Some(raw) => Some(TaskRunId::from_str(&raw).map_err(to_py_err)?),
+            None => None,
+        };
+        let guard = self.log_sender.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref sender) = *guard {
+            sender.emit(Some(self.flow_run_id), parsed_task, level, logger_name, message);
+        }
+        Ok(())
+    }
+
+    #[pyo3(signature = (task_key, name, cache_key=None))]
+    fn create_task_run(
+        &self,
+        py: Python<'_>,
+        task_key: String,
+        name: String,
+        cache_key: Option<String>,
+    ) -> PyResult<(String, i64)> {
+        let rt = runtime()?;
+        let client = self.client.clone();
+        let flow_run_id = self.flow_run_id;
+
+        let msg = py
+            .detach(move || {
+                rt.block_on(client.create_task_run(v1::CreateTaskRunRequest {
+                    flow_run_id: flow_run_id.to_string(),
+                    task_key,
+                    name,
+                    cache_key,
+                    initial_state: Some(RunState::pending().into()),
+                    attempt: 1,
+                }))
+            })
+            .map_err(to_py_err)?;
+
+        Ok((msg.id, msg.version))
+    }
+
+    #[pyo3(signature = (task_run_id, expected_version, state_type, message=None, data_ref=None, details_json="{}"))]
+    #[allow(clippy::too_many_arguments)]
+    fn propose_task_state(
+        &self,
+        py: Python<'_>,
+        task_run_id: String,
+        expected_version: i64,
+        state_type: String,
+        message: Option<String>,
+        data_ref: Option<String>,
+        details_json: &str,
+    ) -> PyResult<String> {
+        let task_id = TaskRunId::from_str(&task_run_id).map_err(to_py_err)?;
+        let st = StateType::from_str(&state_type).map_err(to_py_err)?;
+        let details: serde_json::Value = if details_json.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(details_json).map_err(to_py_err)?
+        };
+
+        let mut state = RunState::new(st).with_details(details);
+        if let Some(msg) = message {
+            state = state.with_message(msg);
+        }
+        if let Some(uri) = data_ref {
+            state = state.with_data_ref(uri);
+        }
+
+        let rt = runtime()?;
+        let client = self.client.clone();
+        let (decision, new_version) = py
+            .detach(move || {
+                rt.block_on(client.propose_task_run_state(task_id, expected_version, state, None))
+            })
+            .map_err(to_py_err)?;
+
+        let payload = serde_json::json!({
+            "decision": decision,
+            "new_version": new_version,
+        });
+        serde_json::to_string(&payload).map_err(to_py_err)
+    }
+
+    fn start_lease_guard(&self, lease_id: String, ttl_ms: i64) -> PyResult<NativeLeaseGuard> {
+        let rt = runtime()?;
+        let _guard = rt.enter();
+        let parsed = LeaseId::from_str(&lease_id).map_err(to_py_err)?;
+        let lease_guard = LeaseGuard::spawn(self.client.clone(), parsed, ttl_ms);
+        Ok(NativeLeaseGuard {
+            inner: Mutex::new(Some(lease_guard)),
+        })
+    }
+
+    #[pyo3(signature = (state_type, message=None))]
+    fn finish(&self, py: Python<'_>, state_type: String, message: Option<String>) -> PyResult<u64> {
+        let st = StateType::from_str(&state_type).map_err(to_py_err)?;
+        let mut target = RunState::new(st);
+        if let Some(msg) = message {
+            target = target.with_message(msg);
+        }
+
+        let signal_task = self
+            .signal_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        // Drop the session's sender clone BEFORE flushing so `LogBatcher`'s channel closes cleanly.
+        drop(
+            self.log_sender
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(),
+        );
+        let log_batcher = self
+            .log_batcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let known_version = *self
+            .flow_run_version
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let rt = runtime()?;
+        let client = self.client.clone();
+        let flow_run_id = self.flow_run_id;
+
+        let accepted = py
+            .detach(move || {
+                rt.block_on(async move {
+                    let latest_version = match client.get_flow_run(flow_run_id).await {
+                        Ok(run) => {
+                            let is_terminal = run
+                                .state
+                                .as_ref()
+                                .and_then(|s| v1::StateType::try_from(s.state_type).ok())
+                                .and_then(|s| StateType::try_from(s).ok())
+                                .is_some_and(StateType::is_terminal);
+                            if is_terminal {
+                                None
+                            } else {
+                                Some(run.version)
+                            }
+                        }
+                        Err(_) => Some(known_version),
+                    };
+
+                    if let Some(ver) = latest_version {
+                        let _ = client
+                            .propose_flow_run_state(flow_run_id, ver, target, None)
+                            .await;
+                    }
+
+                    if let Some(handle) = signal_task {
+                        handle.abort();
+                    }
+
+                    if let Some(batcher) = log_batcher {
+                        batcher.flush_and_close().await
+                    } else {
+                        Ok(0)
+                    }
+                })
+            })
+            .map_err(to_py_err)?;
+
+        Ok(accepted)
+    }
+}
+
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<NativeFlowSession>()?;
+    m.add_class::<NativeLeaseGuard>()?;
+    Ok(())
+}

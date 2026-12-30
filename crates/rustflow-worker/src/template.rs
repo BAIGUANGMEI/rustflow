@@ -1,0 +1,172 @@
+//! MiniJinja renderer expanding work pool `base_job_template` definitions into concrete jobs.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use minijinja::Environment;
+use rustflow_core::{Result, RustflowError};
+use rustflow_proto::v1;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::driver::RenderedJob;
+
+#[derive(Debug, Deserialize)]
+struct JobTemplate {
+    #[serde(default)]
+    command: Vec<String>,
+    #[serde(default)]
+    working_dir: Option<String>,
+    #[serde(default)]
+    env: HashMap<String, String>,
+}
+
+/// Renders a work pool's JSON `base_job_template` against `flow_run` metadata and `api_url`.
+pub fn render_job_template(
+    template_json: &str,
+    flow_run: &v1::FlowRunMessage,
+    api_url: &str,
+) -> Result<RenderedJob> {
+    let raw_template: JobTemplate = serde_json::from_str(template_json).map_err(|err| {
+        RustflowError::InvalidInput(format!("invalid base_job_template JSON: {err}"))
+    })?;
+
+    if raw_template.command.is_empty() {
+        return Err(RustflowError::InvalidInput(
+            "base_job_template.command must contain at least one element".to_string(),
+        ));
+    }
+
+    let parameters: Value = if flow_run.parameters_json.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&flow_run.parameters_json).map_err(|err| {
+            RustflowError::Serialization(format!("invalid flow_run.parameters_json: {err}"))
+        })?
+    };
+
+    let ctx = json!({
+        "api_url": api_url,
+        "flow_run": {
+            "id": flow_run.id,
+            "flow_id": flow_run.flow_id,
+            "deployment_id": flow_run.deployment_id,
+            "name": flow_run.name,
+            "parameters": parameters,
+        }
+    });
+
+    let env_engine = Environment::new();
+    let template_ctx = minijinja::Value::from(minijinja::value::Serde(&ctx));
+    let render_field = |tpl: &str, label: &str| -> Result<String> {
+        env_engine
+            .render_str(tpl, template_ctx.clone())
+            .map_err(|err| {
+                RustflowError::InvalidInput(format!("failed to render template `{label}`: {err}"))
+            })
+    };
+
+    let mut command = Vec::with_capacity(raw_template.command.len());
+    for (idx, part) in raw_template.command.iter().enumerate() {
+        let rendered = render_field(part, &format!("command[{idx}]"))?;
+        if rendered.is_empty() && idx == 0 {
+            return Err(RustflowError::InvalidInput(
+                "rendered command[0] executable must not be empty".to_string(),
+            ));
+        }
+        command.push(rendered);
+    }
+
+    let working_dir = raw_template
+        .working_dir
+        .as_deref()
+        .map(|tpl| render_field(tpl, "working_dir"))
+        .transpose()?
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+
+    let mut env = HashMap::with_capacity(raw_template.env.len() + 4);
+    for (k, v) in raw_template.env {
+        env.insert(k.clone(), render_field(&v, &format!("env.{k}"))?);
+    }
+
+    // Inject standard rustflow runtime variables without overriding explicit template entries.
+    env.entry("RUSTFLOW_API_URL".to_string())
+        .or_insert_with(|| api_url.to_string());
+    env.entry("RUSTFLOW_FLOW_RUN_ID".to_string())
+        .or_insert_with(|| flow_run.id.clone());
+    env.entry("RUSTFLOW_FLOW_RUN_PARAMETERS".to_string())
+        .or_insert_with(|| flow_run.parameters_json.clone());
+    if let Some(ref dep_id) = flow_run.deployment_id {
+        env.entry("RUSTFLOW_DEPLOYMENT_ID".to_string())
+            .or_insert_with(|| dep_id.clone());
+    }
+
+    Ok(RenderedJob {
+        command,
+        working_dir,
+        env,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_flow_run() -> v1::FlowRunMessage {
+        v1::FlowRunMessage {
+            id: "run-123".to_string(),
+            flow_id: "flow-456".to_string(),
+            deployment_id: Some("dep-789".to_string()),
+            work_pool_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "daily-batch".to_string(),
+            state: None,
+            parameters_json: r#"{"script":"pipeline.py","env":"prod"}"#.to_string(),
+            idempotency_key: None,
+            scheduled_start_time: None,
+            start_time: None,
+            end_time: None,
+            version: 2,
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn renders_command_env_and_injects_runtime_defaults() {
+        let tpl = r#"{
+            "command": ["python", "{{ flow_run.parameters.script }}"],
+            "working_dir": "/work/{{ flow_run.parameters.env }}",
+            "env": {
+                "TARGET_ENV": "{{ flow_run.parameters.env }}",
+                "RUN_NAME": "{{ flow_run.name }}"
+            }
+        }"#;
+        let job = render_job_template(tpl, &sample_flow_run(), "http://127.0.0.1:4200")
+            .expect("render ok");
+        assert_eq!(job.command, vec!["python", "pipeline.py"]);
+        assert_eq!(job.working_dir, Some(PathBuf::from("/work/prod")));
+        assert_eq!(job.env.get("TARGET_ENV").map(String::as_str), Some("prod"));
+        assert_eq!(
+            job.env.get("RUSTFLOW_API_URL").map(String::as_str),
+            Some("http://127.0.0.1:4200")
+        );
+        assert_eq!(
+            job.env.get("RUSTFLOW_FLOW_RUN_ID").map(String::as_str),
+            Some("run-123")
+        );
+        assert_eq!(
+            job.env.get("RUSTFLOW_DEPLOYMENT_ID").map(String::as_str),
+            Some("dep-789")
+        );
+    }
+
+    #[test]
+    fn rejects_empty_command_and_invalid_json() {
+        let run = sample_flow_run();
+        assert!(render_job_template("{}", &run, "http://127.0.0.1:4200").is_err());
+        assert!(render_job_template("{bad-json", &run, "http://127.0.0.1:4200").is_err());
+    }
+}

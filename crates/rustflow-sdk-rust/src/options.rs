@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use rustflow_core::FlowRunId;
+
 /// Metadata and execution options for a flow invocation.
 #[derive(Clone, Debug)]
 pub struct FlowOptions {
@@ -11,6 +13,8 @@ pub struct FlowOptions {
     pub labels: serde_json::Value,
     pub parameters: serde_json::Value,
     pub idempotency_key: Option<String>,
+    /// When set, attaches execution to an existing Worker-claimed `FlowRun` instead of creating a new one.
+    pub attach_flow_run_id: Option<FlowRunId>,
 }
 
 impl FlowOptions {
@@ -25,7 +29,24 @@ impl FlowOptions {
             labels: serde_json::Value::Object(serde_json::Map::new()),
             parameters: serde_json::Value::Object(serde_json::Map::new()),
             idempotency_key: None,
+            attach_flow_run_id: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_attach_flow_run_id(mut self, flow_run_id: FlowRunId) -> Self {
+        self.attach_flow_run_id = Some(flow_run_id);
+        self
+    }
+
+    #[must_use]
+    pub fn from_env_attach(mut self) -> Self {
+        if let Ok(raw) = std::env::var("RUSTFLOW_FLOW_RUN_ID")
+            && let Ok(id) = raw.parse::<FlowRunId>()
+        {
+            self.attach_flow_run_id = Some(id);
+        }
+        self
     }
 
     #[must_use]
