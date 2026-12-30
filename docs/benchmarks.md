@@ -69,3 +69,68 @@ cargo run --release -p rustflow-bench \
 - `event_ingest_and_fanout` ingests batches of 10 events into storage and verifies every event arrives at an active `InMemoryBroker` subscriber; `Ops/s` reports events/sec while `p50`/`p95`/`p99` report latency per 10-event batch.
 - `grpc_end_to_end` starts a real single-port `rustflow-server` on `127.0.0.1:0` and executes concurrent `FlowRunner` workflows over gRPC (`h2c`), each containing 2 tasks and async batched logs.
 - SQLite WAL runs directly on local SSD with zero network hop; PostgreSQL 17 runs inside Docker Desktop over loopback TCP, which accounts for the per-roundtrip latency delta in single-host tests.
+
+---
+
+## Real-Business Orchestrator Comparison (`rustflow` vs Prefect 3 vs Dagster)
+
+All orchestrators executed the **exact same Python business workload** (`benchmarks/workloads.py`, 500 JSON e-commerce order records per flow, JSON parse/validation, deterministic FX enrichment, region/tier aggregation, and SHA-256 report digest) inside isolated Python `3.12.12` virtualenvs on the same machine (`Microsoft Windows 10.0.26100`, 14 logical CPUs, `rustc 1.96.0`).
+
+![Real-Business ETL Comparison Chart](assets/bench-orchestrators.svg)
+
+### Dedicated Server Startup & Memory Footprint
+
+| Orchestrator | Version | Execution Mode | Cold Start (ms) | Idle RSS (MB) | Peak RSS (MB) |
+| --- | --- | --- | ---: | ---: | ---: |
+| `python_baseline` | `3.12.12` | `in_process_no_persistence` | — | — | — |
+| **`rustflow`** | `0.1.0` (`--release`) | `server_grpc_h2c_sqlite_wal` | **576.8** | **16.12** | **21.79** |
+| `prefect` | `3.9.9` | `server_http_sqlite` | 8,509.6 | 226.44 | 248.51 |
+| `dagster` | `1.13.35` | `in_process_sqlite_direct` | — | — | — |
+
+### Workload 1: 5-Step Sequential Order ETL (2 warmup + 20 timed flows, 500 JSON orders/flow)
+
+| Orchestrator | Succeeded / Failed | Flows/s | Tasks/s | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `python_baseline` | 20 / 0 | 570.01 | 2,850.04 | 1.64 | 2.22 | 2.23 |
+| **`rustflow`** | **20 / 0** | **34.92** | **174.61** | **29.94** | **57.20** | **63.61** |
+| `prefect` | 20 / 0 | 1.60 | 8.02 | 194.48 | 2,531.11 | 2,534.35 |
+| `dagster` | 20 / 0 | 0.43 | 2.16 | 2,321.19 | 2,470.53 | 2,500.60 |
+
+### Workload 2: 4-Worker Concurrent 4-Step ETL (24 flows across 4 threads)
+
+| Orchestrator | Succeeded / Failed | Flows/s | Tasks/s | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `python_baseline` | 24 / 0 | 547.64 | 2,190.55 | 1.60 | 2.22 | 17.00 |
+| **`rustflow`** | **24 / 0** | **86.08** | **344.34** | **50.54** | **73.63** | **75.22** |
+| `prefect` | 24 / 0 | 1.56 | 6.22 | 229.86 | 13,643.22 | 15,428.17 |
+| `dagster` | 24 / 0 | 0.90 | 3.61 | 4,326.62 | 5,539.23 | 5,578.24 |
+
+### Workload 3: Retry (1 fail → succeed) & Cache Recovery (10 iterations)
+
+| Orchestrator | Succeeded / Failed | Flows/s | Tasks/s | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `python_baseline` | 10 / 0 | 106,044.52 | 318,133.55 | 0.00 | 0.03 | 0.03 |
+| **`rustflow`** | **10 / 0** | **22.99** | **68.97** | **43.94** | **62.47** | **62.47** |
+| `prefect` | 10 / 0 | 1.49 | 4.48 | 251.48 | 2,622.15 | 2,622.15 |
+| `dagster`* | 10 / 0 | 0.32 | 0.64 | 3,097.80 | 3,379.32 | 3,379.32 |
+
+### Fairness & Caveats
+
+- **`python_baseline`**: executes raw Python functions with zero persistence, retries, logging API, or network hop; serves solely as the compute floor (~1.6 ms/flow).
+- **`rustflow` (`0.1.0`)**: spawns the `--release` `rustflow.exe` server against a fresh SQLite WAL DB and drives it via the `--release` PyO3 Python SDK over loopback gRPC (`h2c`) with `LogBatcher` persisting logs.
+- **`Prefect` (`3.9.9`)**: spawns a single dedicated `uvicorn --factory prefect.server.api.server:create_app` process against a fresh SQLite DB (`sqlite+aiosqlite`) with `PREFECT_SERVER_EPHEMERAL_ENABLED=false` (verified 0 temporary servers spawned) and `PREFECT_LOGGING_TO_API_ENABLED=true`. Note that Prefect 3 offers a broader mature feature ecosystem (Cloud sync, artifact schemas, rich UI plugins).
+- **`Dagster` (`1.13.35`)**: uses `execute_in_process()` directly against a local file-backed SQLite `DagsterInstance` (no client-server HTTP/gRPC hop). In Workload 3 (*), Dagster benchmarks its native `RetryPolicy` + op execution (2 tasks/flow) without cross-run cache lookup, whereas `rustflow` and `Prefect` both verify 1 failure → retry → cache write → cross-flow cache hit skipping the task body.
+- **Reproducing**:
+
+```bash
+cargo build --release -p rustflow-cli
+maturin build --release --manifest-path crates/rustflow-sdk-python/Cargo.toml --out /tmp/wheels
+python benchmarks/compare_orchestrators.py \
+  --rustflow-python /path/to/venv_rustflow/bin/python \
+  --prefect-python /path/to/venv_prefect/bin/python \
+  --dagster-python /path/to/venv_dagster/bin/python \
+  --rustflow-bin target/release/rustflow \
+  --output-json /tmp/comparison_results.json
+```
+
+*Windows note*: install Prefect into a short directory path (e.g., `%TEMP%\rfb\vp`) to avoid Windows `MAX_PATH` (260-char) errors inside Prefect's alembic SQLite migration filenames.

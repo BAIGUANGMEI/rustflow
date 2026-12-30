@@ -238,6 +238,25 @@ docker compose --profile nats up -d nats
 
 > 以下数据全部来自本机 `--release` 模式实测（`Windows 10`，14 逻辑核，`rustc 1.96.0`），完整数据与测试口径见 [docs/benchmarks.md](docs/benchmarks.md)。
 
+### 真实业务编排器对比（`rustflow` vs Prefect 3 vs Dagster）
+
+所有引擎在同一台机器（`Windows 10`，14 逻辑核，`rustc 1.96.0`，独立 Python `3.12.12` 虚拟环境）上执行**完全相同的真实电商订单 ETL 业务代码**（[benchmarks/workloads.py](benchmarks/workloads.py)：每批 500 条 JSON 订单解析校验、汇率换算、区域/层级聚合与 SHA-256 摘要输出）。
+
+![真实业务 ETL 对比图表：rustflow vs Prefect 3 vs Dagster](docs/assets/bench-orchestrators.svg)
+
+| 指标 | 纯 Python 基线 | **`rustflow 0.1.0`** | Prefect `3.9.9` | Dagster `1.13.35`† |
+| --- | ---: | ---: | ---: | ---: |
+| **运行模式** | 进程内无持久化 | 独立 gRPC (`h2c`) + SQLite WAL | 独立 HTTP + SQLite | 进程内直写 SQLite |
+| **服务端冷启动** | — | **576.8 ms** | 8,509.6 ms（慢 `14.8x`） | — |
+| **常驻 / 峰值 RSS 内存** | — | **16.1 / 21.8 MB** | 226.4 / 248.5 MB（峰值高 `11.4x`） | — |
+| **5 步 ETL p50 / p95 (ms)** | 1.64 / 2.22 | **29.94 / 57.20** | 194.48 / 2,531.11 | 2,321.19 / 2,470.53 |
+| **5 步 ETL 吞吐** | 2,850.0 tasks/s | **174.61 tasks/s** | 8.02 tasks/s（低 `21.8x`） | 2.16 tasks/s（低 `80.8x`） |
+| **4 并发 p50 / p95 (ms)** | 1.60 / 2.22 | **50.54 / 73.63** | 229.86 / 13,643.22 | 4,326.62 / 5,539.23 |
+| **4 并发吞吐** | 2,190.6 tasks/s | **344.34 tasks/s** | 6.22 tasks/s（低 `55.4x`） | 3.61 tasks/s（低 `95.4x`） |
+| **重试 + 缓存 p50 / p95 (ms)** | 0.00 / 0.03 | **43.94 / 62.47** | 251.48 / 2,622.15 | 3,097.80 / 3,379.32\* |
+
+*公平性与边界说明：Prefect `3.9.9` 连接单一专用 `uvicorn` 服务（`PREFECT_SERVER_EPHEMERAL_ENABLED=false`，全场景 0 失败），且具备更成熟的生态能力面。†Dagster `1.13.35` 使用 `execute_in_process()` 直写本地 SQLite（无服务端网络跳），重试项（\*）仅测原生 `RetryPolicy` + op 执行（2 tasks/flow）未包含跨 run 缓存跳过。复现脚本见 [benchmarks/compare_orchestrators.py](benchmarks/compare_orchestrators.py)。*
+
 ### 吞吐量对比：SQLite WAL vs PostgreSQL 17
 
 ![rustflow-bench SQLite WAL 与 PostgreSQL 17 吞吐量对比](docs/assets/bench-throughput.svg)

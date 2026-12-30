@@ -238,6 +238,25 @@ docker compose --profile nats up -d nats
 
 > All figures below were measured directly in `--release` mode (`Windows 10`, 14 logical CPUs, `rustc 1.96.0`). See [docs/benchmarks.md](docs/benchmarks.md) for full methodology and raw outputs.
 
+### Real-Business Orchestrator Comparison (`rustflow` vs Prefect 3 vs Dagster)
+
+All engines ran the **exact same Python e-commerce ETL workload** (`benchmarks/workloads.py`: 500 JSON orders/flow, validation, FX enrichment, region/tier aggregation, SHA-256 digest) in isolated Python `3.12.12` venvs on the same host (`Windows 10`, 14 logical CPUs, `rustc 1.96.0`).
+
+![Real-business ETL comparison: rustflow vs Prefect 3 vs Dagster](docs/assets/bench-orchestrators.svg)
+
+| Metric | Python Baseline | **`rustflow 0.1.0`** | Prefect `3.9.9` | Dagster `1.13.35`† |
+| --- | ---: | ---: | ---: | ---: |
+| **Execution Mode** | In-process (no DB) | Live gRPC (`h2c`) + SQLite WAL | Live HTTP + SQLite | In-process SQLite direct |
+| **Cold Server Startup** | — | **576.8 ms** | 8,509.6 ms (`14.8x` slower) | — |
+| **Idle / Peak Server RSS** | — | **16.1 / 21.8 MB** | 226.4 / 248.5 MB (`11.4x` peak) | — |
+| **5-Step ETL p50 / p95 (ms)** | 1.64 / 2.22 | **29.94 / 57.20** | 194.48 / 2,531.11 | 2,321.19 / 2,470.53 |
+| **5-Step ETL Throughput** | 2,850.0 tasks/s | **174.61 tasks/s** | 8.02 tasks/s (`21.8x` lower) | 2.16 tasks/s (`80.8x` lower) |
+| **4-Worker Conc p50 / p95 (ms)** | 1.60 / 2.22 | **50.54 / 73.63** | 229.86 / 13,643.22 | 4,326.62 / 5,539.23 |
+| **4-Worker Conc Throughput** | 2,190.6 tasks/s | **344.34 tasks/s** | 6.22 tasks/s (`55.4x` lower) | 3.61 tasks/s (`95.4x` lower) |
+| **Retry + Cache p50 / p95 (ms)** | 0.00 / 0.03 | **43.94 / 62.47** | 251.48 / 2,622.15 | 3,097.80 / 3,379.32\* |
+
+*Honesty & methodology notes: Prefect `3.9.9` ran against a single dedicated `uvicorn` server (`PREFECT_SERVER_EPHEMERAL_ENABLED=false`, 0 failures) and has a broader mature feature ecosystem. †Dagster `1.13.35` ran `execute_in_process()` directly against a file-backed SQLite `DagsterInstance` without an HTTP/gRPC server hop, and its retry row (\*) measures `RetryPolicy` + op execution (2 tasks/flow) without cross-run cache lookup. Reproduce everything with [benchmarks/compare_orchestrators.py](benchmarks/compare_orchestrators.py).*
+
 ### Throughput: SQLite WAL vs PostgreSQL 17
 
 ![rustflow-bench SQLite WAL vs PostgreSQL 17 throughput chart](docs/assets/bench-throughput.svg)
