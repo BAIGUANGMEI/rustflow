@@ -2,6 +2,21 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.2.5] - 2026-12-31
+
+### Work pools and queues
+- Pool and queue list endpoints support exact `?name=` filters. Send `if_not_exists: true` on creation to keep existing settings. Ordinary upserts still replace settings.
+- Python deployment registration trims names and looks up the requested records directly. SQLite and PostgreSQL preserve the operator's template, pause state, priority and limits when registration races with another writer.
+
+### Deployment execution
+- Python loads the current source for local entrypoints and helper modules even when the file size and modification second match an older bytecode cache.
+- Python checks deployment options and `serve()` limits before registration. Both databases reject blank deployment and pool names, blank pool types and malformed template or schema objects.
+- Run parameters must be a JSON object, including when there is no schema. Invalid arguments cannot trigger cancellation of an active run under `cancel_old`.
+
+### Upgrade
+- Upgrade all servers first, then SDKs and workers. Restart `flow.serve()` processes. Older servers ignore `if_not_exists`, so the pagination fallback cannot protect against concurrent overwrites. Review settings that older clients may have reset. No new database migration since v0.2.4.
+- Custom backends with concurrent writers should provide atomic implementations of `WorkPoolRepo::get_or_create_work_pool` and `WorkQueueRepo::get_or_create_work_queue`.
+
 ## [0.2.4] - 2026-12-31
 
 ### Schedule correctness
