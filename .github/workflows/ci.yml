@@ -21,6 +21,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+      - run: cargo check --locked -p rustflow-cli --features docker,kubernetes,rustflow-messaging/nats
 
   test-sqlite:
     name: Unit & SQLite Conformance
@@ -137,3 +138,6 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Verify embedded UI assets are synced
+        working-directory: .
+        run: git diff --exit-code crates/rustflow-server/src/ui/

@@ -4,15 +4,16 @@ FROM rust:1.96-bookworm AS builder
 WORKDIR /src
 
 COPY Cargo.toml ./
+COPY Cargo.lock ./
 COPY proto ./proto
 COPY crates ./crates
 
 # Exclude Python SDK crate (built separately via maturin).
-RUN cargo build --release -p rustflow-cli --features docker,kubernetes
+RUN cargo build --release --locked -p rustflow-cli --features docker,kubernetes,rustflow-messaging/nats
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --create-home --home-dir /var/lib/rustflow --shell /usr/sbin/nologin rustflow
 

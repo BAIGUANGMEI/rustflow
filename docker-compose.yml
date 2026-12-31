@@ -41,11 +41,17 @@ services:
       dockerfile: Dockerfile
     container_name: rustflow-server
     profiles: ["app"]
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4200/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
     environment:
       RUSTFLOW_SERVER__HOST: 0.0.0.0
       RUSTFLOW_SERVER__PORT: 4200
@@ -62,14 +68,39 @@ services:
     ports:
       - "${RUSTFLOW_PORT:-4200}:4200"
 
+  rustflow-bootstrap:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rustflow-bootstrap
+    profiles: ["app"]
+    restart: "no"
+    depends_on:
+      rustflow-server:
+        condition: service_healthy
+    command:
+      [
+        "work-pool",
+        "create",
+        "${RUSTFLOW_WORKER_POOL:-default}",
+        "--type",
+        "process",
+        "--api-url",
+        "http://rustflow-server:4200",
+      ]
+
   rustflow-worker:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: rustflow-worker
     profiles: ["app"]
+    restart: unless-stopped
     depends_on:
-      - rustflow-server
+      rustflow-server:
+        condition: service_healthy
+      rustflow-bootstrap:
+        condition: service_completed_successfully
     command:
       [
         "worker",

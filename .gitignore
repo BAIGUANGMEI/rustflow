@@ -1,6 +1,6 @@
 target/
 **/*.rs.bk
-Cargo.lock
+crates/rustflow-sdk-python/Cargo.lock
 
 # Local SQLite databases & WAL sidecars
 *.db
