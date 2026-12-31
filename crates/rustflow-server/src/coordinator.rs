@@ -546,6 +546,28 @@ impl OrchestrationCoordinator {
 
         let is_active_execution =
             matches!(current.state_type, StateType::Pending | StateType::Running);
+        self.apply_cancellation(flow_run_id, current.version, is_active_execution, reason)
+            .await
+    }
+
+    /// Collision plans select a specific active attempt. A retry or a new
+    /// claim after that snapshot must not receive the old attempt's signal.
+    pub(crate) async fn cancel_superseded_run(
+        &self,
+        run: rustflow_storage::SupersededRun,
+        reason: String,
+    ) -> Result<FlowRun> {
+        self.apply_cancellation(run.id, run.version, true, reason)
+            .await
+    }
+
+    async fn apply_cancellation(
+        &self,
+        flow_run_id: FlowRunId,
+        expected_version: i64,
+        is_active_execution: bool,
+        reason: String,
+    ) -> Result<FlowRun> {
         let target_state = if is_active_execution {
             RunState::cancelling().with_message(reason.clone())
         } else {
@@ -557,7 +579,7 @@ impl OrchestrationCoordinator {
             .flow_runs()
             .apply_flow_run_state(ApplyFlowRunState {
                 flow_run_id,
-                expected_version: current.version,
+                expected_version,
                 state: target_state,
                 reason: Some(reason.clone()),
             })

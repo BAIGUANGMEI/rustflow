@@ -528,10 +528,13 @@ async fn server_side_parameter_schema_validation_and_merging_on_trigger_and_back
     srv.stop().await;
 }
 
-#[tokio::test]
-async fn cancel_old_keeps_active_work_when_replacement_insert_fails() {
-    use rustflow_core::{ActionSpec, AutomationId, MisfirePolicy};
-    use rustflow_events::{ActionContext, ActionExecutor, DefaultActionExecutor};
+async fn cancel_old_fixture() -> (
+    M6TestServer,
+    rustflow_core::Deployment,
+    rustflow_core::FlowRun,
+    sqlx::SqlitePool,
+) {
+    use rustflow_core::MisfirePolicy;
 
     let srv = M6TestServer::start().await;
     let flow = srv
@@ -570,6 +573,43 @@ async fn cancel_old_keeps_active_work_when_replacement_insert_fails() {
     )
     .await
     .unwrap();
+    (srv, dep, old, db)
+}
+
+#[tokio::test]
+async fn manual_cancel_old_never_targets_a_newer_attempt() {
+    let (srv, dep, old, db) = cancel_old_fixture().await;
+    // Emulate a retry being queued between collision planning and cancellation.
+    sqlx::query(
+        "CREATE TRIGGER retry_old AFTER INSERT ON flow_runs BEGIN
+         UPDATE flow_runs SET state_type = 'scheduled', state_name = 'AwaitingRetry',
+                              version = version + 1 WHERE name = 'already-running';
+         END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let (status, _) = srv
+        .http_json(
+            Method::POST,
+            &format!("/api/v1/deployments/{}/run", dep.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let retried = srv.storage.flow_runs().get_flow_run(old.id).await.unwrap();
+    assert_eq!(retried.state_type, StateType::Scheduled);
+    assert_eq!(retried.version, old.version + 1);
+    db.close().await;
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn cancel_old_keeps_active_work_when_replacement_insert_fails() {
+    use rustflow_core::{ActionSpec, AutomationId};
+    use rustflow_events::{ActionContext, ActionExecutor, DefaultActionExecutor};
+
+    let (srv, dep, old, db) = cancel_old_fixture().await;
     sqlx::query("CREATE TRIGGER fail_replacement BEFORE INSERT ON flow_runs BEGIN SELECT RAISE(ABORT, 'cannot insert replacement'); END")
         .execute(&db).await.unwrap();
 

@@ -1195,7 +1195,11 @@ async fn trigger_deployment(
             for old_run in plan.superseded {
                 let reason =
                     "superseded by newer manual run (collision_strategy=cancel_old)".to_string();
-                if let Err(err) = state.coordinator.cancel_flow_run(old_run.id, reason).await {
+                if let Err(err) = state
+                    .coordinator
+                    .cancel_superseded_run(old_run, reason)
+                    .await
+                {
                     tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
                 }
             }
