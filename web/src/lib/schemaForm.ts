@@ -11,6 +11,7 @@ export interface ResolvedSchemaProp {
 }
 
 function lookupJsonPointer(ref: string, rootSchema?: Record<string, unknown> | null): unknown {
+  if (ref === '#') return rootSchema;
   if (!rootSchema || !ref.startsWith('#/')) return undefined;
   const parts = ref
     .slice(2)
@@ -18,7 +19,8 @@ function lookupJsonPointer(ref: string, rootSchema?: Record<string, unknown> | n
     .map((p) => p.replace(/~1/g, '/').replace(/~0/g, '~'));
   let cur: unknown = rootSchema;
   for (const part of parts) {
-    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return undefined;
+    if (!cur || typeof cur !== 'object' || !Object.hasOwn(cur, part)) return undefined;
+    if (Array.isArray(cur) && !/^(0|[1-9]\d*)$/.test(part)) return undefined;
     cur = (cur as Record<string, unknown>)[part];
   }
   return cur;
@@ -27,12 +29,21 @@ function lookupJsonPointer(ref: string, rootSchema?: Record<string, unknown> | n
 export function resolveSchemaProp(
   rawSpec: unknown,
   rootSchema?: Record<string, unknown> | null,
-  visited: Set<string> = new Set()
 ): ResolvedSchemaProp {
-  if (!rawSpec || typeof rawSpec !== 'object') {
+  return resolveProp(rawSpec, rootSchema, new Set(), { remaining: 10_000 }, 0);
+}
+
+function resolveProp(
+  rawSpec: unknown,
+  rootSchema: Record<string, unknown> | null | undefined,
+  visited: Set<string>,
+  budget: { remaining: number },
+  depth: number
+): ResolvedSchemaProp {
+  if (!rawSpec || typeof rawSpec !== 'object' || depth > 32 || budget.remaining-- <= 0) {
     return { type: 'any', nullable: false, enumValues: null, defaultValue: undefined };
   }
-  let obj = rawSpec as Record<string, unknown>;
+  const obj = rawSpec as Record<string, unknown>;
 
   if (typeof obj.$ref === 'string') {
     const ref = obj.$ref;
@@ -42,18 +53,9 @@ export function resolveSchemaProp(
         const nextVisited = new Set(visited);
         nextVisited.add(ref);
         const { $ref: _ignored, ...siblings } = obj;
-        const resolvedTarget = resolveSchemaProp(target, rootSchema, nextVisited);
-        const mergedObj = { ...(target as Record<string, unknown>), ...siblings };
-        const mergedResolved = resolveSchemaProp(mergedObj, rootSchema, nextVisited);
-        return {
-          ...resolvedTarget,
-          ...mergedResolved,
-          defaultValue: siblings.default !== undefined ? siblings.default : resolvedTarget.defaultValue,
-          description:
-            typeof siblings.description === 'string'
-              ? siblings.description
-              : resolvedTarget.description,
-        };
+        // Resolve the merged node once. Recursing separately into both the
+        // target and the merged node doubled the work at every reference.
+        return resolveProp({ ...target, ...siblings }, rootSchema, nextVisited, budget, depth + 1);
       }
     }
     return {
@@ -66,9 +68,12 @@ export function resolveSchemaProp(
   }
 
   let nullable = false;
-  let spec: Record<string, unknown> = obj;
+  const spec = obj;
 
   if (Array.isArray(obj.anyOf)) {
+    if (obj.anyOf.length > budget.remaining) {
+      return { type: 'any', nullable: false, enumValues: null, defaultValue: obj.default };
+    }
     nullable = obj.anyOf.some(
       (v) => v && typeof v === 'object' && (v as Record<string, unknown>).type === 'null'
     );
@@ -76,7 +81,7 @@ export function resolveSchemaProp(
       (v) => v && typeof v === 'object' && (v as Record<string, unknown>).type !== 'null'
     );
     if (nonNullBranches.length === 1) {
-      const inner = resolveSchemaProp(nonNullBranches[0], rootSchema, visited);
+      const inner = resolveProp(nonNullBranches[0], rootSchema, visited, budget, depth + 1);
       return {
         ...inner,
         nullable: nullable || inner.nullable,
@@ -87,7 +92,7 @@ export function resolveSchemaProp(
     }
     if (nonNullBranches.length > 1) {
       const resolvedBranches = nonNullBranches.map((b) =>
-        resolveSchemaProp(b, rootSchema, visited)
+        resolveProp(b, rootSchema, visited, budget, depth + 1)
       );
       const distinctTypes = new Set(resolvedBranches.map((b) => b.type));
       return {

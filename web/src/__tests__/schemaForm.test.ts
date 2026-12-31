@@ -6,6 +6,31 @@ import {
 } from '../lib/schemaForm';
 
 describe('schemaForm', () => {
+  it('resolves a chain of references once per link and keeps sibling defaults', () => {
+    let lookups = 0;
+    const defs: Record<string, unknown> = {};
+    for (let i = 0; i < 10; i++) {
+      Object.defineProperty(defs, `t${i}`, {
+        get() {
+          lookups += 1;
+          return i === 9
+            ? { type: 'integer', minimum: 5, description: 'amount' }
+            : { $ref: `#/$defs/t${i + 1}` };
+        },
+      });
+    }
+    const info = resolveSchemaProp({ $ref: '#/$defs/t0', default: 7 }, { $defs: defs });
+    expect(info).toMatchObject({ type: 'integer', minimum: 5, defaultValue: 7, description: 'amount' });
+    expect(lookups).toBe(10);
+  });
+
+  it('supports local pointers to arrays, escaped keys and the root schema', () => {
+    const root = { type: 'string', allOf: [{ type: 'integer' }], $defs: { 'a/b~c': { type: 'boolean' } } };
+    expect(resolveSchemaProp({ $ref: '#/allOf/0' }, root).type).toBe('integer');
+    expect(resolveSchemaProp({ $ref: '#/$defs/a~1b~0c' }, root).type).toBe('boolean');
+    expect(resolveSchemaProp({ $ref: '#' }, root).type).toBe('string');
+  });
+
   it('resolves nullable anyOf and enum metadata', () => {
     const resolved = resolveSchemaProp({
       anyOf: [{ type: 'integer', minimum: 1, maximum: 10 }, { type: 'null' }],
