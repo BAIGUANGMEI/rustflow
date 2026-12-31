@@ -713,16 +713,18 @@ impl FlowRunRepo for PostgresStorage {
 
         let mut queue_active: HashMap<Uuid, i64> = HashMap::new();
         if !queue_limits.is_empty() {
+            let queue_ids: Vec<Uuid> = queue_limits.keys().copied().collect();
             let active_rows = sqlx::query(
-                "SELECT work_queue_id FROM flow_runs WHERE work_pool_id = $1 AND state_type IN ('pending', 'running', 'cancelling') AND work_queue_id IS NOT NULL",
+                "SELECT work_queue_id, COUNT(*) AS active FROM flow_runs
+                 WHERE work_queue_id = ANY($1) AND state_type IN ('pending', 'running', 'cancelling')
+                 GROUP BY work_queue_id",
             )
-            .bind(pool_uuid)
+            .bind(&queue_ids)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_pg_err)?;
             for row in active_rows {
-                let qid: Uuid = row.get("work_queue_id");
-                *queue_active.entry(qid).or_insert(0) += 1;
+                queue_active.insert(row.get("work_queue_id"), row.get("active"));
             }
         }
 
@@ -730,15 +732,16 @@ impl FlowRunRepo for PostgresStorage {
         if !dep_limits.is_empty() {
             let dep_ids: Vec<Uuid> = dep_limits.keys().copied().collect();
             let active_dep_rows = sqlx::query(
-                "SELECT deployment_id FROM flow_runs WHERE state_type IN ('pending', 'running', 'cancelling') AND deployment_id = ANY($1)",
+                "SELECT deployment_id, COUNT(*) AS active FROM flow_runs
+                 WHERE deployment_id = ANY($1) AND state_type IN ('pending', 'running', 'cancelling')
+                 GROUP BY deployment_id",
             )
             .bind(&dep_ids)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_pg_err)?;
             for row in active_dep_rows {
-                let did: Uuid = row.get("deployment_id");
-                *dep_active.entry(did).or_insert(0) += 1;
+                dep_active.insert(row.get("deployment_id"), row.get("active"));
             }
         }
 

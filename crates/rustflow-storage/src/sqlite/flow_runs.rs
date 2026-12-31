@@ -633,98 +633,58 @@ impl FlowRunRepo for SqliteStorage {
             }
         }
 
-        let queue_rows =
-            sqlx::query("SELECT id, concurrency_limit FROM work_queues WHERE work_pool_id = ?1")
-                .bind(&pool_id_str)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(map_sqlx_err)?;
-        let mut queue_limits: HashMap<String, i64> = HashMap::new();
-        for row in queue_rows {
-            if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
-                queue_limits.insert(row.get::<String, _>("id"), cap);
-            }
-        }
-
-        let dep_rows = sqlx::query(
+        // The covering (queue/deployment, state) indexes let SQLite count active
+        // runs without transferring a row per run to the worker poller.
+        let queue_rows = sqlx::query(
             r#"
-            SELECT id, concurrency_limit
-            FROM deployments
-            WHERE concurrency_limit IS NOT NULL
-              AND (
-                work_pool_id = ?1
-                OR id IN (
-                    SELECT DISTINCT deployment_id
-                    FROM flow_runs
-                    WHERE work_pool_id = ?1
-                      AND state_type = 'scheduled'
-                      AND deployment_id IS NOT NULL
-                )
-              )
-            ORDER BY id ASC
+            SELECT q.id, q.concurrency_limit - (
+                SELECT COUNT(*) FROM flow_runs
+                WHERE work_queue_id = q.id AND state_type IN ('pending', 'running', 'cancelling')
+            ) AS remaining
+            FROM work_queues q
+            WHERE q.work_pool_id = ?1 AND q.concurrency_limit IS NOT NULL
             "#,
         )
         .bind(&pool_id_str)
         .fetch_all(&mut *tx)
         .await
         .map_err(map_sqlx_err)?;
-        let mut dep_limits: HashMap<String, i64> = HashMap::new();
-        for row in dep_rows {
-            if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
-                dep_limits.insert(row.get::<String, _>("id"), cap);
-            }
-        }
+        let mut queue_remaining: HashMap<String, i64> = queue_rows
+            .iter()
+            .map(|row| (row.get("id"), row.get("remaining")))
+            .collect();
 
-        let mut queue_active: HashMap<String, i64> = HashMap::new();
-        if !queue_limits.is_empty() {
-            let active_rows = sqlx::query(
-                "SELECT work_queue_id FROM flow_runs WHERE work_pool_id = ?1 AND state_type IN ('pending', 'running', 'cancelling') AND work_queue_id IS NOT NULL",
-            )
-            .bind(&pool_id_str)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_sqlx_err)?;
-            for row in active_rows {
-                let qid: String = row.get("work_queue_id");
-                *queue_active.entry(qid).or_insert(0) += 1;
-            }
-        }
+        // A deployment may be used from multiple pools. Count all active runs
+        // for each relevant deployment, even when the run's pool differs.
+        let dep_rows = sqlx::query(
+            r#"
+            SELECT d.id, d.concurrency_limit - (
+                SELECT COUNT(*) FROM flow_runs
+                WHERE deployment_id = d.id AND state_type IN ('pending', 'running', 'cancelling')
+            ) AS remaining
+            FROM deployments d
+            WHERE d.concurrency_limit IS NOT NULL
+              AND (
+                d.work_pool_id = ?1
+                OR d.id IN (
+                    SELECT deployment_id FROM flow_runs
+                    WHERE work_pool_id = ?1
+                      AND state_type = 'scheduled'
+                      AND deployment_id IS NOT NULL
+                )
+              )
+            "#,
+        )
+        .bind(&pool_id_str)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+        let mut dep_remaining: HashMap<String, i64> = dep_rows
+            .iter()
+            .map(|row| (row.get("id"), row.get("remaining")))
+            .collect();
 
-        let mut dep_active: HashMap<String, i64> = HashMap::new();
-        if !dep_limits.is_empty() {
-            let active_dep_rows = sqlx::query(
-                r#"
-                SELECT deployment_id
-                FROM flow_runs
-                WHERE state_type IN ('pending', 'running', 'cancelling')
-                  AND deployment_id IN (
-                    SELECT id
-                    FROM deployments
-                    WHERE concurrency_limit IS NOT NULL
-                      AND (
-                        work_pool_id = ?1
-                        OR id IN (
-                            SELECT DISTINCT deployment_id
-                            FROM flow_runs
-                            WHERE work_pool_id = ?1
-                              AND state_type = 'scheduled'
-                              AND deployment_id IS NOT NULL
-                        )
-                      )
-                  )
-                "#,
-            )
-            .bind(&pool_id_str)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_sqlx_err)?;
-            for row in active_dep_rows {
-                let did: String = row.get("deployment_id");
-                *dep_active.entry(did).or_insert(0) += 1;
-            }
-        }
-
-        let page_size = if queue_limits.is_empty() && dep_limits.is_empty() {
+        let page_size = if queue_remaining.is_empty() && dep_remaining.is_empty() {
             i64::from(limit)
         } else {
             (i64::from(limit) * 4).clamp(16, 256)
@@ -735,17 +695,17 @@ impl FlowRunRepo for SqliteStorage {
         let mut claimed = Vec::with_capacity(limit as usize);
 
         while claimed.len() < limit as usize {
-            let mut saturated_queues: Vec<String> = queue_limits
+            let mut saturated_queues: Vec<String> = queue_remaining
                 .iter()
-                .filter(|(q, cap)| *queue_active.get(*q).unwrap_or(&0) >= **cap)
+                .filter(|(_, remaining)| **remaining <= 0)
                 .map(|(q, _)| q.clone())
                 .collect();
             saturated_queues.sort();
             saturated_queues.truncate(MAX_NOT_IN);
 
-            let mut saturated_deps: Vec<String> = dep_limits
+            let mut saturated_deps: Vec<String> = dep_remaining
                 .iter()
-                .filter(|(d, cap)| *dep_active.get(*d).unwrap_or(&0) >= **cap)
+                .filter(|(_, remaining)| **remaining <= 0)
                 .map(|(d, _)| d.clone())
                 .collect();
             saturated_deps.sort();
@@ -756,7 +716,7 @@ impl FlowRunRepo for SqliteStorage {
                 prev_saturated = (saturated_queues.clone(), saturated_deps.clone());
             }
             let remaining = (limit as usize - claimed.len()) as i64;
-            let fetch_limit = if queue_limits.is_empty() && dep_limits.is_empty() {
+            let fetch_limit = if queue_remaining.is_empty() && dep_remaining.is_empty() {
                 remaining
             } else {
                 page_size
@@ -831,15 +791,13 @@ impl FlowRunRepo for SqliteStorage {
                 let did: Option<String> = candidate.get("deployment_id");
 
                 if let Some(ref q) = qid
-                    && let Some(&cap) = queue_limits.get(q)
-                    && *queue_active.get(q).unwrap_or(&0) >= cap
+                    && queue_remaining.get(q).is_some_and(|&slots| slots <= 0)
                 {
                     skipped_in_page += 1;
                     continue;
                 }
                 if let Some(ref d) = did
-                    && let Some(&cap) = dep_limits.get(d)
-                    && *dep_active.get(d).unwrap_or(&0) >= cap
+                    && dep_remaining.get(d).is_some_and(|&slots| slots <= 0)
                 {
                     skipped_in_page += 1;
                     continue;
@@ -884,11 +842,11 @@ impl FlowRunRepo for SqliteStorage {
                     .await
                     .map_err(map_sqlx_err)?;
 
-                    if let Some(q) = qid {
-                        *queue_active.entry(q).or_insert(0) += 1;
+                    if let Some(slots) = qid.and_then(|id| queue_remaining.get_mut(&id)) {
+                        *slots -= 1;
                     }
-                    if let Some(d) = did {
-                        *dep_active.entry(d).or_insert(0) += 1;
+                    if let Some(slots) = did.and_then(|id| dep_remaining.get_mut(&id)) {
+                        *slots -= 1;
                     }
                     claimed_in_page += 1;
                     claimed.push(row_to_flow_run(&row)?);
