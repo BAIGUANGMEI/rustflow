@@ -239,7 +239,7 @@ jobs:
           pattern: "*-${{ matrix.target }}"
           path: artifacts
           merge-multiple: true
-      - name: Run a retrying flow against the packaged server
+      - name: Test retries, task dependencies and shared pools against the packaged server
         run: python scripts/smoke_release.py --artifacts artifacts
 
   publish-release:
