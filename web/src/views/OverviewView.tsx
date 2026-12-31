@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Activity, CalendarClock, CheckCircle2, Layers, Server, Webhook, Zap } from 'lucide-react';
 import { api, shouldPausePoll } from '../lib/api';
 import {
@@ -56,10 +56,11 @@ export function OverviewView() {
     queryFn: () => api.listFlows(200),
     staleTime: 20_000,
   });
-  const poolsQ = useQuery({
-    queryKey: ['work-pools'],
-    queryFn: () => api.listWorkPools(50),
-    staleTime: 15_000,
+  const overviewQ = useQuery({
+    queryKey: ['overview'],
+    queryFn: api.overview,
+    refetchInterval: (query) =>
+      pausePoll(query.state.error) ? false : refreshMs ? Math.max(refreshMs * 2, 10_000) : false,
   });
   const upcomingQ = useQuery({
     queryKey: ['upcoming-deployments'],
@@ -67,22 +68,9 @@ export function OverviewView() {
     refetchInterval: (query) =>
       pausePoll(query.state.error) ? false : refreshMs ? Math.max(refreshMs * 3, 15_000) : false,
   });
-  const autosQ = useQuery({
-    queryKey: ['automations'],
-    queryFn: () => api.listAutomations(100),
-    staleTime: 20_000,
-  });
 
-  const pools = poolsQ.data?.work_pools ?? [];
-  const workerQueries = useQueries({
-    queries: pools.map((p) => ({
-      queryKey: ['workers', p.id],
-      queryFn: () => api.listWorkers(p.id),
-      refetchInterval: (query: { state: { error: unknown } }) =>
-        pausePoll(query.state.error) ? false : refreshMs ? Math.max(refreshMs * 2, 10_000) : false,
-    })),
-  });
-
+  const overview = overviewQ.data;
+  const pools = overview?.work_pools ?? [];
   const allRuns = runsQ.data?.flow_runs ?? [];
   const flows = flowsQ.data?.flows ?? [];
   const flowNameById = useMemo(
@@ -127,26 +115,20 @@ export function OverviewView() {
     return () => window.clearInterval(id);
   }, [activeCount, upcomingCount]);
 
-  const onlineWorkers = workerQueries.reduce((acc, q) => {
-    const workers = q.data?.workers ?? [];
-    return acc + workers.filter((w) => w.status === 'online').length;
-  }, 0);
-
-  const enabledRules = (autosQ.data?.automations ?? []).filter((a) => a.enabled).length;
+  const overviewError = statsQ.error || runsQ.error || flowsQ.error || overviewQ.error || upcomingQ.error;
   const upcoming = upcomingQ.data?.upcoming ?? [];
 
   return (
     <div className="flex flex-col gap-5">
-      {(statsQ.error || runsQ.error || flowsQ.error || poolsQ.error || upcomingQ.error || autosQ.error) && (
+      {overviewError && (
         <QueryErrorBanner
-          error={statsQ.error || runsQ.error || flowsQ.error || poolsQ.error || upcomingQ.error || autosQ.error}
+          error={overviewError}
           onRetry={() => {
             void statsQ.refetch();
             void runsQ.refetch();
             void flowsQ.refetch();
-            void poolsQ.refetch();
+            void overviewQ.refetch();
             void upcomingQ.refetch();
-            void autosQ.refetch();
           }}
         />
       )}
@@ -247,10 +229,13 @@ export function OverviewView() {
           <div className="text-[28px] font-bold leading-none tracking-tight tnum text-[var(--text)]">
             {metrics?.automations_triggered ?? 0}
           </div>
-          <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
-            <span>{enabledRules} {t('ov.enabledRules')}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
+            <span>{overview?.enabled_automation_count ?? '—'} {t('ov.enabledRules')}</span>
             <span>·</span>
-            <span>{pools.length} {t('ov.poolsCount')} / {onlineWorkers} {t('ov.workersOnline')}</span>
+            <span>
+              {overview?.work_pool_count ?? '—'} {t('ov.poolsCount')} /{' '}
+              {overview?.online_worker_count ?? '—'} {t('ov.workersOnline')}
+            </span>
           </div>
         </div>
       </div>
@@ -479,13 +464,11 @@ export function OverviewView() {
             <div className="divide-y divide-[var(--border-subtle)]">
               {pools.length === 0 ? (
                 <div className="px-4 py-5 text-center text-[12px] text-[var(--text-muted)]">
-                  {t('pools.empty')}
+                  {overview ? t('pools.empty') : overviewQ.error ? t('ov.healthUnavailable') : t('label.loading')}
                 </div>
               ) : (
-                pools.slice(0, 5).map((p, idx) => {
-                  const workers = workerQueries[idx]?.data?.workers ?? [];
-                  const live = workers.filter((w) => w.status === 'online').length;
-                  const draining = workers.filter((w) => w.status === 'draining').length;
+                pools.map((p) => {
+                  const { online: live, draining } = p;
                   const onlineBadgeClass =
                     live > 0
                       ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
@@ -513,7 +496,7 @@ export function OverviewView() {
                             <span
                               className={`rounded-full px-2 py-0.5 font-mono-code font-semibold ${onlineBadgeClass}`}
                             >
-                              {live}/{workers.length} {t('label.online')}
+                              {live}/{p.workers} {t('label.online')}
                             </span>
                           </>
                         )}

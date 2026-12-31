@@ -115,6 +115,7 @@ export function WorkPoolsView() {
       toast(t('label.saved'), 'ok');
       setPoolModalOpen(false);
       queryClient.invalidateQueries({ queryKey: ['work-pools'] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
     onError: (err) => toast((err as Error).message, 'bad'),
   });
@@ -130,6 +131,7 @@ export function WorkPoolsView() {
     onSuccess: () => {
       toast(t('label.saved'), 'ok');
       queryClient.invalidateQueries({ queryKey: ['work-pools'] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
     onError: (err) => toast((err as Error).message, 'bad'),
   });

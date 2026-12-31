@@ -70,6 +70,7 @@ export function AutomationsView() {
       toast(t('label.saved'), 'ok');
       setModalOpen(false);
       queryClient.invalidateQueries({ queryKey: ['automations'] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
     onError: (err) => toast((err as Error).message, 'bad'),
   });
@@ -85,6 +86,7 @@ export function AutomationsView() {
     onSuccess: () => {
       toast(t('label.saved'), 'ok');
       queryClient.invalidateQueries({ queryKey: ['automations'] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
     onError: (err) => toast((err as Error).message, 'bad'),
   });
@@ -94,6 +96,7 @@ export function AutomationsView() {
     onSuccess: () => {
       toast(t('label.deleted'), 'ok');
       queryClient.invalidateQueries({ queryKey: ['automations'] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
     onError: (err) => toast((err as Error).message, 'bad'),
   });

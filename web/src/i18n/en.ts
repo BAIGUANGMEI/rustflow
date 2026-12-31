@@ -199,6 +199,7 @@ export const en = {
   'ov.upcomingSub': 'Next executions across active deployments',
   'ov.noUpcoming': 'No upcoming scheduled runs within the horizon.',
   'ov.workerHealth': 'Work Pool Health',
+  'ov.healthUnavailable': 'Work pool counts are unavailable.',
   'ov.workerHealthSub': 'Pool status and live worker heartbeats',
   'ov.liveFeed': 'Live Event Feed',
   'ov.fullStream': 'Full stream →',

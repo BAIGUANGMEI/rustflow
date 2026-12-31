@@ -366,6 +366,17 @@ export interface MetricsSnapshot {
   webhook_requests: number;
 }
 
+export interface Overview {
+  work_pool_count: number;
+  online_worker_count: number;
+  enabled_automation_count: number;
+  work_pools: Array<Pick<WorkPool, 'id' | 'name' | 'pool_type' | 'paused'> & {
+    workers: number;
+    online: number;
+    draining: number;
+  }>;
+}
+
 export interface StatsResponse {
   storage_backend: string;
   messaging_broker: string;

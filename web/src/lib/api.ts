@@ -19,6 +19,7 @@ import type {
   FlowRunsQueryParams,
   LogEntry,
   MisfirePolicy,
+  Overview,
   PullStep,
   Role,
   Schedule,
@@ -245,6 +246,7 @@ export interface UpsertDeploymentPayload {
 
 export const api = {
   stats: () => apiRequest<StatsResponse>('/api/v1/stats'),
+  overview: () => apiRequest<Overview>('/api/v1/overview'),
 
   metricsText: async () => {
     const resp = await fetch('/metrics');

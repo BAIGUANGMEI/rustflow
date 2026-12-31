@@ -201,6 +201,7 @@ export const zh: Record<TranslationKey, string> = {
   'ov.upcomingSub': '基于当前活跃 Deployment 实时计算',
   'ov.noUpcoming': '当前时间范围内暂无即将触发的定时任务。',
   'ov.workerHealth': '工作池健康度',
+  'ov.healthUnavailable': '暂时无法获取工作池统计。',
   'ov.workerHealthSub': '执行池状态与在线 Worker 心跳',
   'ov.liveFeed': '实时事件流',
   'ov.fullStream': '完整事件流 →',

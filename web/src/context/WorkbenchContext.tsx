@@ -418,9 +418,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         }
       } else if (ev.name.startsWith('rustflow.worker.')) {
         pendingKeys.add('workers');
+        pendingKeys.add('overview');
       } else if (ev.name.startsWith('rustflow.automation.')) {
         pendingKeys.add('stats');
         pendingKeys.add('automations');
+        pendingKeys.add('overview');
       } else if (ev.name.startsWith('rustflow.webhook.')) {
         pendingKeys.add('stats');
       }

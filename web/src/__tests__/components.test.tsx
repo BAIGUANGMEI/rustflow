@@ -13,6 +13,8 @@ import { Modal, SegmentedControl, Select, SwitchToggle } from '../components/ui/
 import { Layout } from '../components/Layout';
 import { formatIsoShort } from '../lib/format';
 import { TIMEZONE_STORAGE_KEY } from '../lib/timezone';
+import { api } from '../lib/api';
+import { OverviewView } from '../views/OverviewView';
 import { FlowRunsView } from '../views/FlowRunsView';
 import { DeploymentsView } from '../views/DeploymentsView';
 import { WorkPoolsView } from '../views/WorkPoolsView';
@@ -81,6 +83,51 @@ function mockJsonFetch(routes: Record<string, unknown>) {
 }
 
 describe('WebUI interactive components', () => {
+  it('OverviewView uses global totals without requesting every worker, job template or rule', async () => {
+    const fetchSpy = mockJsonFetch({
+      '/api/v1/overview': {
+        work_pool_count: 120,
+        online_worker_count: 240,
+        enabled_automation_count: 125,
+        work_pools: [
+          { id: 'p', name: 'one pool', pool_type: 'process', paused: false, workers: 5, online: 2, draining: 1 },
+        ],
+      },
+    });
+    try {
+      withProviders(<OverviewView />);
+      expect(await screen.findByText('120 pools / 240 workers online')).toBeInTheDocument();
+      expect(screen.getByText('125 enabled rules')).toBeInTheDocument();
+      expect(screen.getByText('2/5 online')).toBeInTheDocument();
+      expect(screen.getByText('1 draining')).toBeInTheDocument();
+      const requests = fetchSpy.mock.calls.map(([url]) => String(url));
+      expect(requests.filter((url) => url.includes('/api/v1/overview'))).toHaveLength(1);
+      expect(requests.some((url) => /\/(work-pools|automations|workers)\b/.test(url))).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('OverviewView shows unavailable counts on failure and supports retrying an empty cluster', async () => {
+    const fetchSpy = mockJsonFetch({});
+    const overview = vi.spyOn(api, 'overview')
+      .mockRejectedValueOnce(new Error('Overview failed'))
+      .mockResolvedValue({ work_pool_count: 0, online_worker_count: 0, enabled_automation_count: 0, work_pools: [] });
+    try {
+      withProviders(<OverviewView />);
+      expect(await screen.findByText('Work pool counts are unavailable.')).toBeInTheDocument();
+      expect(screen.queryByText('No work pools configured yet.')).not.toBeInTheDocument();
+      expect(screen.getByText('— pools / — workers online')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByText('0 pools / 0 workers online')).toBeInTheDocument();
+      expect(screen.getByText('No work pools configured yet.')).toBeInTheDocument();
+      expect(overview).toHaveBeenCalledTimes(2);
+    } finally {
+      overview.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('PullStepsBuilder uses the same optional download limits in both modes', () => {
     const report = vi.fn();
     function Harness() {
