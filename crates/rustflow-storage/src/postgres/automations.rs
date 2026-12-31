@@ -41,6 +41,37 @@ async fn claim_event(
     Ok(result.rows_affected() > 0)
 }
 
+async fn write_bucket<'c>(
+    executor: impl sqlx::Executor<'c, Database = sqlx::Postgres>,
+    bucket: &AutomationBucket,
+) -> Result<AutomationBucket> {
+    let row = sqlx::query(
+        r#"
+            INSERT INTO automation_buckets (
+                automation_id, bucket_key, count, window_start, window_end, triggered_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (automation_id, bucket_key) DO UPDATE SET
+                count = EXCLUDED.count,
+                window_start = EXCLUDED.window_start,
+                window_end = EXCLUDED.window_end,
+                triggered_at = EXCLUDED.triggered_at
+            RETURNING automation_id, bucket_key, count, window_start, window_end, triggered_at
+            "#,
+    )
+    .bind(bucket.automation_id.into_uuid())
+    .bind(&bucket.bucket_key)
+    .bind(bucket.count)
+    .bind(truncate_micros(bucket.window_start))
+    .bind(truncate_micros(bucket.window_end))
+    .bind(bucket.triggered_at.map(truncate_micros))
+    .fetch_one(executor)
+    .await
+    .map_err(map_pg_err)?;
+
+    row_to_bucket(&row)
+}
+
 fn row_to_automation(row: &PgRow) -> Result<Automation> {
     Ok(Automation {
         id: AutomationId::from_uuid(row.get::<Uuid, _>("id")),
@@ -168,31 +199,7 @@ impl AutomationRepo for PostgresStorage {
     }
 
     async fn upsert_bucket(&self, bucket: &AutomationBucket) -> Result<AutomationBucket> {
-        let row = sqlx::query(
-            r#"
-            INSERT INTO automation_buckets (
-                automation_id, bucket_key, count, window_start, window_end, triggered_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6)
-            ON CONFLICT (automation_id, bucket_key) DO UPDATE SET
-                count = EXCLUDED.count,
-                window_start = EXCLUDED.window_start,
-                window_end = EXCLUDED.window_end,
-                triggered_at = EXCLUDED.triggered_at
-            RETURNING automation_id, bucket_key, count, window_start, window_end, triggered_at
-            "#,
-        )
-        .bind(bucket.automation_id.into_uuid())
-        .bind(&bucket.bucket_key)
-        .bind(bucket.count)
-        .bind(truncate_micros(bucket.window_start))
-        .bind(truncate_micros(bucket.window_end))
-        .bind(bucket.triggered_at.map(truncate_micros))
-        .fetch_one(self.pool())
-        .await
-        .map_err(map_pg_err)?;
-
-        row_to_bucket(&row)
+        write_bucket(self.pool(), bucket).await
     }
 
     async fn mark_bucket_triggered(
@@ -394,6 +401,47 @@ impl AutomationRepo for PostgresStorage {
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
         let claimed =
             claim_event(&mut tx, automation_id, event_id, now, dedup_retention_secs).await?;
+        tx.commit().await.map_err(map_pg_err)?;
+        Ok(claimed)
+    }
+
+    async fn record_proactive_event(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        event_id: &str,
+        now: DateTime<Utc>,
+        window_end: Option<DateTime<Utc>>,
+        dedup_retention_secs: i64,
+    ) -> Result<bool> {
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
+        let claimed =
+            claim_event(&mut tx, automation_id, event_id, now, dedup_retention_secs).await?;
+        if claimed {
+            if let Some(window_end) = window_end {
+                write_bucket(
+                    &mut *tx,
+                    &AutomationBucket {
+                        automation_id,
+                        bucket_key: bucket_key.to_owned(),
+                        count: 1,
+                        window_start: now,
+                        window_end,
+                        triggered_at: None,
+                    },
+                )
+                .await?;
+            } else {
+                sqlx::query(
+                    "DELETE FROM automation_buckets WHERE automation_id = $1 AND bucket_key = $2",
+                )
+                .bind(automation_id.into_uuid())
+                .bind(bucket_key)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_pg_err)?;
+            }
+        }
         tx.commit().await.map_err(map_pg_err)?;
         Ok(claimed)
     }

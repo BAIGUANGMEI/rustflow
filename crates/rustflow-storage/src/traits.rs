@@ -539,6 +539,40 @@ pub trait AutomationRepo: Send + Sync {
         dedup_retention_secs: i64,
     ) -> Result<bool>;
 
+    /// Records one proactive event and arms or disarms its timer (`None` means disarm).
+    /// Returns false on redelivery. SQLite and PostgreSQL commit both writes atomically.
+    /// Custom backends should override this compatibility implementation for crash safety.
+    async fn record_proactive_event(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        event_id: &str,
+        now: DateTime<Utc>,
+        window_end: Option<DateTime<Utc>>,
+        dedup_retention_secs: i64,
+    ) -> Result<bool> {
+        if !self
+            .claim_automation_event_once(automation_id, event_id, now, dedup_retention_secs)
+            .await?
+        {
+            return Ok(false);
+        }
+        if let Some(window_end) = window_end {
+            self.upsert_bucket(&AutomationBucket {
+                automation_id,
+                bucket_key: bucket_key.to_owned(),
+                count: 1,
+                window_start: now,
+                window_end,
+                triggered_at: None,
+            })
+            .await?;
+        } else {
+            self.delete_bucket(automation_id, bucket_key).await?;
+        }
+        Ok(true)
+    }
+
     /// Deletes an automation rule by ID. Returns `true` if removed.
     async fn delete_automation(&self, id: AutomationId) -> Result<bool>;
 }

@@ -3483,6 +3483,41 @@ async fn conformance_atomic_reactive_trigger_and_event_dedup(backend: Arc<dyn St
             .await,
         Err(RustflowError::InvalidInput(_))
     ));
+
+    let key = "proactive:res-1";
+    let arm = |id, end| repo.record_proactive_event(auto3.id, key, id, now, Some(end), 3600);
+    assert!(arm("start", window_end).await.unwrap());
+    assert!(!arm("start", expired).await.unwrap());
+    assert_eq!(
+        repo.get_bucket(auto3.id, key)
+            .await
+            .unwrap()
+            .unwrap()
+            .window_end,
+        window_end
+    );
+    assert!(
+        repo.record_proactive_event(auto3.id, key, "end", now, None, 3600)
+            .await
+            .unwrap()
+    );
+    assert!(!arm("start", window_end).await.unwrap());
+    assert!(repo.get_bucket(auto3.id, key).await.unwrap().is_none());
+    assert!(arm("restart", expired).await.unwrap());
+    assert!(
+        !repo
+            .record_proactive_event(auto3.id, key, "end", now, None, 3600)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        repo.get_bucket(auto3.id, key)
+            .await
+            .unwrap()
+            .unwrap()
+            .window_end,
+        expired
+    );
 }
 
 #[tokio::test]

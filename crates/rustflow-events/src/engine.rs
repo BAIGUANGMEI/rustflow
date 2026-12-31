@@ -8,8 +8,8 @@ use std::time::Duration;
 use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::StreamExt;
 use rustflow_core::{
-    ActionSpec, Automation, AutomationBucket, AutomationId, Event, MAX_TRIGGER_WITHIN_MS, Result,
-    RustflowError, TriggerSpec, now_utc,
+    ActionSpec, Automation, AutomationId, Event, MAX_TRIGGER_WITHIN_MS, Result, RustflowError,
+    TriggerSpec, now_utc,
 };
 use rustflow_messaging::EventBroker;
 use rustflow_storage::StorageBackend;
@@ -286,6 +286,9 @@ impl AutomationEngine {
             .list_enabled_automations()
             .await?;
 
+        // Finish the other matching rules. Per-rule deduplication makes retries
+        // safe for the rules that committed before another rule failed.
+        let mut first_error = None;
         for auto in automations {
             let trigger: TriggerSpec = match serde_json::from_value(auto.trigger_spec.clone()) {
                 Ok(t) => t,
@@ -334,6 +337,7 @@ impl AutomationEngine {
                         .await
                     {
                         tracing::warn!(automation_id = %auto.id, error = %err, "reactive automation evaluation failed");
+                        first_error.get_or_insert(err);
                     }
                 }
                 TriggerSpec::Proactive {
@@ -358,12 +362,13 @@ impl AutomationEngine {
                         .await
                     {
                         tracing::warn!(automation_id = %auto.id, error = %err, "proactive automation evaluation failed");
+                        first_error.get_or_insert(err);
                     }
                 }
             }
         }
 
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -436,47 +441,36 @@ impl AutomationEngine {
             return Ok(());
         }
         let now = now_utc();
-        let is_first = self
+        let window_end = if is_after {
+            Some(compute_window_end(now, within_ms)?.0)
+        } else {
+            None
+        };
+        let applied = self
             .storage
             .automations()
-            .claim_automation_event_once(
+            .record_proactive_event(
                 auto.id,
+                &bucket_key,
                 &event.id.to_string(),
                 now,
+                window_end,
                 EVENT_DEDUP_RETENTION_SECS,
             )
             .await?;
-        if !is_first {
+        if !applied {
             return Ok(());
         }
 
-        if is_expect {
-            if let Some((dq_key, _)) = active_keys.remove(&map_key) {
-                delay_queue.remove(&dq_key);
-            }
-            let _ = self
-                .storage
-                .automations()
-                .delete_bucket(auto.id, &bucket_key)
-                .await?;
-            return Ok(());
-        }
-
+        // Keep the local timer intact if the durable change failed or was a duplicate.
         if let Some((old_key, _)) = active_keys.remove(&map_key) {
             delay_queue.remove(&old_key);
         }
-        let (window_end, queue_dur) = compute_window_end(now, within_ms)?;
-        let bucket = AutomationBucket {
-            automation_id: auto.id,
-            bucket_key,
-            count: 1,
-            window_start: now,
-            window_end,
-            triggered_at: None,
-        };
-        self.storage.automations().upsert_bucket(&bucket).await?;
-        let dq_key = delay_queue.insert(map_key.clone(), queue_dur);
-        active_keys.insert(map_key, (dq_key, window_end));
+        if let Some(end) = window_end {
+            let remaining = (end - now_utc()).to_std().unwrap_or(Duration::ZERO);
+            let dq_key = delay_queue.insert(map_key.clone(), remaining);
+            active_keys.insert(map_key, (dq_key, end));
+        }
 
         Ok(())
     }
@@ -612,7 +606,7 @@ mod tests {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
-    use rustflow_core::{EventId, UpsertAutomation};
+    use rustflow_core::{AutomationBucket, EventId, UpsertAutomation};
     use rustflow_messaging::InMemoryBroker;
     use rustflow_storage::SqliteStorage;
     use serde_json::json;
@@ -1354,8 +1348,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn engine_explicitly_acks_delivery_after_processing() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    async fn engine_acks_only_after_all_matching_bucket_updates_commit() {
+        use rustflow_messaging::EventDelivery;
+        use sqlx::Connection;
         use tokio::sync::mpsc;
         use tokio_stream::wrappers::ReceiverStream;
 
@@ -1386,14 +1381,78 @@ mod tests {
             }
         }
 
-        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
-        let acks = Arc::new(AtomicUsize::new(0));
+        async fn deliver(tx: &mpsc::Sender<EventDelivery>, event: &Event) -> bool {
+            let (ack, done) = tokio::sync::oneshot::channel();
+            tx.send(EventDelivery::with_ack(
+                event.clone(),
+                Box::new(move || {
+                    Box::pin(async move {
+                        let _ = ack.send(());
+                        Ok(())
+                    })
+                }),
+            ))
+            .await
+            .unwrap();
+            // Dropping an unacknowledged delivery closes the channel.
+            tokio::time::timeout(Duration::from_secs(3), done)
+                .await
+                .expect("delivery stalled")
+                .is_ok()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("acks.db");
+        let storage = Arc::new(SqliteStorage::connect(&path, 2, 5000, true).await.unwrap());
+        let mut db = sqlx::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        let auto = storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "timer".into(),
+                enabled: true,
+                trigger: TriggerSpec::Proactive {
+                    after_event_prefix: "job.start".into(),
+                    expect_event_prefix: "job.done".into(),
+                    resource_kind: None,
+                    within_ms: 60_000,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "warn".into(),
+                    message: "overdue".into(),
+                }],
+            })
+            .await
+            .unwrap();
+        storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "immediate".into(),
+                enabled: true,
+                trigger: TriggerSpec::Reactive {
+                    event_name_prefix: "job.start".into(),
+                    resource_kind: None,
+                    resource_id: None,
+                    threshold: 1,
+                    within_ms: 60_000,
+                    group_by_resource: false,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "info".into(),
+                    message: "started".into(),
+                }],
+            })
+            .await
+            .unwrap();
         let broker = Arc::new(AckBroker {
             tx: std::sync::Mutex::new(None),
         });
         let exec = Arc::new(RecordingExecutor::default());
         let shutdown = CancellationToken::new();
-        let engine = AutomationEngine::new(storage, broker.clone(), exec);
+        let engine = AutomationEngine::new(storage.clone(), broker.clone(), exec.clone());
         let run_shutdown = shutdown.clone();
         let task = tokio::spawn(async move {
             engine.run(run_shutdown).await.unwrap();
@@ -1410,30 +1469,80 @@ mod tests {
         .await
         .unwrap();
 
-        let acks_cb = acks.clone();
-        tx.send(rustflow_messaging::EventDelivery::with_ack(
-            mk_event("ack.test", "r1", "job"),
-            Box::new(move || {
-                Box::pin(async move {
-                    acks_cb.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                })
-            }),
-        ))
+        let start = mk_event("job.start", "r1", "job");
+        let done = mk_event("job.done", "r1", "job");
+        let key = "proactive:r1";
+        // Force a real database failure after the dedup insert.
+        sqlx::query(
+            "CREATE TRIGGER fail_arm BEFORE INSERT ON automation_buckets
+            WHEN NEW.bucket_key = 'proactive:r1' BEGIN SELECT RAISE(ABORT, 'arm failed'); END",
+        )
+        .execute(&mut db)
         .await
         .unwrap();
+        assert!(
+            !deliver(&tx, &start).await,
+            "must leave failed timer unacknowledged"
+        );
+        assert!(
+            storage
+                .automations()
+                .get_bucket(auto.id, key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("DROP TRIGGER fail_arm")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert!(deliver(&tx, &start).await);
+        assert!(
+            storage
+                .automations()
+                .get_bucket(auto.id, key)
+                .await
+                .unwrap()
+                .is_some()
+        );
 
-        let ok = tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                if acks.load(Ordering::SeqCst) == 1 {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
+        sqlx::query(
+            "CREATE TRIGGER fail_disarm BEFORE DELETE ON automation_buckets
+            BEGIN SELECT RAISE(ABORT, 'disarm failed'); END",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        assert!(!deliver(&tx, &done).await);
+        assert!(
+            storage
+                .automations()
+                .get_bucket(auto.id, key)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        sqlx::query("DROP TRIGGER fail_disarm")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert!(deliver(&tx, &done).await);
+        assert!(deliver(&tx, &start).await);
+        assert!(
+            storage
+                .automations()
+                .get_bucket(auto.id, key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
         shutdown.cancel();
-        let _ = task.await;
-        assert!(ok.is_ok(), "engine did not invoke explicit delivery ack");
+        task.await.unwrap();
+        assert_eq!(
+            exec.calls.lock().unwrap().len(),
+            1,
+            "retry repeated a successful rule"
+        );
     }
 }
