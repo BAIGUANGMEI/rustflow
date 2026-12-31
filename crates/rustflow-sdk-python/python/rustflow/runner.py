@@ -180,9 +180,16 @@ def _loaded_entrypoint(entrypoint: str, base: Path) -> Iterator[Any]:
             spec.loader.exec_module(module)
         else:
             module = importlib.import_module(target)
-        if not hasattr(module, attr):
-            raise RustflowError(f"entrypoint attribute {attr!r} not found in {target!r}")
-        yield getattr(module, attr)
+        # Deployment inference uses __qualname__, e.g. Jobs.daily.
+        candidate = module
+        try:
+            for part in attr.split("."):
+                candidate = getattr(candidate, part)
+        except AttributeError as exc:
+            raise RustflowError(f"entrypoint attribute {attr!r} not found in {target!r}") from exc
+        if not callable(candidate):
+            raise RustflowError(f"entrypoint {entrypoint!r} is not callable")
+        yield candidate
     finally:
         sys.path[:] = previous_paths
         for key in tuple(sys.modules):

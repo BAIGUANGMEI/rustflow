@@ -161,3 +161,34 @@ def test_namespace_package_lazy_import_and_finder_are_local(tmp_path):
         assert str(pkg.resolve()) not in sys.path_importer_cache
     assert "rf_namespace_without_init.lazy" not in sys.modules
     assert "rf_namespace_without_init" not in sys.modules
+
+
+@pytest.mark.parametrize("target", ["batch.py:Jobs.run", "batch:Jobs.run"])
+def test_qualified_entrypoint_names_are_resolved_one_attribute_at_a_time(tmp_path, target):
+    (tmp_path / "batch.py").write_text(
+        "class Jobs:\n    title = 'batch'\n    @staticmethod\n    def run(): return 'ok'\n",
+        encoding="utf-8",
+    )
+    assert run_in(tmp_path, target) == "ok"
+    with pytest.raises(RustflowError, match=r"Jobs\.absent"):
+        run_in(tmp_path, "batch:Jobs.absent")
+    with pytest.raises(RustflowError, match="not callable"):
+        run_in(tmp_path, "batch:Jobs.title")
+
+
+def test_inferred_static_flow_entrypoint_can_be_executed(rustflow_server, tmp_path):
+    import runpy
+
+    path = tmp_path / "batch.py"
+    path.write_text(
+        "from rustflow import flow\nclass Jobs:\n"
+        "    @staticmethod\n    @flow\n    def run(): return 42\n",
+        encoding="utf-8",
+    )
+    deployed = runpy.run_path(str(path))["Jobs"].run.deploy(
+        "static", work_pool="jobs", deploy_api_url=rustflow_server
+    )
+    assert deployed["entrypoint"].endswith(":Jobs.run")
+    assert execute_entrypoint(
+        deployed["entrypoint"], working_dir=deployed["working_dir"], api_url=rustflow_server,
+    ) == 42
