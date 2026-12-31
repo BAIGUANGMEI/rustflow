@@ -365,19 +365,61 @@ impl PullStep {
     /// Maximum archive entries or S3 files per step.
     pub const MAX_FILES: u64 = 10_000;
 
-    fn validate_limits(&self, index: usize) -> Result<()> {
+    fn validate(&self, index: usize) -> Result<()> {
+        let invalid =
+            |message: &str| RustflowError::InvalidInput(format!("pull_steps[{index}] {message}"));
         let (max_bytes, max_files) = match self {
-            Self::S3Pull {
-                max_bytes,
-                max_files,
-                ..
+            Self::GitClone { repository, .. } => {
+                if repository.trim().is_empty() {
+                    return Err(invalid("requires a repository"));
+                }
+                return Ok(());
             }
-            | Self::HttpArchive {
+            Self::SetWorkingDirectory { directory } => {
+                if directory.trim().is_empty() {
+                    return Err(invalid("requires a directory"));
+                }
+                return Ok(());
+            }
+            Self::S3Pull {
+                bucket,
+                s3_bucket_block,
                 max_bytes,
                 max_files,
                 ..
-            } => (max_bytes, max_files),
-            Self::GitClone { .. } | Self::SetWorkingDirectory { .. } => return Ok(()),
+            } => {
+                if [bucket, s3_bucket_block]
+                    .iter()
+                    .all(|s| s.as_deref().is_none_or(|v| v.trim().is_empty()))
+                {
+                    return Err(invalid("requires a bucket or s3_bucket_block"));
+                }
+                (max_bytes, max_files)
+            }
+            Self::HttpArchive {
+                url,
+                max_bytes,
+                max_files,
+                ..
+            } => {
+                // A syntax check only. The runner enforces its network policy at download time.
+                let valid = url.trim().parse::<http::Uri>().is_ok_and(|uri| {
+                    matches!(uri.scheme_str(), Some("http" | "https"))
+                        && uri.authority().is_some_and(|authority| {
+                            // port_u16() returns None for both a missing and a malformed port.
+                            let host = authority.host();
+                            let host_port =
+                                authority.as_str().rsplit('@').next().unwrap_or_default();
+                            !host.is_empty()
+                                && (host_port == host
+                                    || authority.port_u16().is_some_and(|port| port > 0))
+                        })
+                });
+                if !valid {
+                    return Err(invalid("requires an HTTP(S) URL with a host"));
+                }
+                (max_bytes, max_files)
+            }
         };
         for (field, value, limit) in [
             ("max_bytes", max_bytes, Self::MAX_BYTES),
@@ -535,7 +577,7 @@ impl UpsertDeployment {
             }
         }
         for (index, step) in self.pull_steps.iter().enumerate() {
-            step.validate_limits(index)?;
+            step.validate(index)?;
         }
         // Only scheduled runs must be executable without caller-supplied overrides.
         // Paused deployments can be saved as drafts until their next activation.
@@ -1259,6 +1301,25 @@ mod tests {
             input["kind"] = json!(kind);
             let schedule: Schedule = serde_json::from_value(input).unwrap();
             assert_eq!(serde_json::to_value(schedule).unwrap(), public);
+        }
+    }
+
+    #[test]
+    fn pull_urls_require_a_host_and_valid_port_without_resolving_it() {
+        for (url, valid) in [
+            ("https://example.org/get?ref=v1%2Fsrc", true),
+            ("http://localhost:8080/v1", true),
+            ("https://[::1]/code", true),
+            ("https://[2001:db8::1]:443/code", true),
+            ("https:///archive", false),
+            ("file:///home/job", false),
+            ("http://host:0/code", false),
+            ("http://host:65536/code", false),
+            ("http://host:notaport/code", false),
+        ] {
+            let step: PullStep =
+                serde_json::from_value(json!({"kind":"http_archive","url":url})).unwrap();
+            assert_eq!(step.validate(0).is_ok(), valid, "{url}");
         }
     }
 

@@ -100,3 +100,26 @@ def test_process_worker_applies_pull_limits_before_import(rustflow_server: str, 
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+def test_invalid_pull_sources_do_not_overwrite_a_deployment(rustflow_server: str) -> None:
+    @flow(api_url=rustflow_server)
+    def task():
+        pass
+
+    saved = task.deploy("source", work_pool="jobs", entrypoint="run.py:task", paused=True)
+    path = f"{rustflow_server}/api/v1/deployments"
+    for step in [
+        {"kind": "git_clone", "repository": "  "},
+        {"kind": "s3_pull", "s3_bucket_block": "  "},
+        {"kind": "s3_pull", "bucket": " "},
+        {"kind": "set_working_directory", "directory": " "},
+        {"kind": "http_archive", "url": "https:///path"},
+        {"kind": "http_archive", "url": "file:///job.zip"},
+        {"kind": "http_archive", "url": "https://bad host/code.zip"},
+    ]:
+        with pytest.raises(urllib.error.HTTPError) as error:
+            http_json("POST", path, {**saved, "pull_steps": [step]})
+        assert error.value.code == 400
+        assert b"pull_steps[0]" in error.value.read()
+    assert http_json("GET", path)[1]["deployments"] == [saved]

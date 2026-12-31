@@ -2657,6 +2657,7 @@ version = "0.2.5"
 dependencies = [
  "chrono",
  "figment",
+ "http",
  "serde",
  "serde_json",
  "thiserror",

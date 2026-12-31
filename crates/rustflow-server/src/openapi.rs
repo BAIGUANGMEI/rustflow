@@ -2111,7 +2111,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                     "required": ["kind", "repository"],
                     "properties": {
                         "kind": { "type": "string", "const": "git_clone" },
-                        "repository": { "type": "string" },
+                        "repository": { "type": "string", "pattern": "\\S" },
                         "branch": { "type": ["string", "null"] },
                         "commit": { "type": ["string", "null"] },
                         "directory": { "type": ["string", "null"] },
@@ -2121,6 +2121,10 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 {
                     "type": "object",
                     "required": ["kind"],
+                    "anyOf": [
+                        { "required": ["bucket"], "properties": { "bucket": { "type": "string", "pattern": "\\S" } } },
+                        { "required": ["s3_bucket_block"], "properties": { "s3_bucket_block": { "type": "string", "pattern": "\\S" } } }
+                    ],
                     "properties": {
                         "kind": { "type": "string", "const": "s3_pull" },
                         "max_bytes": pull_bytes,
@@ -2139,7 +2143,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                         "kind": { "type": "string", "const": "http_archive" },
                         "max_bytes": pull_bytes,
                         "max_files": pull_files,
-                        "url": { "type": "string" },
+                        "url": { "type": "string", "format": "uri", "description": "HTTP or HTTPS archive URL with a host." },
                         "credentials_block": { "type": ["string", "null"] },
                         "directory": { "type": ["string", "null"] }
                     }
@@ -2149,7 +2153,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                     "required": ["kind", "directory"],
                     "properties": {
                         "kind": { "type": "string", "const": "set_working_directory" },
-                        "directory": { "type": "string" }
+                        "directory": { "type": "string", "pattern": "\\S" }
                     }
                 }
             ]
