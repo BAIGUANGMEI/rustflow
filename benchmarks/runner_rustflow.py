@@ -173,8 +173,8 @@ log_format = "json"
                 agg = t_aggregate(enriched)
                 return t_publish(agg)
 
-            @flow(name="etl-3-step", namespace="bench", api_url=api_url)
-            def etl_3_step(batch_id: int) -> dict:
+            @flow(name="etl-4-step", namespace="bench", api_url=api_url)
+            def etl_4_step(batch_id: int) -> dict:
                 raw = t_ingest(batch_id)
                 valid = t_validate(raw)
                 return t_aggregate(t_enrich(valid))
@@ -192,7 +192,7 @@ log_format = "json"
                 seq_lat.append((time.perf_counter() - t0) * 1000.0)
             seq_elapsed = time.perf_counter() - t_start
 
-            # Workload 2: Concurrent 4-worker 3-step ETL
+            # Workload 2: Concurrent 4-worker 4-step ETL
             conc_lat: list[float] = []
             conc_ok = 0
             conc_fail = 0
@@ -201,7 +201,7 @@ log_format = "json"
                 def _run_conc(idx: int) -> tuple[bool, float]:
                     t0 = time.perf_counter()
                     try:
-                        etl_3_step(200 + idx)
+                        etl_4_step(200 + idx)
                         return True, (time.perf_counter() - t0) * 1000.0
                     except Exception:
                         return False, (time.perf_counter() - t0) * 1000.0
@@ -261,9 +261,13 @@ log_format = "json"
             stop_monitor.set()
             mon_thread.join(timeout=2)
 
+            # Ask the measured server after timing so future reports follow the
+            # actual binary, even when it differs from the installed SDK.
+            with no_proxy_opener.open(f"{api_url}/openapi.json", timeout=5) as resp:
+                server_version = json.load(resp)["info"]["version"]
             result = {
                 "orchestrator": "rustflow",
-                "version": "0.1.0",
+                "version": server_version,
                 "mode": "server_grpc_h2c_sqlite_wal",
                 "server_startup_ms": round(startup_ms, 2),
                 "server_idle_rss_mb": round(idle_rss, 2),
