@@ -229,6 +229,58 @@ def test_local_cancel_settles_async_task_during_wait(rustflow_server: str, phase
     assert [t["state_type"] for t in detail["task_runs"]] == ["cancelled"]
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+def test_logging_remains_attached_until_submitted_work_drains(
+    rustflow_server: str, monkeypatch: pytest.MonkeyPatch, asynchronous: bool, fail: bool
+) -> None:
+    import logging
+    from rustflow import FlowRunContext, get_flow_context
+
+    draining = threading.Event()
+    original = FlowRunContext._shutdown_executor
+    ids = []
+
+    def drain(ctx):
+        draining.set()
+        original(ctx)
+
+    monkeypatch.setattr(FlowRunContext, "_shutdown_executor", drain)
+
+    @task
+    def late():
+        assert draining.wait(timeout=4)
+        logging.getLogger("batch").warning("last task during drain")
+
+    def start():
+        ids.append(get_flow_context().flow_run_id)
+        late.submit()
+        if fail:
+            raise ValueError("expected flow error")
+
+    async def start_async():
+        start()
+
+    execute = flow(api_url=rustflow_server)(start_async if asynchronous else start)
+
+    def invoke():
+        if asynchronous:
+            asyncio.run(execute())
+        else:
+            execute()
+
+    if fail:
+        with pytest.raises(ValueError, match="expected flow error"):
+            invoke()
+    else:
+        invoke()
+
+    _, response = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{ids[0]}/logs")
+    entries = [item for item in response["logs"] if item["message"] == "last task during drain"]
+    assert len(entries) == 1
+    assert entries[0]["task_run_id"]
+
+
 @pytest.mark.parametrize("phase", ["create", "acquire", "release", "retry"])
 def test_async_cancel_during_native_transition(
     rustflow_server: str, monkeypatch: pytest.MonkeyPatch, phase: str

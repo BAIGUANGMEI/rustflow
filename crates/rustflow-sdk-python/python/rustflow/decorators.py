@@ -657,16 +657,19 @@ def flow(
                 session, flow_ctx, ctx_token, ov_token = _bind_started_session(
                     raw_session, start_kwargs, parent_flow, rstore, pool_workers
                 )
-                drain = None
                 try:
                     with attach_logging_bridge():
-                        result = await fn(*args, **call_kwargs)
-                        drain = asyncio.create_task(asyncio.to_thread(flow_ctx._shutdown_executor))
-                        await asyncio.shield(drain)
+                        drain = None
+                        try:
+                            result = await fn(*args, **call_kwargs)
+                            drain = asyncio.create_task(asyncio.to_thread(flow_ctx._shutdown_executor))
+                            await asyncio.shield(drain)
+                        except BaseException:
+                            await _cleanup(drain if drain is not None else asyncio.to_thread(flow_ctx._shutdown_executor))
+                            raise
                     if session.is_cancelled():
                         raise FlowCancelledError("flow run was cancelled")
                 except BaseException as exc:
-                    await _cleanup(drain if drain is not None else asyncio.to_thread(flow_ctx._shutdown_executor))
                     cancelled = isinstance(exc, (FlowCancelledError, asyncio.CancelledError))
                     state = "cancelled" if cancelled or session.is_cancelled() else "failed"
                     await _cleanup(asyncio.to_thread(session.finish, state, str(exc) or type(exc).__name__))
@@ -693,16 +696,17 @@ def flow(
                 )
                 try:
                     with attach_logging_bridge():
-                        result = fn(*args, **call_kwargs)
+                        try:
+                            result = fn(*args, **call_kwargs)
+                        finally:
+                            flow_ctx._shutdown_executor()
                 except FlowCancelledError as exc:
-                    flow_ctx._shutdown_executor()
                     try:
                         session.finish("cancelled", str(exc))
                     except Exception:
                         pass
                     raise
                 except BaseException as exc:
-                    flow_ctx._shutdown_executor()
                     try:
                         if session.is_cancelled():
                             session.finish("cancelled", str(exc))
@@ -712,7 +716,6 @@ def flow(
                         pass
                     raise
                 else:
-                    flow_ctx._shutdown_executor()
                     if session.is_cancelled():
                         session.finish("cancelled", "cancelled during execution")
                         raise FlowCancelledError("flow run was cancelled")
