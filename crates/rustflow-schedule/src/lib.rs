@@ -111,6 +111,7 @@ pub fn latest_occurrence_anchored(
             if let Some(mut slots) = fixed_rrule_occurrences(&rrule_set, from_utc, until_utc) {
                 return Ok(slots.next_back());
             }
+            let rrule_set = seek_local_rule(&rrule_set, until_utc).unwrap_or(rrule_set);
             let mut steps = 0usize;
             let mut latest: Option<DateTime<Utc>> = None;
             for dt in &rrule_set {
@@ -278,25 +279,14 @@ fn build_rrule_set(
     Ok(set)
 }
 
-/// Seek without scanning the age of a deployment. Only use arithmetic when
-/// the validated rule equals a plain fixed cadence, including all implicit
-/// DTSTART defaults. Calendar filters, extra dates and DST stay with rrule.
-fn fixed_rrule_occurrences(
-    set: &RRuleSet,
-    from: DateTime<Utc>,
-    until: DateTime<Utc>,
-) -> Option<impl DoubleEndedIterator<Item = DateTime<Utc>>> {
+/// Recognize plain cadences by comparing validated rules, including implicit
+/// DTSTART defaults. Return the spacing in local wall-clock seconds.
+fn plain_rrule_step(set: &RRuleSet) -> Option<(&RRule, i64)> {
     let [rule] = set.get_rrule().as_slice() else {
         return None;
     };
     let start = *set.get_dt_start();
-    let tz = start.timezone();
-    let zone = tz.name();
-    if !(matches!(zone, "UTC" | "GMT") || zone.starts_with("Etc/"))
-        || !set.get_exrule().is_empty()
-        || !set.get_rdate().is_empty()
-        || !set.get_exdate().is_empty()
-    {
+    if !set.get_exrule().is_empty() || !set.get_rdate().is_empty() || !set.get_exdate().is_empty() {
         return None;
     }
     let unit = match rule.get_freq() {
@@ -313,22 +303,72 @@ fn fixed_rrule_occurrences(
     if let Some(n) = rule.get_count() {
         plain = plain.count(n);
     }
-    let mut end = until;
     if let Some(&limit) = rule.get_until() {
         plain = plain.until(limit);
-        end = end.min(limit.with_timezone(&Utc));
     }
     if &plain.validate(start).ok()? != rule {
         return None;
     }
-    let step_us = unit * i64::from(rule.get_interval()) * 1_000_000;
+    Some((rule, unit * i64::from(rule.get_interval())))
+}
+
+fn fixed_rrule_occurrences(
+    set: &RRuleSet,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> Option<impl DoubleEndedIterator<Item = DateTime<Utc>>> {
+    let start = *set.get_dt_start();
+    let tz = start.timezone();
+    let zone = tz.name();
+    if !(matches!(zone, "UTC" | "GMT") || zone.starts_with("Etc/")) {
+        return None;
+    }
+    let (rule, step) = plain_rrule_step(set)?;
+    let end = rule
+        .get_until()
+        .map_or(until, |limit| until.min(limit.with_timezone(&Utc)));
     Some(fixed_occurrences(
         start.with_timezone(&Utc),
-        step_us,
+        step * 1_000_000,
         from,
         end,
         rule.get_count(),
     ))
+}
+
+/// Restart rrule at an earlier aligned local occurrence. A UTC offset is
+/// strictly less than one day in magnitude, so no slot at or after the target
+/// can precede this local bound. Leave all DST mapping to the original iterator.
+fn seek_local_rule(set: &RRuleSet, target: DateTime<Utc>) -> Option<RRuleSet> {
+    let (rule, step) = plain_rrule_step(set)?;
+    // Skipped local dates can change COUNT. Sub-minute rules would also
+    // exhaust the scan budget within the conservative look-behind window.
+    if rule.get_count().is_some() || step < 60 {
+        return None;
+    }
+    let target = rule
+        .get_until()
+        .map_or(target, |limit| target.min(limit.with_timezone(&Utc)));
+    let start = set.get_dt_start();
+    let origin = start.naive_local();
+    // If the first candidate falls in a clock gap or fold, retry one day earlier.
+    for days in [1, 2] {
+        let bound = target
+            .naive_utc()
+            .checked_sub_signed(chrono::Duration::days(days))?;
+        let periods = (bound - origin).num_seconds() / step;
+        if periods < 1 {
+            return None;
+        }
+        let local = origin.checked_add_signed(chrono::Duration::seconds(periods * step))?;
+        if chrono::Datelike::year(&local) > 9999 {
+            return None;
+        }
+        if let Some(candidate) = local.and_local_timezone(start.timezone()).single() {
+            return Some(RRuleSet::new(candidate).rrule(rule.clone()).limit());
+        }
+    }
+    None
 }
 
 fn rrule_scan_limit() -> RustflowError {
@@ -353,6 +393,7 @@ fn evaluate_rrule(
         }
         return Ok(results);
     }
+    let rrule_set = seek_local_rule(&rrule_set, from_utc).unwrap_or(rrule_set);
     let mut steps = 0usize;
     let mut results = Vec::new();
     for dt in &rrule_set {
@@ -770,6 +811,113 @@ mod tests {
                 latest_occurrence_anchored(&sched, after, until, Some(start)).unwrap(),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn long_lived_local_rules_preserve_phase_and_expiry() {
+        let anchor = Utc.with_ymd_and_hms(2020, 1, 1, 12, 5, 7).unwrap();
+        let step = Duration::minutes(17);
+        let slot = anchor + step * 100_000;
+        let until = slot + step;
+        for spec in [
+            "FREQ=MINUTELY;INTERVAL=17".to_owned(),
+            "DTSTART;TZID=Asia/Shanghai:20200101T200507\nRRULE:FREQ=MINUTELY;INTERVAL=17"
+                .to_owned(),
+        ] {
+            let schedule = Schedule::RRule {
+                rrule: format!("{spec};UNTIL={}", until.format("%Y%m%dT%H%M%SZ")),
+                timezone: "Asia/Shanghai".into(),
+            };
+            let end = slot + Duration::days(200);
+            assert_eq!(
+                upcoming_occurrences_anchored(&schedule, slot, end, 3, Some(anchor)).unwrap(),
+                [slot, until]
+            );
+            assert_eq!(
+                latest_occurrence_anchored(&schedule, anchor, end, Some(anchor)).unwrap(),
+                Some(until)
+            );
+            let after = until + Duration::microseconds(1);
+            assert!(
+                upcoming_occurrences_anchored(&schedule, after, end, 1, Some(anchor))
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                latest_occurrence_anchored(&schedule, after, end, Some(anchor)).unwrap(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn local_seek_matches_the_original_iterator_across_clock_changes() {
+        for (tz, transition) in [
+            ("Europe/Berlin", "2026-03-29T01:00:00Z"),
+            ("Europe/Berlin", "2026-10-25T01:00:00Z"),
+            ("America/New_York", "2026-03-08T07:00:00Z"),
+            ("America/New_York", "2026-11-01T06:00:00Z"),
+            ("Australia/Lord_Howe", "2026-10-03T15:30:00Z"),
+            ("Pacific/Apia", "2011-12-30T10:00:00Z"),
+        ] {
+            let change: DateTime<Utc> = transition.parse().unwrap();
+            let anchor = change - Duration::days(18) + Duration::seconds(17);
+            for spec in [
+                "FREQ=MINUTELY;INTERVAL=17",
+                "FREQ=HOURLY;INTERVAL=5",
+                "FREQ=DAILY;INTERVAL=2",
+                "FREQ=WEEKLY",
+            ] {
+                let original = build_rrule_set(spec, tz, Some(anchor), anchor)
+                    .unwrap()
+                    .limit();
+                let schedule = Schedule::RRule {
+                    rrule: spec.into(),
+                    timezone: tz.into(),
+                };
+                let reference: Vec<_> = (&original)
+                    .into_iter()
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .take_while(|dt| *dt <= change + Duration::days(6))
+                    .collect();
+                for hours in [-48, -2, 0, 2, 24, 48] {
+                    let from = change + Duration::hours(hours);
+                    let until = from + Duration::hours(25);
+                    let expected: Vec<_> = reference
+                        .iter()
+                        .copied()
+                        .take_while(|dt| *dt <= until)
+                        .filter(|dt| *dt >= from)
+                        .collect();
+                    let actual =
+                        upcoming_occurrences_anchored(&schedule, from, until, 200, Some(anchor))
+                            .unwrap();
+                    assert_eq!(actual, expected, "{spec} {tz} {from}");
+                    let latest =
+                        latest_occurrence_anchored(&schedule, from, until, Some(anchor)).unwrap();
+                    assert_eq!(
+                        latest,
+                        expected.into_iter().max(),
+                        "latest {spec} {tz} {from}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn local_seek_does_not_reset_count_or_drop_exceptions() {
+        let start = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
+        let from = start + Duration::days(90);
+        for spec in [
+            "FREQ=MINUTELY;COUNT=10",
+            "FREQ=MINUTELY;BYDAY=MO",
+            "FREQ=SECONDLY",
+            "DTSTART;TZID=Europe/Berlin:20200101T010000\nRRULE:FREQ=HOURLY\nEXDATE:20200101T020000Z",
+        ] {
+            let set = build_rrule_set(spec, "Europe/Berlin", Some(start), from).unwrap();
+            assert!(seek_local_rule(&set, from).is_none(), "{spec}");
         }
     }
 

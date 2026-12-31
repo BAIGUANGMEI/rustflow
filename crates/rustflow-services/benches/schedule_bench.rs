@@ -52,6 +52,16 @@ fn bench_schedule_evaluation(c: &mut Criterion) {
     c.bench_function("schedule/rrule_six_years_latest", |b| {
         b.iter(|| black_box(latest_occurrence_anchored(&long_lived, start, end, None).unwrap()));
     });
+    let local = Schedule::RRule {
+        rrule: "DTSTART;TZID=Europe/Berlin:20200101T000000\nRRULE:FREQ=MINUTELY;INTERVAL=15".into(),
+        timezone: "Europe/Berlin".into(),
+    };
+    c.bench_function("schedule/rrule_local_six_years_20_runs", |b| {
+        b.iter(|| black_box(upcoming_occurrences(&local, start, end, 20).unwrap()));
+    });
+    c.bench_function("schedule/rrule_local_six_years_latest", |b| {
+        b.iter(|| black_box(latest_occurrence_anchored(&local, start, end, None).unwrap()));
+    });
 }
 
 criterion_group!(benches, bench_schedule_evaluation);
