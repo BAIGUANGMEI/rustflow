@@ -188,6 +188,7 @@ async fn work_queues_priority_pause_and_cap_enforced_over_http_and_grpc() {
         initial_state: RunState::scheduled(Some(t0)),
         parameters: json!({}),
         idempotency_key: None,
+        skip_late_expiration: false,
     };
     let r_paused = srv
         .storage

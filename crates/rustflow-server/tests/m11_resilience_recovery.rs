@@ -304,6 +304,7 @@ async fn m11_outage_catchup_late_expiration_and_orphan_requeue_picked_up_by_work
             initial_state: RunState::scheduled(Some(now - ChronoDuration::seconds(120))),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         })
         .await
         .expect("stale sched");
@@ -333,6 +334,7 @@ async fn m11_outage_catchup_late_expiration_and_orphan_requeue_picked_up_by_work
             initial_state: RunState::scheduled(Some(stale_time)),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         })
         .await
         .expect("stuck pending");
@@ -449,6 +451,7 @@ async fn m11_worker_graceful_drain_finishes_inflight_and_skips_new_work() {
             initial_state: RunState::scheduled(Some(now_utc())),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         })
         .await
         .expect("run1");
@@ -503,6 +506,7 @@ async fn m11_worker_graceful_drain_finishes_inflight_and_skips_new_work() {
             initial_state: RunState::scheduled(Some(now_utc())),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         })
         .await
         .expect("run2");
@@ -596,6 +600,7 @@ async fn m11_worker_drain_timeout_cancels_inflight_and_marks_crashed() {
             initial_state: RunState::scheduled(Some(now_utc())),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         })
         .await
         .expect("run");
@@ -651,6 +656,232 @@ async fn m11_worker_drain_timeout_cancels_inflight_and_marks_crashed() {
         .await
         .unwrap();
     assert_eq!(workers[0].status, "offline");
+
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn m11_rejects_overflowing_windows_and_cancels_scheduled_directly() {
+    let srv = M11TestServer::start().await;
+
+    let (st, flow) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/flows",
+            Some(json!({ "namespace": "m11", "name": "bounds-flow" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let flow_id_str = flow["flow"]["id"].as_str().expect("flow id");
+    let flow_id = flow_id_str
+        .parse::<rustflow_core::FlowId>()
+        .expect("parse flow id");
+
+    let (st, _) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/deployments",
+            Some(json!({
+                "flow_id": flow_id_str,
+                "name": "overflow-catchup",
+                "misfire_policy": "catch_up_latest",
+                "catchup_window_secs": i64::MAX
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/deployments",
+            Some(json!({
+                "flow_id": flow_id_str,
+                "name": "overflow-exp",
+                "late_run_expiration_secs": 10_000_000_000_000_i64
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let run = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id,
+            deployment_id: None,
+            work_pool_id: None,
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "scheduled-cancel-target".to_string(),
+            initial_state: RunState::scheduled(Some(now_utc() + ChronoDuration::hours(1))),
+            parameters: json!({}),
+            idempotency_key: None,
+            skip_late_expiration: false,
+        })
+        .await
+        .expect("create scheduled run");
+    let run_id = run.id.to_string();
+
+    let (st, cancel_resp) = srv
+        .http_json(
+            Method::POST,
+            &format!("/api/v1/flow-runs/{run_id}/cancel"),
+            Some(json!({ "message": "cancel before start" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "cancel response: {cancel_resp}");
+
+    let (st, fetched) = srv
+        .http_json(Method::GET, &format!("/api/v1/flow-runs/{run_id}"), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fetched["flow_run"]["state_type"], "cancelled");
+
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn m11_workspace_admin_cannot_escalate_or_access_other_workspace_governance() {
+    use rustflow_core::{CreateApiKeyRecord, Role};
+    use rustflow_server::auth::hash_api_key;
+
+    let srv = M11TestServer::start().await;
+
+    let staging_admin_raw = "rf_m11_staging_admin";
+    let prod_op_raw = "rf_m11_prod_op";
+
+    srv.storage
+        .governance()
+        .create_api_key(CreateApiKeyRecord {
+            name: "staging-admin".to_string(),
+            key_prefix: "rf_m11_s".to_string(),
+            key_hash: hash_api_key(staging_admin_raw),
+            role: Role::Admin,
+            workspace: "staging".to_string(),
+            expires_at: None,
+        })
+        .await
+        .expect("staging admin key");
+    let prod_key = srv
+        .storage
+        .governance()
+        .create_api_key(CreateApiKeyRecord {
+            name: "prod-op".to_string(),
+            key_prefix: "rf_m11_p".to_string(),
+            key_hash: hash_api_key(prod_op_raw),
+            role: Role::Operator,
+            workspace: "prod".to_string(),
+            expires_at: None,
+        })
+        .await
+        .expect("prod op key");
+
+    async fn send_auth(
+        addr: SocketAddr,
+        method: Method,
+        path: &str,
+        token: &str,
+        ws: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let stream = TcpStream::connect(addr).await.expect("tcp connect");
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = http1::handshake(io).await.expect("http1 handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let payload = body
+            .map(|v| Bytes::from(serde_json::to_vec(&v).expect("encode json")))
+            .unwrap_or_default();
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", addr.to_string())
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-rustflow-workspace", ws);
+        if !payload.is_empty() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let req = builder.body(Full::new(payload)).expect("build request");
+        let resp = sender.send_request(req).await.expect("send");
+        let status = resp.status();
+        let raw = resp.into_body().collect().await.expect("body").to_bytes();
+        let json: Value = serde_json::from_slice(&raw)
+            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&raw) }));
+        (status, json)
+    }
+
+    // Attempt to escalate to wildcard workspace "*"
+    let (st, _) = send_auth(
+        srv.addr,
+        Method::POST,
+        "/api/v1/auth/keys",
+        staging_admin_raw,
+        "staging",
+        Some(json!({ "name": "evil-wildcard", "role": "admin", "workspace": "*" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Listing keys must omit prod key
+    let (st, keys_body) = send_auth(
+        srv.addr,
+        Method::GET,
+        "/api/v1/auth/keys",
+        staging_admin_raw,
+        "staging",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let keys = keys_body["api_keys"].as_array().expect("api_keys array");
+    assert!(keys.iter().any(|k| k["workspace"] == "staging"));
+    assert!(keys.iter().all(|k| k["workspace"] == "staging"));
+
+    // Deleting prod key must be forbidden
+    let (st, _) = send_auth(
+        srv.addr,
+        Method::DELETE,
+        &format!("/api/v1/auth/keys/{}", prod_key.id),
+        staging_admin_raw,
+        "staging",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Generate an audit entry in prod and staging
+    let (st, _) = send_auth(
+        srv.addr,
+        Method::GET,
+        "/api/v1/auth/whoami",
+        prod_op_raw,
+        "prod",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Staging admin querying audit-logs?workspace=prod must only receive staging entries
+    let (st, audit_body) = send_auth(
+        srv.addr,
+        Method::GET,
+        "/api/v1/audit-logs?workspace=prod&limit=50",
+        staging_admin_raw,
+        "staging",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let entries = audit_body["audit_logs"]
+        .as_array()
+        .expect("audit_logs array");
+    assert!(
+        entries.iter().all(|e| e["workspace"] == "staging"),
+        "expected only staging audit entries, got: {entries:?}"
+    );
 
     srv.stop().await;
 }

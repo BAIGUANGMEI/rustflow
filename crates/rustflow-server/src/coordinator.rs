@@ -247,12 +247,13 @@ impl OrchestrationCoordinator {
             });
         }
 
-        let (lease_check, acquired_lease) = if flow_run.state_type.is_terminal() {
-            (LeaseCheckResult::NotRequired, None)
-        } else {
-            self.try_acquire_concurrency(&proposed_state, format!("flow_run:{flow_run_id}"))
-                .await?
-        };
+        let (lease_check, acquired_lease) =
+            if flow_run.state_type.is_terminal() || flow_run.state_type == StateType::Cancelling {
+                (LeaseCheckResult::NotRequired, None)
+            } else {
+                self.try_acquire_concurrency(&proposed_state, format!("flow_run:{flow_run_id}"))
+                    .await?
+            };
 
         let mut ctx = TransitionContext::new(
             RunKind::Flow,
@@ -380,14 +381,16 @@ impl OrchestrationCoordinator {
             None
         };
 
-        let (lease_check, acquired_lease) =
-            if task_run.state_type.is_terminal() || parent_cancelled || cached_result_ref.is_some()
-            {
-                (LeaseCheckResult::NotRequired, None)
-            } else {
-                self.try_acquire_concurrency(&proposed_state, format!("task_run:{task_run_id}"))
-                    .await?
-            };
+        let (lease_check, acquired_lease) = if task_run.state_type.is_terminal()
+            || task_run.state_type == StateType::Cancelling
+            || parent_cancelled
+            || cached_result_ref.is_some()
+        {
+            (LeaseCheckResult::NotRequired, None)
+        } else {
+            self.try_acquire_concurrency(&proposed_state, format!("task_run:{task_run_id}"))
+                .await?
+        };
 
         let attempt_override = parse_attempt_override(&proposed_state.details);
         let current_attempt = attempt_override.unwrap_or(task_run.attempt).max(1) as u32;
@@ -476,20 +479,32 @@ impl OrchestrationCoordinator {
             return Ok(current);
         }
 
+        let is_active_execution = matches!(
+            current.state_type,
+            StateType::Pending | StateType::Running
+        );
+        let target_state = if is_active_execution {
+            RunState::cancelling().with_message(reason.clone())
+        } else {
+            RunState::cancelled().with_message(reason.clone())
+        };
+
         let updated = self
             .storage
             .flow_runs()
             .apply_flow_run_state(ApplyFlowRunState {
                 flow_run_id,
                 expected_version: current.version,
-                state: RunState::cancelling().with_message(reason.clone()),
+                state: target_state,
                 reason: Some(reason.clone()),
             })
             .await?;
 
-        self.emit_cancel_signal(flow_run_id, &reason);
+        if is_active_execution {
+            self.emit_cancel_signal(flow_run_id, &reason);
+        }
         self.emit_domain_event(
-            "rustflow.flow-run.cancelling".to_string(),
+            format!("rustflow.flow-run.{}", updated.state_type.as_str()),
             flow_run_id.to_string(),
             "flow_run",
             json!({

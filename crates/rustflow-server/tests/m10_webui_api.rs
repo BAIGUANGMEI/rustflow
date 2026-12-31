@@ -195,11 +195,14 @@ async fn m10_upcoming_deployments_and_schedule_preview() {
     let body: Value = serde_json::from_str(&raw).expect("json");
     let upcoming = body["upcoming"].as_array().expect("upcoming array");
     assert_eq!(upcoming.len(), 6);
-    let mut prev: Option<&str> = None;
+    let mut prev: Option<chrono::DateTime<chrono::Utc>> = None;
     for item in upcoming {
         assert_eq!(item["deployment_id"], active_saved.id.to_string());
         assert_eq!(item["deployment_name"], "active-multi");
-        let ts = item["scheduled_time"].as_str().expect("scheduled_time");
+        let ts_raw = item["scheduled_time"].as_str().expect("scheduled_time");
+        let ts = chrono::DateTime::parse_from_rfc3339(ts_raw)
+            .expect("valid rfc3339")
+            .with_timezone(&chrono::Utc);
         if let Some(p) = prev {
             assert!(p <= ts, "expected ascending order: {p} <= {ts}");
         }

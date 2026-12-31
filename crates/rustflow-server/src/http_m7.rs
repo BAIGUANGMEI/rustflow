@@ -698,7 +698,10 @@ pub(crate) async fn whoami(Extension(principal): Extension<AuthPrincipal>) -> Re
     (StatusCode::OK, Json(json!({ "principal": principal }))).into_response()
 }
 
-pub(crate) async fn list_api_keys(State(state): State<HttpState>) -> Response {
+pub(crate) async fn list_api_keys(
+    State(state): State<HttpState>,
+    principal: Option<Extension<AuthPrincipal>>,
+) -> Response {
     match state
         .coordinator
         .storage()
@@ -706,19 +709,51 @@ pub(crate) async fn list_api_keys(State(state): State<HttpState>) -> Response {
         .list_api_keys()
         .await
     {
-        Ok(keys) => (StatusCode::OK, Json(json!({ "api_keys": keys }))).into_response(),
+        Ok(keys) => {
+            let scoped = match principal {
+                Some(Extension(ref p)) if p.workspace != "*" => keys
+                    .into_iter()
+                    .filter(|k| k.workspace == p.workspace)
+                    .collect(),
+                _ => keys,
+            };
+            (StatusCode::OK, Json(json!({ "api_keys": scoped }))).into_response()
+        }
         Err(err) => error_response(err),
     }
 }
 
 pub(crate) async fn create_api_key(
     State(state): State<HttpState>,
+    principal: Option<Extension<AuthPrincipal>>,
     Json(req): Json<CreateApiKeyRequest>,
 ) -> Response {
     if req.name.trim().is_empty() {
         return error_response(RustflowError::InvalidInput(
             "api key name must not be empty".to_string(),
         ));
+    }
+    let req_ws = req.workspace.trim().to_string();
+    if req_ws.is_empty() {
+        return error_response(RustflowError::InvalidInput(
+            "api key workspace must not be empty".to_string(),
+        ));
+    }
+    if let Some(Extension(ref p)) = principal {
+        if !p.role.allows(req.role) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": format!("forbidden: cannot mint key with role `{}`", req.role) })),
+            )
+                .into_response();
+        }
+        if p.workspace != "*" && req_ws != p.workspace {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": format!("forbidden: principal restricted to workspace `{}`", p.workspace) })),
+            )
+                .into_response();
+        }
     }
     let (raw_key, key_prefix) = generate_api_key();
     let key_hash = hash_api_key(&raw_key);
@@ -731,7 +766,7 @@ pub(crate) async fn create_api_key(
             key_prefix,
             key_hash,
             role: req.role,
-            workspace: req.workspace,
+            workspace: req_ws,
             expires_at: req.expires_at,
         })
         .await
@@ -747,6 +782,7 @@ pub(crate) async fn create_api_key(
 
 pub(crate) async fn revoke_api_key(
     State(state): State<HttpState>,
+    principal: Option<Extension<AuthPrincipal>>,
     Path(id): Path<String>,
 ) -> Response {
     let key_id = match ApiKeyId::from_str(&id) {
@@ -757,6 +793,30 @@ pub(crate) async fn revoke_api_key(
             )));
         }
     };
+    if let Some(Extension(ref p)) = principal
+        && p.workspace != "*"
+    {
+        match state
+            .coordinator
+            .storage()
+            .governance()
+            .list_api_keys()
+            .await
+        {
+            Ok(keys) => {
+                if let Some(target) = keys.into_iter().find(|k| k.id == key_id)
+                    && target.workspace != p.workspace
+                {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": format!("forbidden: principal restricted to workspace `{}`", p.workspace) })),
+                    )
+                        .into_response();
+                }
+            }
+            Err(err) => return error_response(err),
+        }
+    }
     match state
         .coordinator
         .storage()
@@ -769,7 +829,10 @@ pub(crate) async fn revoke_api_key(
     }
 }
 
-pub(crate) async fn list_workspaces(State(state): State<HttpState>) -> Response {
+pub(crate) async fn list_workspaces(
+    State(state): State<HttpState>,
+    principal: Option<Extension<AuthPrincipal>>,
+) -> Response {
     match state
         .coordinator
         .storage()
@@ -778,7 +841,14 @@ pub(crate) async fn list_workspaces(State(state): State<HttpState>) -> Response 
         .await
     {
         Ok(workspaces) => {
-            (StatusCode::OK, Json(json!({ "workspaces": workspaces }))).into_response()
+            let scoped = match principal {
+                Some(Extension(ref p)) if p.workspace != "*" => workspaces
+                    .into_iter()
+                    .filter(|w| w.name == p.workspace)
+                    .collect(),
+                _ => workspaces,
+            };
+            (StatusCode::OK, Json(json!({ "workspaces": scoped }))).into_response()
         }
         Err(err) => error_response(err),
     }
@@ -786,8 +856,19 @@ pub(crate) async fn list_workspaces(State(state): State<HttpState>) -> Response 
 
 pub(crate) async fn upsert_workspace(
     State(state): State<HttpState>,
+    principal: Option<Extension<AuthPrincipal>>,
     Json(req): Json<UpsertWorkspaceRequest>,
 ) -> Response {
+    if let Some(Extension(ref p)) = principal
+        && p.workspace != "*"
+        && req.name.trim() != p.workspace
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": format!("forbidden: principal restricted to workspace `{}`", p.workspace) })),
+        )
+            .into_response();
+    }
     match state
         .coordinator
         .storage()
@@ -805,8 +886,19 @@ pub(crate) async fn upsert_workspace(
 
 pub(crate) async fn delete_workspace(
     State(state): State<HttpState>,
+    principal: Option<Extension<AuthPrincipal>>,
     Path(name): Path<String>,
 ) -> Response {
+    if let Some(Extension(ref p)) = principal
+        && p.workspace != "*"
+        && name.trim() != p.workspace
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": format!("forbidden: principal restricted to workspace `{}`", p.workspace) })),
+        )
+            .into_response();
+    }
     match state
         .coordinator
         .storage()
@@ -821,11 +913,16 @@ pub(crate) async fn delete_workspace(
 
 pub(crate) async fn list_audit_logs(
     State(state): State<HttpState>,
+    principal: Option<Extension<AuthPrincipal>>,
     Query(q): Query<AuditLogsQuery>,
 ) -> Response {
+    let workspace = match principal {
+        Some(Extension(ref p)) if p.workspace != "*" => Some(p.workspace.clone()),
+        _ => q.workspace.filter(|s| !s.trim().is_empty()),
+    };
     let filter = AuditLogFilter {
         actor: q.actor.filter(|s| !s.trim().is_empty()),
-        workspace: q.workspace.filter(|s| !s.trim().is_empty()),
+        workspace,
         method: q.method.filter(|s| !s.trim().is_empty()),
         since: q.since,
         until: q.until,

@@ -247,6 +247,7 @@ impl OrchestrationService for OrchestrationGrpcService {
                 initial_state,
                 parameters,
                 idempotency_key: req.idempotency_key,
+                skip_late_expiration: false,
             })
             .await
             .map_err(map_err_to_status)?;
@@ -488,19 +489,23 @@ impl OrchestrationService for OrchestrationGrpcService {
     ) -> Result<Response<v1::ConcurrencyLeaseMessage>, Status> {
         let req = request.into_inner();
         let lease_id: LeaseId = parse_id(&req.lease_id, "lease_id")?;
-        if req.extend_ttl_ms <= 0 {
-            return Err(Status::invalid_argument("extend_ttl_ms must be > 0"));
+        if req.extend_ttl_ms <= 0 || req.extend_ttl_ms > rustflow_core::MAX_LEASE_TTL_MS {
+            return Err(Status::invalid_argument(format!(
+                "extend_ttl_ms must be within 1..={}",
+                rustflow_core::MAX_LEASE_TTL_MS
+            )));
         }
+        let extend_dur = Duration::try_milliseconds(req.extend_ttl_ms)
+            .ok_or_else(|| Status::invalid_argument("extend_ttl_ms is out of bounds"))?;
         let now = now_utc();
+        let new_expires_at = now
+            .checked_add_signed(extend_dur)
+            .ok_or_else(|| Status::invalid_argument("extend_ttl_ms overflows timestamp"))?;
         let lease = self
             .coordinator
             .storage()
             .leases()
-            .renew_lease(
-                lease_id,
-                now + Duration::milliseconds(req.extend_ttl_ms),
-                now,
-            )
+            .renew_lease(lease_id, new_expires_at, now)
             .await
             .map_err(map_err_to_status)?;
         Ok(Response::new(lease_to_proto(lease)))

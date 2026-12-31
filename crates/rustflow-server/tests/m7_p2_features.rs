@@ -731,6 +731,7 @@ async fn stream_work_picks_up_updated_template_and_builtin_block_type_protected(
             initial_state: RunState::scheduled(Some(now_utc())),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         })
         .await
         .unwrap();

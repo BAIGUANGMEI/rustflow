@@ -1149,6 +1149,7 @@ async fn trigger_deployment(
         initial_state,
         parameters,
         idempotency_key: None,
+        skip_late_expiration: false,
     };
 
     match state
@@ -1265,6 +1266,7 @@ async fn backfill_deployment(
             initial_state: RunState::scheduled(Some(ts)),
             parameters: params.clone(),
             idempotency_key: Some(format!("schedule:{}:{}", dep.id, ts.timestamp_micros())),
+            skip_late_expiration: true,
         };
         match state
             .coordinator
