@@ -619,8 +619,10 @@ async fn grpc_enforces_db_only_api_keys_roles_and_workspace_scope() {
 
     // 2. Viewer DB key rejected on gRPC plane.
     let mut req = Request::new(v1::ListFlowRunsRequest::default());
-    req.metadata_mut()
-        .insert("authorization", format!("Bearer {viewer_raw}").parse().unwrap());
+    req.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {viewer_raw}").parse().unwrap(),
+    );
     let err = orch.list_flow_runs(req).await.unwrap_err();
     assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
 

@@ -54,9 +54,10 @@ impl RustflowClient {
     pub async fn connect(config: ClientConfig) -> Result<Self> {
         let auth_header = match config.api_key.as_deref() {
             Some(key) => {
-                let parsed: MetadataValue<Ascii> = format!("Bearer {key}")
-                    .parse()
-                    .map_err(|err| RustflowError::Config(format!("invalid api_key header: {err}")))?;
+                let parsed: MetadataValue<Ascii> =
+                    format!("Bearer {key}").parse().map_err(|err| {
+                        RustflowError::Config(format!("invalid api_key header: {err}"))
+                    })?;
                 Some(parsed)
             }
             None => None,
@@ -115,12 +116,12 @@ impl RustflowClient {
         req
     }
 
-    async fn with_retry<T, F, Fut>(&self, mut op: F) -> Result<T>
+    async fn with_retry<T, F, Fut>(&self, op: F) -> Result<T>
     where
         F: FnMut(OrchestrationServiceClient<Channel>) -> Fut,
         Fut: Future<Output = std::result::Result<T, Status>>,
     {
-        self.with_retry_policy(true, |c| op(c)).await
+        self.with_retry_policy(true, op).await
     }
 
     async fn with_retry_policy<T, F, Fut>(
@@ -468,8 +469,8 @@ mod tests {
 
     #[tokio::test]
     async fn connect_rejects_invalid_api_key_header_and_https_plaintext_listener() {
-        let bad = ClientConfig::new("http://127.0.0.1:4200")
-            .with_api_key(Some("bad\nkey".to_string()));
+        let bad =
+            ClientConfig::new("http://127.0.0.1:4200").with_api_key(Some("bad\nkey".to_string()));
         assert!(matches!(
             RustflowClient::connect(bad).await,
             Err(RustflowError::Config(_))
@@ -480,8 +481,8 @@ mod tests {
         let accept = tokio::spawn(async move {
             let _ = listener.accept().await;
         });
-        let tls_cfg = ClientConfig::new(format!("https://{addr}"))
-            .with_api_key(Some("tok".to_string()));
+        let tls_cfg =
+            ClientConfig::new(format!("https://{addr}")).with_api_key(Some("tok".to_string()));
         let err = RustflowClient::connect(tls_cfg).await.unwrap_err();
         assert!(
             matches!(err, RustflowError::Internal(_)),

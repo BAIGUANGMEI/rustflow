@@ -133,12 +133,12 @@ impl LeaseRepo for SqliteStorage {
                     (eff.ceil() as i64, eff, Some(now))
                 } else if old_rate > 0.0 && cmd.slot_decay_per_second <= 0.0 {
                     let live_slots: i64 = sqlx::query_scalar(
-                        "SELECT COALESCE(SUM(slots), 0) FROM concurrency_leases WHERE limit_id = ?1",
-                    )
-                    .bind(&existing_id)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_err)?;
+                    "SELECT COALESCE(SUM(slots), 0) FROM concurrency_leases WHERE limit_id = ?1",
+                )
+                .bind(&existing_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_err)?;
                     (live_slots, 0.0, None)
                 } else if old_rate <= 0.0 && cmd.slot_decay_per_second > 0.0 {
                     (old_active, old_active as f64, Some(now))

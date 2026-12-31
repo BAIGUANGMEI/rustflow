@@ -22,10 +22,7 @@ impl fmt::Debug for ClientConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientConfig")
             .field("endpoint", &self.endpoint)
-            .field(
-                "api_key",
-                &self.api_key.as_deref().map(|_| "[REDACTED]"),
-            )
+            .field("api_key", &self.api_key.as_deref().map(|_| "[REDACTED]"))
             .field("connect_timeout", &self.connect_timeout)
             .field("request_timeout", &self.request_timeout)
             .field("max_retries", &self.max_retries)

@@ -168,7 +168,11 @@ pub(crate) fn normalize_log_level_filter(raw: Option<String>) -> Option<String> 
     if s.is_empty() {
         return None;
     }
-    Some(if s == "warning" { "warn".to_string() } else { s })
+    Some(if s == "warning" {
+        "warn".to_string()
+    } else {
+        s
+    })
 }
 
 pub(crate) async fn query_logs(

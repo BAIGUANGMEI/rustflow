@@ -28,7 +28,9 @@ async fn connect_tcp_with_timeout(host: &str, port: u16, timeout: Duration) -> R
     tokio::time::timeout(timeout, TcpStream::connect((connect_host, port)))
         .await
         .map_err(|_| RustflowError::Internal(format!("timed out connecting to {host}:{port}")))?
-        .map_err(|err| RustflowError::Internal(format!("failed to connect to {host}:{port}: {err}")))
+        .map_err(|err| {
+            RustflowError::Internal(format!("failed to connect to {host}:{port}: {err}"))
+        })
 }
 
 async fn connect_tls_with_timeout(
@@ -295,9 +297,10 @@ impl CliHttpClient {
                 tokio::spawn(async move {
                     let _ = conn.await;
                 });
-                let resp = sender.send_request(req).await.map_err(|err| {
-                    RustflowError::Internal(format!("SSE request failed: {err}"))
-                })?;
+                let resp = sender
+                    .send_request(req)
+                    .await
+                    .map_err(|err| RustflowError::Internal(format!("SSE request failed: {err}")))?;
                 if !resp.status().is_success() {
                     return Err(RustflowError::Internal(format!("HTTP {}", resp.status())));
                 }
@@ -311,9 +314,10 @@ impl CliHttpClient {
                 tokio::spawn(async move {
                     let _ = conn.await;
                 });
-                let resp = sender.send_request(req).await.map_err(|err| {
-                    RustflowError::Internal(format!("SSE request failed: {err}"))
-                })?;
+                let resp = sender
+                    .send_request(req)
+                    .await
+                    .map_err(|err| RustflowError::Internal(format!("SSE request failed: {err}")))?;
                 if !resp.status().is_success() {
                     return Err(RustflowError::Internal(format!("HTTP {}", resp.status())));
                 }
@@ -411,12 +415,9 @@ mod tests {
             let (_sock, _) = stalled.accept().await.expect("accept");
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
-        let client = CliHttpClient::new_with_workspace(
-            format!("http://{stalled_addr}"),
-            None,
-            None,
-        )
-        .with_timeout(Duration::from_millis(120));
+        let client =
+            CliHttpClient::new_with_workspace(format!("http://{stalled_addr}"), None, None)
+                .with_timeout(Duration::from_millis(120));
         let err = client
             .request_json(Method::GET, "/slow", None)
             .await

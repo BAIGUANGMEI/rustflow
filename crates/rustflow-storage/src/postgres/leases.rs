@@ -104,30 +104,31 @@ impl LeaseRepo for PostgresStorage {
             let old_updated_at: DateTime<Utc> = existing.get("updated_at");
             let old_last_decay_at: Option<DateTime<Utc>> = existing.get("last_decay_at");
 
-            let (new_active, new_decay_slots, new_last_decay_at) =
-                if old_rate > 0.0 && cmd.slot_decay_per_second > 0.0 {
-                    let eff = decayed_slots(
-                        old_decay_slots,
-                        old_rate,
-                        old_last_decay_at,
-                        old_updated_at,
-                        now,
-                    );
-                    (eff.ceil() as i64, eff, Some(now))
-                } else if old_rate > 0.0 && cmd.slot_decay_per_second <= 0.0 {
-                    let live_slots: i64 = sqlx::query_scalar(
+            let (new_active, new_decay_slots, new_last_decay_at) = if old_rate > 0.0
+                && cmd.slot_decay_per_second > 0.0
+            {
+                let eff = decayed_slots(
+                    old_decay_slots,
+                    old_rate,
+                    old_last_decay_at,
+                    old_updated_at,
+                    now,
+                );
+                (eff.ceil() as i64, eff, Some(now))
+            } else if old_rate > 0.0 && cmd.slot_decay_per_second <= 0.0 {
+                let live_slots: i64 = sqlx::query_scalar(
                         "SELECT COALESCE(SUM(slots), 0)::bigint FROM concurrency_leases WHERE limit_id = $1",
                     )
                     .bind(existing_id)
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(map_pg_err)?;
-                    (live_slots, 0.0, None)
-                } else if old_rate <= 0.0 && cmd.slot_decay_per_second > 0.0 {
-                    (old_active, old_active as f64, Some(now))
-                } else {
-                    (old_active, 0.0, None)
-                };
+                (live_slots, 0.0, None)
+            } else if old_rate <= 0.0 && cmd.slot_decay_per_second > 0.0 {
+                (old_active, old_active as f64, Some(now))
+            } else {
+                (old_active, 0.0, None)
+            };
 
             sqlx::query(
                 r#"
@@ -263,7 +264,10 @@ impl LeaseRepo for PostgresStorage {
                 });
             }
             let next_decay_at = last_decay_at.map_or(now, |prev| prev.max(now));
-            Some((effective + (req.slots as f64), truncate_micros(next_decay_at)))
+            Some((
+                effective + (req.slots as f64),
+                truncate_micros(next_decay_at),
+            ))
         } else {
             if active_slots
                 .checked_add(req.slots)

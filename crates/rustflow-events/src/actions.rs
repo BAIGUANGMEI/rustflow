@@ -104,9 +104,11 @@ fn build_webhook_request(
         parsed_headers.push((name, val));
     }
 
-    let mut req = builder.body(Full::new(Bytes::from(body_bytes))).map_err(|err| {
-        RustflowError::Internal(format!("failed to build webhook request: {err}"))
-    })?;
+    let mut req = builder
+        .body(Full::new(Bytes::from(body_bytes)))
+        .map_err(|err| {
+            RustflowError::Internal(format!("failed to build webhook request: {err}"))
+        })?;
     for (name, val) in parsed_headers {
         if name == CONTENT_TYPE {
             req.headers_mut().insert(name, val);
@@ -592,8 +594,8 @@ mod tests {
             "http://169.254.169.254/latest/meta-data",
             "http://10.0.0.1/internal",
         ] {
-            let err = DefaultActionExecutor::send_webhook(url, &HashMap::new(), &ctx, None, false)
-                .await;
+            let err =
+                DefaultActionExecutor::send_webhook(url, &HashMap::new(), &ctx, None, false).await;
             assert!(
                 matches!(err, Err(RustflowError::InvalidInput(_))),
                 "expected SSRF block for {url}, got {err:?}"
@@ -695,11 +697,10 @@ mod tests {
 
         let notify_count = Arc::new(AtomicUsize::new(0));
         let notify_clone = notify_count.clone();
-        let exec = DefaultActionExecutor::new(storage.clone()).with_work_notifier(Arc::new(
-            move |_| {
+        let exec =
+            DefaultActionExecutor::new(storage.clone()).with_work_notifier(Arc::new(move |_| {
                 notify_clone.fetch_add(1, Ordering::SeqCst);
-            },
-        ));
+            }));
         let ctx = sample_context();
 
         // Missing required param rejected.

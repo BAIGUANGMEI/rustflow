@@ -77,10 +77,7 @@ pub(crate) fn load_profiles_from(path: &Path) -> Result<ProfilesFile> {
         }
     };
     serde_json::from_str(&raw).map_err(|err| {
-        RustflowError::Config(format!(
-            "corrupted profiles file {}: {err}",
-            path.display()
-        ))
+        RustflowError::Config(format!("corrupted profiles file {}: {err}", path.display()))
     })
 }
 
@@ -108,10 +105,7 @@ pub(crate) fn save_profiles_to(path: &Path, file: &ProfilesFile) -> Result<()> {
     let encoded = serde_json::to_string_pretty(file)
         .map_err(|err| RustflowError::Serialization(err.to_string()))?;
 
-    let tmp_path = parent.join(format!(
-        ".profiles.{}.tmp",
-        std::process::id()
-    ));
+    let tmp_path = parent.join(format!(".profiles.{}.tmp", std::process::id()));
     {
         use std::io::Write;
         let mut opts = std::fs::OpenOptions::new();

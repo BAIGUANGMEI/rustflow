@@ -512,21 +512,17 @@ mod tests {
     #[test]
     fn build_job_manifest_uses_secret_ref_for_api_key_when_configured() {
         let mut job = sample_job();
-        job.env
-            .insert("RUSTFLOW_API_KEY".to_string(), "plaintext-secret".to_string());
+        job.env.insert(
+            "RUSTFLOW_API_KEY".to_string(),
+            "plaintext-secret".to_string(),
+        );
         let cfg = KubernetesDriverConfig {
             api_key_secret_name: Some("rustflow-creds".to_string()),
             api_key_secret_key: "token".to_string(),
             ..KubernetesDriverConfig::default()
         };
         let manifest = build_job_manifest(&job, &cfg, "job-secret").expect("build manifest");
-        let env = manifest
-            .spec
-            .unwrap()
-            .template
-            .spec
-            .unwrap()
-            .containers[0]
+        let env = manifest.spec.unwrap().template.spec.unwrap().containers[0]
             .env
             .clone()
             .unwrap();
@@ -535,11 +531,7 @@ mod tests {
             .find(|e| e.name == "RUSTFLOW_API_KEY")
             .expect("api key env var present");
         assert!(key_env.value.is_none());
-        let secret_ref = key_env
-            .value_from
-            .unwrap()
-            .secret_key_ref
-            .unwrap();
+        let secret_ref = key_env.value_from.unwrap().secret_key_ref.unwrap();
         assert_eq!(secret_ref.name, "rustflow-creds");
         assert_eq!(secret_ref.key, "token");
     }

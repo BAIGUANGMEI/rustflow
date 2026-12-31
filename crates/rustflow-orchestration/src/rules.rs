@@ -39,7 +39,8 @@ impl OrchestrationRule for CancellationPropagatorRule {
     }
 
     fn evaluate(&self, ctx: &mut TransitionContext) -> RuleVerdict {
-        if ctx.current_state == StateType::Cancelling && !ctx.proposed_state.state_type.is_terminal()
+        if ctx.current_state == StateType::Cancelling
+            && !ctx.proposed_state.state_type.is_terminal()
         {
             return RuleVerdict::ShortCircuit(TransitionDecision::Abort {
                 reason: "run is cancelling; only terminal transitions are allowed".to_string(),

@@ -607,10 +607,7 @@ async fn report_event(
         message,
         occurred_at: Some(datetime_to_proto(now_utc())),
     };
-    if let Err(err) = client
-        .report_infra_event(auth_req(req, auth_header))
-        .await
-    {
+    if let Err(err) = client.report_infra_event(auth_req(req, auth_header)).await {
         tracing::warn!(%flow_run_id, %event_kind, error = %err, "failed to report infra event");
     }
 }

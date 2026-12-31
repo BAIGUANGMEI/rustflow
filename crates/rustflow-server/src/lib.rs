@@ -233,14 +233,9 @@ pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToke
     routes.add_service(EventServiceServer::new(
         EventGrpcService::new(state.events, state.broker).with_shutdown(shutdown),
     ));
-    let grpc_router = routes
-        .routes()
-        .prepare()
-        .into_axum_router()
-        .route_layer(axum::middleware::from_fn_with_state(
-            auth,
-            auth::grpc_auth_middleware,
-        ));
+    let grpc_router = routes.routes().prepare().into_axum_router().route_layer(
+        axum::middleware::from_fn_with_state(auth, auth::grpc_auth_middleware),
+    );
 
     http_router.merge(grpc_router)
 }

@@ -127,7 +127,8 @@ fn evaluate_interval(
     let mut current = if anchor >= from_utc {
         anchor
     } else {
-        let delta_us = i128::from(from_utc.timestamp_micros()) - i128::from(anchor.timestamp_micros());
+        let delta_us =
+            i128::from(from_utc.timestamp_micros()) - i128::from(anchor.timestamp_micros());
         let step_us_i128 = i128::from(step_us);
         let steps_i128 = (delta_us + step_us_i128 - 1) / step_us_i128;
         let offset_secs = i64::try_from(steps_i128)

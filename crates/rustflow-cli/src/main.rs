@@ -1870,7 +1870,9 @@ mod tests {
                 }
                 let text = String::from_utf8_lossy(&buf).into_owned();
                 let first_line = text.lines().next().unwrap_or("");
-                let resp_body = if first_line.starts_with("GET /api/v1/deployments?limit=200&offset=0") {
+                let resp_body = if first_line
+                    .starts_with("GET /api/v1/deployments?limit=200&offset=0")
+                {
                     let arr: Vec<Value> = (0..200)
                         .map(|i| json!({ "id": format!("other-{i}") }))
                         .collect();

@@ -2248,7 +2248,10 @@ async fn conformance_audit_storage_hardening(backend: Arc<dyn StorageBackend>) {
     let cutoff = now - Duration::seconds(60);
     let stale_worker = backend
         .workers()
-        .register_worker(RegisterWorker::new(empty_pool.id, "stale-ts-worker"), stale_hb)
+        .register_worker(
+            RegisterWorker::new(empty_pool.id, "stale-ts-worker"),
+            stale_hb,
+        )
         .await
         .expect("register stale worker");
     let count = backend

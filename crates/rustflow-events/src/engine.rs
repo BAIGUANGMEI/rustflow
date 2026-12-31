@@ -29,8 +29,11 @@ fn compute_window_end(
     within_ms: u64,
 ) -> Result<(chrono::DateTime<Utc>, Duration)> {
     let bounded_ms = within_ms.min(MAX_TRIGGER_WITHIN_MS);
-    let chrono_dur = ChronoDuration::try_milliseconds(i64::try_from(bounded_ms).unwrap_or(i64::MAX))
-        .ok_or_else(|| RustflowError::InvalidInput("trigger within_ms out of range".to_string()))?;
+    let chrono_dur =
+        ChronoDuration::try_milliseconds(i64::try_from(bounded_ms).unwrap_or(i64::MAX))
+            .ok_or_else(|| {
+                RustflowError::InvalidInput("trigger within_ms out of range".to_string())
+            })?;
     let end = now.checked_add_signed(chrono_dur).ok_or_else(|| {
         RustflowError::InvalidInput("trigger window_end timestamp out of range".to_string())
     })?;
@@ -794,10 +797,7 @@ mod tests {
                 if ctx.automation_name == "slow-reactive" {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
-                self.calls
-                    .lock()
-                    .unwrap()
-                    .push(ctx.automation_name.clone());
+                self.calls.lock().unwrap().push(ctx.automation_name.clone());
                 Ok(())
             }
         }

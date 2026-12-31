@@ -509,9 +509,8 @@ async fn m3_proactive_bucket_crash_recovery() {
         .expect("persist pending bucket");
 
     let broker = Arc::new(rustflow_messaging::InMemoryBroker::new(32));
-    let executor = Arc::new(
-        DefaultActionExecutor::new(storage.clone()).with_allow_private_networks(true),
-    );
+    let executor =
+        Arc::new(DefaultActionExecutor::new(storage.clone()).with_allow_private_networks(true));
     let engine = AutomationEngine::new(storage, broker, executor);
     let shutdown = CancellationToken::new();
     let handle = tokio::spawn(engine.run(shutdown.child_token()));

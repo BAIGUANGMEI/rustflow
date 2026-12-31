@@ -24,7 +24,12 @@ fn append_tail(buf: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-fn emit_line(line_bytes: &[u8], stream: LogStream, tail: &mut Vec<u8>, log_tx: &Option<LogLineSender>) {
+fn emit_line(
+    line_bytes: &[u8],
+    stream: LogStream,
+    tail: &mut Vec<u8>,
+    log_tx: &Option<LogLineSender>,
+) {
     let trimmed = line_bytes.strip_suffix(b"\r").unwrap_or(line_bytes);
     let line = String::from_utf8_lossy(trimmed).into_owned();
     append_tail(tail, line.as_bytes());
@@ -41,11 +46,7 @@ where
     let mut reader = BufReader::new(reader);
     let mut line_buf: Vec<u8> = Vec::with_capacity(256);
     let mut tail = Vec::new();
-    loop {
-        let available = match reader.fill_buf().await {
-            Ok(bytes) => bytes,
-            Err(_) => break,
-        };
+    while let Ok(available) = reader.fill_buf().await {
         if available.is_empty() {
             if !line_buf.is_empty() {
                 emit_line(&line_buf, stream, &mut tail, &log_tx);
@@ -307,6 +308,9 @@ mod tests {
             while rx.recv().await.is_some() {}
         })
         .await;
-        assert!(closed.is_ok(), "log channel must close promptly after cancel");
+        assert!(
+            closed.is_ok(),
+            "log channel must close promptly after cancel"
+        );
     }
 }
