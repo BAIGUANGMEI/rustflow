@@ -614,18 +614,18 @@ def _start_session(
 
 
 def flow(
-    name: Optional[str] = None,
+    name: str | F | None = None,
     namespace: str = "default",
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
     workspace: Optional[str] = None,
     result_store: Optional[ResultStore] = None,
     max_workers: int = 8,
-) -> Callable[[F], F]:
-    """Marks a sync or async Python function as an orchestrated rustflow flow."""
+) -> Callable[[F], F] | F:
+    """Mark a sync or async function as a flow using @flow or @flow(...)."""
 
     def decorator(fn: F) -> F:
-        flow_name = name or fn.__name__
+        flow_name = name if isinstance(name, str) and name else fn.__name__
         param_schema = build_parameter_schema(fn)
 
         if inspect.iscoroutinefunction(fn):
@@ -1051,7 +1051,7 @@ def flow(
         wrapper.serve = serve
         return wrapper  # type: ignore[return-value]
 
-    return decorator
+    return decorator(name) if callable(name) else decorator
 
 
 def _wait_intervals(session: Any, seconds: float, reason: str) -> typing.Iterator[float]:
@@ -1318,7 +1318,7 @@ def _validate_delay(name: str, seconds: float, bits: int = 64) -> None:
 
 
 def task(
-    name: Optional[str] = None,
+    name: str | F | None = None,
     retries: int = 0,
     retry_delay_seconds: float = 0.5,
     cache_key: Optional[str] = None,
@@ -1328,8 +1328,8 @@ def task(
     concurrency_slots: int = 1,
     concurrency_ttl_seconds: float = 30.0,
     concurrency_retry_after_seconds: float = 0.05,
-) -> Callable[[F], F]:
-    """Marks a sync or async Python function as an orchestrated rustflow task."""
+) -> Callable[[F], F] | F:
+    """Mark a sync or async function as a task using @task or @task(...)."""
 
     # Attempts include the initial run and must fit in the server's signed i32.
     # Keep the existing lower-bound clamping for finite numeric inputs.
@@ -1344,7 +1344,7 @@ def task(
         _validate_delay("concurrency_retry_after_seconds", concurrency_retry_after_seconds)
 
     def decorator(fn: F) -> F:
-        task_name = name or fn.__name__
+        task_name = name if isinstance(name, str) and name else fn.__name__
 
         limits = (concurrency_tag, concurrency_slots, concurrency_ttl_seconds, concurrency_retry_after_seconds)
         slot_wait = "cancelled while awaiting concurrency slot"
@@ -1533,4 +1533,4 @@ def task(
         wrapper.map = map_items
         return wrapper  # type: ignore[return-value]
 
-    return decorator
+    return decorator(name) if callable(name) else decorator
