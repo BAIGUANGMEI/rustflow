@@ -192,3 +192,39 @@ def test_inferred_static_flow_entrypoint_can_be_executed(rustflow_server, tmp_pa
     assert execute_entrypoint(
         deployed["entrypoint"], working_dir=deployed["working_dir"], api_url=rustflow_server,
     ) == 42
+
+
+def test_inferred_file_can_import_its_package_and_relative_siblings(tmp_path):
+    for name in ("alpha", "beta"):
+        base = tmp_path / name
+        pkg = base / "rf_import_fixture"
+        sub = pkg / "nested"
+        sub.mkdir(parents=True)
+        (pkg / "__init__.py").write_text(f"NAME = {name!r}\n", encoding="utf-8")
+        (sub / "__init__.py").write_text("", encoding="utf-8")
+        (sub / "helper.py").write_text(
+            "from .. import NAME\nVALUE = NAME.upper()", encoding="utf-8"
+        )
+        job = sub / "job.py"
+        job.write_text(
+            "from .helper import VALUE\n"
+            "def run():\n"
+            "    from .. import NAME\n"
+            "    return NAME, VALUE, __package__\n",
+            encoding="utf-8",
+        )
+        # Auto-inferred deployments use an absolute file and its parent directory.
+        assert run_in(sub, f"{job}:run") == (name, name.upper(), "rf_import_fixture.nested")
+        assert not any(key.startswith("rf_import_fixture") for key in sys.modules)
+
+
+def test_package_init_entrypoint_keeps_its_identity(tmp_path):
+    pkg = tmp_path / "rf_init_flow"
+    pkg.mkdir()
+    (pkg / "settings.py").write_text("VALUE = 42", encoding="utf-8")
+    (pkg / "__init__.py").write_text(
+        "from .settings import VALUE\ndef run(): return __name__, VALUE", encoding="utf-8"
+    )
+    assert run_in(tmp_path, "rf_init_flow/__init__.py:run") == ("rf_init_flow", 42)
+    assert "rf_init_flow" not in sys.modules
+    assert "rf_init_flow.settings" not in sys.modules

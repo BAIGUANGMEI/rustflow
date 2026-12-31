@@ -140,6 +140,25 @@ def _local_module_names(directories: list[Path]) -> set[str]:
     return names - sys.stdlib_module_names - {"rustflow", "__main__"}
 
 
+def _file_module(path: Path) -> tuple[str, Path | None]:
+    """Preserve package identity for paths inferred from imported flow functions."""
+    parent = path.parent
+    package = []
+    while parent.name.isidentifier() and (parent / "__init__.py").is_file():
+        package.append(parent.name)
+        parent = parent.parent
+    if (
+        package and path.stem.isidentifier()
+        and package[-1] not in sys.stdlib_module_names
+        and package[-1] != "rustflow"
+    ):
+        package.reverse()
+        if path.name != "__init__.py":
+            package.append(path.stem)
+        return ".".join(package), parent
+    return f"_rustflow_ep_{abs(hash(str(path)))}", None
+
+
 @contextmanager
 def _loaded_entrypoint(entrypoint: str, base: Path) -> Iterator[Any]:
     """Keep local imports available for the entire call, including lazy imports."""
@@ -155,9 +174,12 @@ def _loaded_entrypoint(entrypoint: str, base: Path) -> Iterator[Any]:
 
     local = _local_module_names(directories)
     module_name = target
+    package_root = None
     if path is not None:
-        module_name = f"_rustflow_ep_{abs(hash(str(path)))}"
-        local.add(module_name)
+        module_name, package_root = _file_module(path)
+        local.add(module_name.partition(".")[0])
+        if package_root is not None:
+            directories.insert(0, package_root)
 
     # sys.modules takes precedence over sys.path. Temporarily set aside local
     # names, including cached submodules of packages shadowed by this run.
@@ -171,7 +193,7 @@ def _loaded_entrypoint(entrypoint: str, base: Path) -> Iterator[Any]:
         sys.path[:0] = [str(directory) for directory in directories]
         for key in saved:
             sys.modules.pop(key, None)
-        if path is not None:
+        if path is not None and package_root is None:
             spec = importlib.util.spec_from_file_location(module_name, path)
             if spec is None or spec.loader is None:
                 raise RustflowError(f"failed to load Python module spec from {path}")
@@ -179,7 +201,9 @@ def _loaded_entrypoint(entrypoint: str, base: Path) -> Iterator[Any]:
             sys.modules[module_name] = module
             spec.loader.exec_module(module)
         else:
-            module = importlib.import_module(target)
+            module = importlib.import_module(module_name)
+            if path is not None and Path(module.__file__).resolve() != path:
+                raise RustflowError(f"entrypoint resolved to a different file: {path}")
         # Deployment inference uses __qualname__, e.g. Jobs.daily.
         candidate = module
         try:
