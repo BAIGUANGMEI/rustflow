@@ -224,6 +224,247 @@
     .schema-card[open] summary {
       margin-bottom: 8px;
     }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+    .panel-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .panel-title {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .panel-subtitle {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .panel-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .panel-body {
+      padding: 16px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+    }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.06);
+    }
+    .btn-ghost {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--text-secondary);
+    }
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+    .btn-danger {
+      background: var(--bad-soft);
+      border-color: rgba(244, 63, 94, 0.35);
+      color: var(--bad);
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: var(--bad);
+      color: #fff;
+    }
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 12px;
+    }
+    .btn-xs {
+      padding: 3px 8px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .icon-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+    .input-control,
+    .select-control,
+    .textarea-control {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 6px 10px;
+      font-size: 12px;
+      outline: none;
+    }
+    .input-control:focus,
+    .select-control:focus,
+    .textarea-control:focus {
+      border-color: var(--accent);
+    }
+    .textarea-control {
+      resize: vertical;
+      line-height: 1.5;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .field label {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+    .field-hint {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge-accent {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .badge-ok {
+      background: var(--ok-soft);
+      color: var(--ok);
+    }
+    .badge-warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .badge-bad {
+      background: var(--bad-soft);
+      color: var(--bad);
+    }
+    .pill-tag {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 6px;
+      background: var(--surface-3);
+      color: var(--text-secondary);
+      padding: 2px 6px;
+      font-size: 10.5px;
+    }
+    .code-box {
+      margin: 0;
+      overflow: auto;
+      border-radius: 8px;
+      border: 1px solid var(--console-border);
+      background: var(--console-bg);
+      color: #e2e8f0;
+      padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .empty-state {
+      padding: 24px 16px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    .muted {
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+    .text-secondary {
+      color: var(--text-secondary);
+      font-size: 12.5px;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .truncate {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .toast-stack {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 80;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .toast {
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 8px 14px;
+      font-size: 12px;
+      font-weight: 500;
+      box-shadow: var(--shadow-lg);
+    }
+    .toast.ok {
+      border-color: rgba(16, 185, 129, 0.45);
+      color: var(--ok);
+    }
+    .toast.bad {
+      border-color: rgba(244, 63, 94, 0.45);
+      color: var(--bad);
+    }
     @media (max-width: 980px) {
       .docs-shell { grid-template-columns: minmax(0, 1fr); }
       .docs-sidebar { position: static; height: auto; max-height: 320px; }
@@ -284,9 +525,58 @@
     (() => {
       'use strict';
 
+      function utf8ToBase64(input) {
+        const bytes = new TextEncoder().encode(input);
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 1) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        return btoa(binary);
+      }
+
+      function loadAuthConfig() {
+        try {
+          const raw = localStorage.getItem('rf_auth_config');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            return {
+              mode: parsed.mode === 'bearer' || parsed.mode === 'basic' ? parsed.mode : 'none',
+              apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+              username: typeof parsed.username === 'string' ? parsed.username : '',
+              password: typeof parsed.password === 'string' ? parsed.password : '',
+              workspace: typeof parsed.workspace === 'string' ? parsed.workspace : '',
+            };
+          }
+          const legacyKey = localStorage.getItem('rf_api_key') || '';
+          const legacyWs = localStorage.getItem('rf_workspace') || '';
+          return {
+            mode: legacyKey ? 'bearer' : 'none',
+            apiKey: legacyKey,
+            username: '',
+            password: '',
+            workspace: legacyWs,
+          };
+        } catch {
+          return { mode: 'none', apiKey: '', username: '', password: '', workspace: '' };
+        }
+      }
+
+      function buildDocsAuthHeaders(auth) {
+        const headers = {};
+        if (auth.mode === 'bearer' && auth.apiKey.trim()) {
+          headers['Authorization'] = `Bearer ${auth.apiKey.trim()}`;
+        } else if (auth.mode === 'basic' && (auth.username.trim() || auth.password)) {
+          headers['Authorization'] = `Basic ${utf8ToBase64(`${auth.username.trim()}:${auth.password}`)}`;
+        }
+        if (auth.workspace && auth.workspace.trim()) {
+          headers['X-Rustflow-Workspace'] = auth.workspace.trim();
+        }
+        return headers;
+      }
+
       const state = {
         theme: localStorage.getItem('rf_theme') === 'light' ? 'light' : 'dark',
-        apiKey: localStorage.getItem('rf_api_key') || '',
+        auth: loadAuthConfig(),
         spec: null,
         operations: [],
         selectedKey: null,
@@ -406,10 +696,19 @@
         const relUrl = buildUrlFromInputs(entry);
         const fullUrl = `${location.origin}${relUrl}`;
         const lines = [`curl -i -X ${entry.method} "${fullUrl}"`];
+        const authHeaders = buildDocsAuthHeaders(state.auth);
         const bodyEl = $('#reqBodyInput');
-        if (bodyEl && bodyEl.value.trim()) {
+        const hasBody = Boolean(bodyEl && bodyEl.value.trim());
+        const headerPairs = Object.entries(authHeaders);
+        if (hasBody) headerPairs.push(['Content-Type', 'application/json']);
+        if (headerPairs.length > 0 || hasBody) {
           lines[0] += ' \\';
-          lines.push('  -H "Content-Type: application/json" \\');
+        }
+        headerPairs.forEach(([k, v], idx) => {
+          const isLast = !hasBody && idx === headerPairs.length - 1;
+          lines.push(`  -H "${k}: ${v}"${isLast ? '' : ' \\'}`);
+        });
+        if (hasBody) {
           const single = bodyEl.value.trim().replace(/'/g, "'\\''");
           lines.push(`  -d '${single}'`);
         }
@@ -444,6 +743,10 @@
       }
 
       function renderOperation() {
+        if (state.abortController) {
+          state.abortController.abort();
+          state.abortController = null;
+        }
         const main = $('#docsMain');
         const entry = state.operations.find((o) => o.key === state.selectedKey) || state.operations[0];
         if (!entry) {
@@ -455,7 +758,7 @@
 
         const params = entry.op.parameters || [];
         const hasBody = Boolean(entry.op.requestBody?.content?.['application/json']);
-        const defaultBody = extractBodyExample(entry);
+        const defaultBody = extractBodyExample(entry.op);
         const respCodes = Object.entries(entry.op.responses || {});
 
         const paramsHtml = params.length
@@ -579,10 +882,7 @@
         }
         const url = buildUrlFromInputs(entry);
         const bodyEl = $('#reqBodyInput');
-        const opts = { method: entry.method, headers: {} };
-        if (state.apiKey) {
-          opts.headers['Authorization'] = `Bearer ${state.apiKey}`;
-        }
+        const opts = { method: entry.method, headers: buildDocsAuthHeaders(state.auth) };
         if (bodyEl && bodyEl.value.trim()) {
           try {
             JSON.parse(bodyEl.value);
@@ -673,11 +973,24 @@
 
       const keyInput = $('#docsApiKey');
       if (keyInput) {
-        keyInput.value = state.apiKey;
+        keyInput.value = state.auth.mode === 'bearer' ? state.auth.apiKey : '';
         keyInput.addEventListener('input', (e) => {
-          state.apiKey = e.target.value.trim();
-          if (state.apiKey) localStorage.setItem('rf_api_key', state.apiKey);
-          else localStorage.removeItem('rf_api_key');
+          const val = e.target.value.trim();
+          state.auth = {
+            mode: val ? 'bearer' : 'none',
+            apiKey: val,
+            username: '',
+            password: '',
+            workspace: state.auth.workspace || '',
+          };
+          try {
+            localStorage.setItem('rf_auth_config', JSON.stringify(state.auth));
+            localStorage.removeItem('rf_api_key');
+          } catch {
+            // ignore storage errors
+          }
+          const entry = state.operations.find((o) => o.key === state.selectedKey);
+          if (entry) updateCurl(entry);
         });
       }
 

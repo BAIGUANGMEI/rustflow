@@ -268,6 +268,13 @@ async fn m10_upcoming_deployments_and_schedule_preview() {
     assert_eq!(docs_st, StatusCode::OK);
     assert!(docs_ct.contains("text/html"));
     assert!(docs_body.contains("/openapi.json"));
+    assert!(docs_body.contains(".panel {"));
+    assert!(docs_body.contains(".btn-primary {"));
+    assert!(docs_body.contains(".code-box {"));
+    assert!(docs_body.contains("extractBodyExample(entry.op)"));
+    assert!(docs_body.contains("rf_auth_config"));
+    assert!(docs_body.contains("X-Rustflow-Workspace"));
+    assert!(docs_body.contains("state.abortController.abort()"));
 
     srv.stop().await;
 }
