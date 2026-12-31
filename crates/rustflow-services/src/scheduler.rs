@@ -448,7 +448,7 @@ impl SchedulerService {
                             .list_existing_idempotency_keys(&keys)
                             .await?;
 
-                        for (ts, key) in page_ts.into_iter().zip(keys.into_iter()) {
+                        for (ts, key) in page_ts.into_iter().zip(keys) {
                             if created_catchup >= self.config.max_runs_per_deployment {
                                 break;
                             }
@@ -1039,7 +1039,9 @@ mod tests {
             })
             .await
             .unwrap();
-        let resumed_at = resumed.schedule_resumed_at.expect("schedule_resumed_at set");
+        let resumed_at = resumed
+            .schedule_resumed_at
+            .expect("schedule_resumed_at set");
 
         let scheduler = SchedulerService::new(
             storage.clone(),
@@ -1263,7 +1265,10 @@ mod tests {
         );
 
         // During lookahead (before due_at), neither CancelOld nor CancelNew fires.
-        let s1 = scheduler.tick(due_at - Duration::seconds(20)).await.unwrap();
+        let s1 = scheduler
+            .tick(due_at - Duration::seconds(20))
+            .await
+            .unwrap();
         assert_eq!(s1.runs_created, 2);
         assert_eq!(
             storage

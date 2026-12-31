@@ -45,11 +45,8 @@ fn row_to_flow_run(row: &SqliteRow) -> Result<FlowRun> {
             .map(WorkQueueId::from_uuid),
         worker_id: opt_uuid(row.get("worker_id"), "flow_runs.worker_id")?.map(WorkerId::from_uuid),
         worker_session_id: opt_uuid(row.get("worker_session_id"), "flow_runs.worker_session_id")?,
-        orphan_requeue_count: u32::try_from(Ord::max(
-            row.get::<i64, _>("orphan_requeue_count"),
-            0,
-        ))
-        .unwrap_or(u32::MAX),
+        orphan_requeue_count: u32::try_from(Ord::max(row.get::<i64, _>("orphan_requeue_count"), 0))
+            .unwrap_or(u32::MAX),
         skip_late_expiration: row.get::<i64, _>("skip_late_expiration") != 0,
         parent_task_run_id: opt_uuid(
             row.get("parent_task_run_id"),
@@ -862,7 +859,8 @@ impl FlowRunRepo for SqliteStorage {
         limit: u32,
     ) -> Result<Vec<FlowRun>> {
         let limit = limit.clamp(1, 1_000);
-        let default_exp = default_expiration_secs.map(|s| s.clamp(0, rustflow_core::MAX_SCHEDULE_WINDOW_SECS));
+        let default_exp =
+            default_expiration_secs.map(|s| s.clamp(0, rustflow_core::MAX_SCHEDULE_WINDOW_SECS));
         let rows = sqlx::query(
             r#"
             SELECT

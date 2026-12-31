@@ -483,8 +483,7 @@ impl RustflowConfig {
                 "reaper.interval_secs must be >= 1".to_string(),
             ));
         }
-        if self.reaper.worker_stale_after_secs == 0
-            || self.reaper.worker_stale_after_secs > max_win
+        if self.reaper.worker_stale_after_secs == 0 || self.reaper.worker_stale_after_secs > max_win
         {
             return Err(RustflowError::Config(format!(
                 "reaper.worker_stale_after_secs must be within 1..={max_win}"

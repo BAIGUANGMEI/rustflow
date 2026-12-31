@@ -338,9 +338,8 @@ fn build_rrule_set(
         format!("DTSTART;TZID={timezone}:{dtstart}\nRRULE:{normalized}")
     };
 
-    RRuleSet::from_str(&full_spec).map_err(|err| {
-        RustflowError::InvalidInput(format!("invalid RRULE `{rrule_expr}`: {err}"))
-    })
+    RRuleSet::from_str(&full_spec)
+        .map_err(|err| RustflowError::InvalidInput(format!("invalid RRULE `{rrule_expr}`: {err}")))
 }
 
 fn evaluate_rrule(
@@ -596,10 +595,8 @@ mod tests {
 
     #[test]
     fn cron_with_subsecond_from_skips_past_minute() {
-        let from = Utc
-            .with_ymd_and_hms(2026, 12, 30, 12, 0, 0)
-            .unwrap()
-            + Duration::microseconds(250_000);
+        let from =
+            Utc.with_ymd_and_hms(2026, 12, 30, 12, 0, 0).unwrap() + Duration::microseconds(250_000);
         let until = Utc.with_ymd_and_hms(2026, 12, 30, 12, 3, 0).unwrap();
         let sched = Schedule::Cron {
             expression: "* * * * *".to_string(),

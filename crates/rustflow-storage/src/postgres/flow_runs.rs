@@ -36,11 +36,8 @@ fn row_to_flow_run(row: &PgRow) -> Result<FlowRun> {
             .get::<Option<Uuid>, _>("worker_id")
             .map(WorkerId::from_uuid),
         worker_session_id: row.get::<Option<Uuid>, _>("worker_session_id"),
-        orphan_requeue_count: u32::try_from(Ord::max(
-            row.get::<i32, _>("orphan_requeue_count"),
-            0,
-        ))
-        .unwrap_or(u32::MAX),
+        orphan_requeue_count: u32::try_from(Ord::max(row.get::<i32, _>("orphan_requeue_count"), 0))
+            .unwrap_or(u32::MAX),
         skip_late_expiration: row.get("skip_late_expiration"),
         parent_task_run_id: row
             .get::<Option<Uuid>, _>("parent_task_run_id")
@@ -1017,13 +1014,12 @@ impl FlowRunRepo for PostgresStorage {
         if keys.is_empty() {
             return Ok(found);
         }
-        let rows = sqlx::query(
-            "SELECT idempotency_key FROM flow_runs WHERE idempotency_key = ANY($1)",
-        )
-        .bind(keys)
-        .fetch_all(self.pool())
-        .await
-        .map_err(map_pg_err)?;
+        let rows =
+            sqlx::query("SELECT idempotency_key FROM flow_runs WHERE idempotency_key = ANY($1)")
+                .bind(keys)
+                .fetch_all(self.pool())
+                .await
+                .map_err(map_pg_err)?;
         for row in rows {
             if let Some(k) = row.get::<Option<String>, _>("idempotency_key") {
                 found.insert(k);

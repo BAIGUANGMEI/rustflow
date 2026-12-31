@@ -479,10 +479,8 @@ impl OrchestrationCoordinator {
             return Ok(current);
         }
 
-        let is_active_execution = matches!(
-            current.state_type,
-            StateType::Pending | StateType::Running
-        );
+        let is_active_execution =
+            matches!(current.state_type, StateType::Pending | StateType::Running);
         let target_state = if is_active_execution {
             RunState::cancelling().with_message(reason.clone())
         } else {
