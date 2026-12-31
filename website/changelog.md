@@ -2,6 +2,20 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.2.3] — 2026-12-31
+
+### Flow registration
+- Running, deploying or serving a Python flow, starting a Rust flow, or leaving the workbench labels field blank now preserves existing labels and the update timestamp. Repeated registration by name uses a read on SQLite and PostgreSQL. Concurrent first registrations cannot overwrite an explicit label update.
+- Omit HTTP `labels` or gRPC `labels_json` to keep metadata. Send an object to replace all labels, or `{}` to clear them. The Rust runner defaults to unspecified labels. The gRPC service trims flow identity fields, rejects blank names and namespaces, and requires JSON objects for labels and run parameters.
+
+### Idempotency and retries
+- `FlowRunner` can resume a matching pending run but will not enter an active or completed flow again on a keyed retry. gRPC rejects blank keys and key reuse with a different flow, routing context or parameters.
+- The shared SDK retries keyed flow creation after a lost response. For unkeyed flow creation, task creation and lease acquisition it reports the transport error. Check existing records or slots before trying again because the write may have committed.
+
+### Upgrade
+- Upgrade all servers before SDKs and workers. Refresh the workbench and restart long-lived clients. Older clients may still send an explicit `{}`. This update cannot restore labels previously cleared. No new database migration since v0.2.2.
+- Custom storage backends with concurrent writers should implement `FlowRepo::get_or_create_flow` with a conflict-safe insert.
+
 ## [0.2.2] — 2026-12-31
 
 ### Deployment execution
