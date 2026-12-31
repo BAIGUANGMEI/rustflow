@@ -74,6 +74,44 @@ def main() -> None:
     if observed != ["target"] or states != ["scheduled", "completed"]:
         raise SystemExit(f"shared pool delivered the wrong run: {observed}, states {states}")
 
+    if version < (0, 2, 2):
+        return
+
+    from rustflow import execute_entrypoint
+
+    rule = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=0"
+    dep = served.deploy("daily", rrule=rule, paused=True, **settings)
+    if dep["schedule"]["kind"] != "rrule" or dep["schedule"]["rrule"] != rule:
+        raise SystemExit("the installed SDK and CLI disagree on RRULE format")
+
+    # Two deployments use identical module names. A long-lived interpreter
+    # must load the current directory's code and bind positional parameters.
+    cwd, paths = Path.cwd(), sys.path[:]
+    for label in ("north", "south"):
+        root = cwd / label
+        root.mkdir()
+        (root / "rf_support.py").write_text(f"LABEL = {label!r}\n", encoding="utf-8")
+        (root / "jobs.py").write_text(
+            "from rustflow import flow, get_flow_context\n"
+            "class Jobs:\n"
+            "    @staticmethod\n"
+            "    @flow\n"
+            "    def run(seed, /, *tags):\n"
+            "        from rf_support import LABEL\n"
+            "        return get_flow_context().flow_run_id, LABEL, seed, tags\n",
+            encoding="utf-8",
+        )
+        params = {"seed": 0, "tags": ["a", "b"]}
+        run_id, source, seed, tags = execute_entrypoint(
+            "jobs:Jobs.run", params, working_dir=str(root), api_url=endpoint,
+        )
+        if (source, seed, tags) != (label, 0, ("a", "b")):
+            raise SystemExit(f"incorrect entrypoint source or arguments for {label}")
+        if request(f"flow-runs/{run_id}")["parameters"] != params:
+            raise SystemExit("flow history did not preserve entrypoint parameters")
+        if Path.cwd() != cwd or sys.path != paths or "rf_support" in sys.modules:
+            raise SystemExit(f"runner retained deployment state for {label}")
+
 
 if __name__ == "__main__":
     main()
