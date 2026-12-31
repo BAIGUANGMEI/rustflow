@@ -570,6 +570,7 @@ async fn deployment_collision_strategies_and_multi_schedule_dedup() {
             working_dir: None,
             pull_steps: Vec::new(),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "multi-sched")
         })
         .await
         .unwrap();
@@ -596,6 +597,7 @@ async fn deployment_collision_strategies_and_multi_schedule_dedup() {
             poll_interval: Duration::from_secs(60),
             lookahead: ChronoDuration::hours(1),
             max_runs_per_deployment: 10,
+            ..SchedulerConfig::default()
         },
     );
     let tick = scheduler.tick(anchor).await.unwrap();

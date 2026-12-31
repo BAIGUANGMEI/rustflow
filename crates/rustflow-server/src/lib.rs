@@ -28,7 +28,7 @@ use rustflow_orchestration::RulePipeline;
 use rustflow_proto::v1::event_service_server::EventServiceServer;
 use rustflow_proto::v1::orchestration_service_server::OrchestrationServiceServer;
 use rustflow_proto::v1::worker_service_server::WorkerServiceServer;
-use rustflow_services::{LeaseReaperService, ReaperConfig, SchedulerConfig, SchedulerService};
+use rustflow_services::{LeaseReaperService, SchedulerService};
 use rustflow_storage::StorageBackend;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -40,6 +40,7 @@ pub use event_grpc::EventGrpcService;
 pub use grpc::OrchestrationGrpcService;
 pub use log_hub::LogHub;
 pub use metrics::MetricsRegistry;
+pub use rustflow_services::{ReaperConfig, SchedulerConfig};
 pub use secrets::SecretCipher;
 pub use signals::SignalHub;
 pub use work_hub::WorkNotifyHub;
@@ -278,7 +279,37 @@ fn spawn_background_services(
     let scheduler = SchedulerService::new(state.storage.clone(), state.scheduler_config)
         .with_work_notifier(Arc::new(move |pool_id| notify_hub.notify_pool(pool_id)))
         .with_cancel_notifier(cancel_cb.clone());
-    let reaper = LeaseReaperService::new(state.storage.clone(), state.reaper_config);
+    let reaper_notify_hub = state.work_hub.clone();
+    let reaper_events = state.events.clone();
+    let reaper_metrics = state.metrics.clone();
+    let reaper = LeaseReaperService::new(state.storage.clone(), state.reaper_config)
+        .with_work_notifier(Arc::new(move |pool_id| {
+            reaper_notify_hub.notify_pool(pool_id)
+        }))
+        .with_state_change_hook(Arc::new(move |run, to_state, reason| {
+            reaper_metrics.inc_flow_run_state(to_state);
+            let events = reaper_events.clone();
+            tokio::spawn(async move {
+                let now = rustflow_core::now_utc();
+                let _ = events
+                    .ingest(rustflow_core::Event {
+                        id: rustflow_core::EventId::new(),
+                        name: format!("rustflow.flow-run.{}", to_state.as_str()),
+                        resource_id: run.id.to_string(),
+                        resource_kind: "flow_run".to_string(),
+                        payload: serde_json::json!({
+                            "flow_id": run.flow_id,
+                            "deployment_id": run.deployment_id,
+                            "state_type": to_state,
+                            "reason": reason,
+                            "source": "reaper",
+                        }),
+                        occurred_at: now,
+                        received_at: now,
+                    })
+                    .await;
+            });
+        }));
 
     let action_work_hub = state.work_hub.clone();
     let executor = Arc::new(

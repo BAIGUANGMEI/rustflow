@@ -207,6 +207,7 @@ impl WorkerService for WorkerGrpcService {
     ) -> Result<Response<v1::PollWorkResponse>, Status> {
         let req = request.into_inner();
         let pool_id = parse_id(&req.work_pool_id, "work_pool_id")?;
+        let worker_id = WorkerId::from_str(req.worker_id.trim()).ok();
         let pool = self
             .storage
             .work_pools()
@@ -224,7 +225,12 @@ impl WorkerService for WorkerGrpcService {
         let runs = self
             .storage
             .flow_runs()
-            .claim_pending_flow_runs(pool_id, req.limit.clamp(1, MAX_WORK_CLAIM_LIMIT), now_utc())
+            .claim_pending_flow_runs_for_worker(
+                pool_id,
+                worker_id,
+                req.limit.clamp(1, MAX_WORK_CLAIM_LIMIT),
+                now_utc(),
+            )
             .await
             .map_err(map_err_to_status)?;
 
@@ -243,18 +249,21 @@ impl WorkerService for WorkerGrpcService {
     ) -> Result<Response<Self::StreamWorkStream>, Status> {
         let req = request.into_inner();
         let pool_id = parse_id(&req.work_pool_id, "work_pool_id")?;
+        let worker_id = WorkerId::from_str(req.worker_id.trim()).ok();
         let _pool = self
             .storage
             .work_pools()
             .get_work_pool(pool_id)
             .await
             .map_err(map_err_to_status)?;
-        let batch_limit = req.max_concurrent.clamp(1, MAX_WORK_CLAIM_LIMIT);
+        let _batch_limit = req.max_concurrent.clamp(1, MAX_WORK_CLAIM_LIMIT);
 
         let notify = self.work_hub.notifier(pool_id);
+        let work_hub = self.work_hub.clone();
         let storage = self.storage.clone();
         let shutdown = self.shutdown.clone();
-        let (tx, rx) = mpsc::channel(batch_limit.max(8) as usize);
+        // Capacity 1 + reserve-before-claim prevents busy or disconnecting workers from hoarding Pending runs.
+        let (tx, rx) = mpsc::channel(1);
 
         tokio::spawn(async move {
             loop {
@@ -262,13 +271,21 @@ impl WorkerService for WorkerGrpcService {
                     break;
                 }
 
+                let permit = tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    res = tx.reserve() => match res {
+                        Ok(p) => p,
+                        Err(_) => break,
+                    },
+                };
+
                 // Register notification waiter before checking paused state / claiming so wake-ups
                 // during DB queries are never missed.
                 let notified = notify.notified();
                 let pool = match storage.work_pools().get_work_pool(pool_id).await {
                     Ok(p) => p,
                     Err(err) => {
-                        let _ = tx.send(Err(map_err_to_status(err))).await;
+                        permit.send(Err(map_err_to_status(err)));
                         break;
                     }
                 };
@@ -277,28 +294,44 @@ impl WorkerService for WorkerGrpcService {
                         .unwrap_or_else(|_| "{}".to_string());
                     match storage
                         .flow_runs()
-                        .claim_pending_flow_runs(pool_id, batch_limit, now_utc())
+                        .claim_pending_flow_runs_for_worker(pool_id, worker_id, 1, now_utc())
                         .await
                     {
-                        Ok(runs) if !runs.is_empty() => {
-                            for run in runs {
-                                let assignment =
-                                    build_work_assignment(storage.as_ref(), run, &template_json)
-                                        .await;
-                                if tx.send(Ok(assignment)).await.is_err() {
-                                    return;
-                                }
+                        Ok(mut runs) if !runs.is_empty() => {
+                            let run = runs.remove(0);
+                            if tx.is_closed() {
+                                let _ = storage
+                                    .flow_runs()
+                                    .apply_flow_run_state(ApplyFlowRunState {
+                                        flow_run_id: run.id,
+                                        expected_version: run.version,
+                                        state: RunState::scheduled(run.scheduled_start_time)
+                                            .with_message(
+                                                "requeued: worker stream closed before delivery",
+                                            ),
+                                        reason: Some(
+                                            "requeued: worker stream closed before delivery"
+                                                .to_string(),
+                                        ),
+                                    })
+                                    .await;
+                                work_hub.notify_pool(pool_id);
+                                break;
                             }
+                            let assignment =
+                                build_work_assignment(storage.as_ref(), run, &template_json).await;
+                            permit.send(Ok(assignment));
                             continue;
                         }
                         Ok(_) => {}
                         Err(err) => {
-                            let _ = tx.send(Err(map_err_to_status(err))).await;
+                            permit.send(Err(map_err_to_status(err)));
                             break;
                         }
                     }
                 }
 
+                drop(permit);
                 tokio::select! {
                     () = shutdown.cancelled() => break,
                     () = tx.closed() => break,

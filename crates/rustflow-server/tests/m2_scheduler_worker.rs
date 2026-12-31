@@ -171,6 +171,7 @@ async fn e2e_scheduler_idempotent_and_worker_executes_process() {
             poll_interval: Duration::from_secs(60),
             lookahead: ChronoDuration::seconds(25),
             max_runs_per_deployment: 5,
+            ..SchedulerConfig::default()
         },
     )
     .with_work_notifier(Arc::new(move |pool_id| notify_hub.notify_pool(pool_id)));
@@ -436,6 +437,7 @@ async fn e2e_scheduler_interval_and_rrule_without_explicit_anchor_do_not_drift_a
             poll_interval: Duration::from_secs(60),
             lookahead: ChronoDuration::seconds(60),
             max_runs_per_deployment: 5,
+            ..SchedulerConfig::default()
         },
     );
 

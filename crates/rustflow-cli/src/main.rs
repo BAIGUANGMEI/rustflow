@@ -52,6 +52,22 @@ channel_capacity = 4096
 [observability]
 log_level = "info"
 log_format = "pretty"
+
+[scheduler]
+poll_interval_secs = 5
+lookahead_secs = 60
+max_runs_per_deployment = 10
+default_catchup_window_secs = 300
+default_late_run_expiration_secs = 0
+
+[reaper]
+interval_secs = 5
+worker_stale_after_secs = 60
+startup_grace_secs = 60
+pending_timeout_secs = 120
+orphan_pending_action = "requeue"
+orphan_running_action = "crash"
+max_orphan_requeues = 3
 "#;
 
 #[derive(Debug, Parser)]
@@ -723,6 +739,10 @@ enum WorkerCommands {
         /// Default Kubernetes namespace when using `--driver kubernetes`.
         #[arg(long, default_value = "default")]
         namespace: String,
+
+        /// Seconds to wait for in-flight runs to finish on SIGTERM/Ctrl+C before cancelling them.
+        #[arg(long, env = "RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS", default_value_t = 30)]
+        drain_timeout_secs: u64,
     },
 }
 
@@ -835,6 +855,9 @@ async fn set_deployment_paused_with_client(
         "parameter_schema": dep["parameter_schema"],
         "concurrency_limit": dep["concurrency_limit"],
         "collision_strategy": dep["collision_strategy"],
+        "misfire_policy": dep["misfire_policy"],
+        "catchup_window_secs": dep["catchup_window_secs"],
+        "late_run_expiration_secs": dep["late_run_expiration_secs"],
         "entrypoint": dep["entrypoint"],
         "working_dir": dep["working_dir"],
         "pull_steps": dep["pull_steps"],
@@ -1006,6 +1029,9 @@ async fn run() -> Result<()> {
 
                 let storage = open_storage(&cfg.storage, true).await?;
                 let broker = open_broker(&cfg.messaging).await?;
+                let sched_cfg = rustflow_server::SchedulerConfig::from(&cfg.scheduler);
+                let mut reaper_cfg = rustflow_server::ReaperConfig::from(&cfg.reaper);
+                reaper_cfg.default_late_run_expiration = sched_cfg.default_late_run_expiration;
                 let state = ServerState::new(storage.clone())
                     .with_broker(broker.clone())
                     .with_role(cfg.server.role)
@@ -1013,7 +1039,9 @@ async fn run() -> Result<()> {
                     .with_scoped_keys(cfg.server.scoped_keys.clone())
                     .with_basic_auth(cfg.server.basic_auth.clone())
                     .with_secret_key(cfg.server.secret_key.clone())
-                    .with_allow_private_webhooks(cfg.server.allow_private_webhooks);
+                    .with_allow_private_webhooks(cfg.server.allow_private_webhooks)
+                    .with_scheduler_config(sched_cfg)
+                    .with_reaper_config(reaper_cfg);
 
                 let shutdown = CancellationToken::new();
                 let signal_token = shutdown.clone();
@@ -1065,6 +1093,7 @@ async fn run() -> Result<()> {
                 driver,
                 default_image,
                 namespace,
+                drain_timeout_secs,
             } => {
                 init_tracing(&ObservabilityConfig::default());
                 let infra_driver: Arc<dyn InfraDriver> = match driver.as_str() {
@@ -1111,6 +1140,7 @@ async fn run() -> Result<()> {
 
                 let mut worker_cfg = WorkerConfig::new(api_url, pool, name)
                     .with_api_key(api_key)
+                    .with_drain_timeout(std::time::Duration::from_secs(drain_timeout_secs))
                     .with_retry_startup(true);
                 worker_cfg.max_concurrent = max_concurrent.max(1);
                 let worker = RustflowWorker::new(worker_cfg, infra_driver);

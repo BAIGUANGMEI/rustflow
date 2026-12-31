@@ -16,10 +16,10 @@ use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use rustflow_core::{
     ActionSpec, CollisionStrategy, CreateFlowRun, DeploymentId, Event, EventFilter, EventId,
-    FlowId, FlowRunFilter, FlowRunId, Pagination, PullStep, RunKind, RunState, RustflowError,
-    Schedule, StateType, TriggerSpec, UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment,
-    UpsertFlow, UpsertVariable, UpsertWorkPool, UpsertWorkQueue, Variable, WorkPoolId, WorkQueueId,
-    merge_parameters, now_utc, validate_parameters,
+    FlowId, FlowRunFilter, FlowRunId, MisfirePolicy, Pagination, PullStep, RunKind, RunState,
+    RustflowError, Schedule, StateType, TriggerSpec, UpsertAutomation, UpsertConcurrencyLimit,
+    UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool, UpsertWorkQueue, Variable,
+    WorkPoolId, WorkQueueId, merge_parameters, now_utc, validate_parameters,
 };
 use rustflow_events::EventIngestor;
 use rustflow_messaging::EventBroker;
@@ -147,6 +147,10 @@ struct UpsertDeploymentRequest {
     concurrency_limit: Option<i64>,
     #[serde(default)]
     collision_strategy: CollisionStrategy,
+    #[serde(default)]
+    misfire_policy: MisfirePolicy,
+    catchup_window_secs: Option<i64>,
+    late_run_expiration_secs: Option<i64>,
     entrypoint: Option<String>,
     working_dir: Option<String>,
     #[serde(default)]
@@ -1026,6 +1030,9 @@ async fn upsert_deployment(
             parameter_schema: req.parameter_schema,
             concurrency_limit: req.concurrency_limit,
             collision_strategy: req.collision_strategy,
+            misfire_policy: req.misfire_policy,
+            catchup_window_secs: req.catchup_window_secs,
+            late_run_expiration_secs: req.late_run_expiration_secs,
             entrypoint: req.entrypoint.and_then(|s| {
                 let t = s.trim().to_string();
                 (!t.is_empty()).then_some(t)

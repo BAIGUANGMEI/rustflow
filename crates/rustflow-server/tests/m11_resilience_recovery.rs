@@ -1,0 +1,656 @@
+//! End-to-end resilience tests covering HTTP misfire/recovery policy persistence,
+//! outage catch-up + late-run expiration + orphan requeue, and worker graceful drain.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Duration as ChronoDuration;
+use http::{Method, Request, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use rustflow_core::{
+    CreateFlowRun, EventFilter, FlowRunId, MisfirePolicy, Pagination, RunState, Schedule,
+    StateType, UpsertDeployment, UpsertFlow, UpsertWorkPool, now_utc,
+};
+use rustflow_server::ServerState;
+use rustflow_services::{LeaseReaperService, ReaperConfig, SchedulerConfig, SchedulerService};
+use rustflow_storage::{SqliteStorage, StorageBackend};
+use rustflow_worker::{ProcessDriver, RustflowWorker, WorkerConfig};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+struct M11TestServer {
+    _temp_dir: TempDir,
+    addr: SocketAddr,
+    storage: Arc<dyn StorageBackend>,
+    work_hub: Arc<rustflow_server::WorkNotifyHub>,
+    shutdown: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl M11TestServer {
+    async fn start() -> Self {
+        let temp_dir = TempDir::new().expect("temp dir");
+        let db_path = temp_dir.path().join("rustflow_m11.db");
+        let storage: Arc<dyn StorageBackend> = Arc::new(
+            SqliteStorage::connect(&db_path, 4, 5_000, true)
+                .await
+                .expect("sqlite wal"),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let shutdown = CancellationToken::new();
+
+        let state = ServerState::new(storage.clone()).with_background_services(false);
+        let work_hub = state.work_hub.clone();
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            rustflow_server::serve(listener, state, task_shutdown)
+                .await
+                .expect("server exited cleanly");
+        });
+
+        Self {
+            _temp_dir: temp_dir,
+            addr,
+            storage,
+            work_hub,
+            shutdown,
+            task,
+        }
+    }
+
+    fn api_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    async fn http_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let stream = TcpStream::connect(self.addr).await.expect("tcp connect");
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = http1::handshake(io).await.expect("http1 handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let payload = body
+            .map(|v| Bytes::from(serde_json::to_vec(&v).expect("encode json")))
+            .unwrap_or_default();
+
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", self.addr.to_string());
+        if !payload.is_empty() {
+            builder = builder.header("content-type", "application/json");
+        }
+
+        let req = builder.body(Full::new(payload)).expect("build request");
+        let resp = sender.send_request(req).await.expect("send http request");
+        let status = resp.status();
+        let raw = resp
+            .into_body()
+            .collect()
+            .await
+            .expect("collect body")
+            .to_bytes();
+        let json: Value = serde_json::from_slice(&raw).expect("parse json response");
+        (status, json)
+    }
+
+    async fn stop(self) {
+        self.shutdown.cancel();
+        let _ = self.task.await;
+    }
+}
+
+fn sleep_command(ms: u64) -> Vec<String> {
+    if cfg!(windows) {
+        vec![
+            "powershell".to_string(),
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            format!("Start-Sleep -Milliseconds {ms}"),
+        ]
+    } else {
+        let secs = (ms as f64) / 1000.0;
+        vec!["sh".to_string(), "-c".to_string(), format!("sleep {secs}")]
+    }
+}
+
+#[tokio::test]
+async fn m11_deployment_http_roundtrips_resilience_fields_and_rejects_negative_windows() {
+    let srv = M11TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m11", "http-resilience"))
+        .await
+        .expect("flow");
+
+    let (status, body) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/deployments",
+            Some(json!({
+                "flow_id": flow.id.to_string(),
+                "name": "policy-dep",
+                "misfire_policy": "catch_up_all",
+                "catchup_window_secs": 900,
+                "late_run_expiration_secs": 1800,
+                "paused": false
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["deployment"]["misfire_policy"], json!("catch_up_all"));
+    assert_eq!(body["deployment"]["catchup_window_secs"], json!(900));
+    assert_eq!(body["deployment"]["late_run_expiration_secs"], json!(1800));
+
+    let (bad_st, _) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/deployments",
+            Some(json!({
+                "flow_id": flow.id.to_string(),
+                "name": "bad-window",
+                "catchup_window_secs": -10
+            })),
+        )
+        .await;
+    assert_eq!(bad_st, StatusCode::BAD_REQUEST);
+
+    let (bad_exp, _) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/deployments",
+            Some(json!({
+                "flow_id": flow.id.to_string(),
+                "name": "bad-exp",
+                "late_run_expiration_secs": -1
+            })),
+        )
+        .await;
+    assert_eq!(bad_exp, StatusCode::BAD_REQUEST);
+
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn m11_outage_catchup_late_expiration_and_orphan_requeue_picked_up_by_worker() {
+    let srv = M11TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m11", "outage-recovery"))
+        .await
+        .expect("flow");
+
+    let mut pool_cmd = UpsertWorkPool::new("m11-recovery-pool", "process");
+    pool_cmd.base_job_template = json!({ "command": sleep_command(50) });
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(pool_cmd)
+        .await
+        .expect("pool");
+
+    let dep_latest = srv
+        .storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            name: "dep-latest".to_string(),
+            schedule: Some(Schedule::Interval {
+                seconds: 60,
+                anchor_time: None,
+            }),
+            misfire_policy: MisfirePolicy::CatchUpLatest,
+            catchup_window_secs: Some(600),
+            ..UpsertDeployment::new(flow.id, "dep-latest")
+        })
+        .await
+        .expect("dep_latest");
+
+    srv.storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            name: "dep-all".to_string(),
+            schedule: Some(Schedule::Interval {
+                seconds: 60,
+                anchor_time: None,
+            }),
+            misfire_policy: MisfirePolicy::CatchUpAll,
+            catchup_window_secs: Some(600),
+            ..UpsertDeployment::new(flow.id, "dep-all")
+        })
+        .await
+        .expect("dep_all");
+
+    srv.storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            name: "dep-skip".to_string(),
+            schedule: Some(Schedule::Interval {
+                seconds: 60,
+                anchor_time: None,
+            }),
+            misfire_policy: MisfirePolicy::Skip,
+            catchup_window_secs: Some(600),
+            ..UpsertDeployment::new(flow.id, "dep-skip")
+        })
+        .await
+        .expect("dep_skip");
+
+    // Simulate a ~3m10s outage -> 3 missed points (+60, +120, +180).
+    let notify_hub = srv.work_hub.clone();
+    let scheduler = SchedulerService::new(
+        srv.storage.clone(),
+        SchedulerConfig {
+            poll_interval: Duration::from_secs(60),
+            lookahead: ChronoDuration::seconds(10),
+            max_runs_per_deployment: 10,
+            ..SchedulerConfig::default()
+        },
+    )
+    .with_work_notifier(Arc::new(move |pid| notify_hub.notify_pool(pid)));
+
+    let recover_at = dep_latest.created_at + ChronoDuration::seconds(190);
+    let summary = scheduler.tick(recover_at).await.expect("scheduler tick");
+    // dep-latest creates 1 (+180), dep-all creates 3 (+60, +120, +180), dep-skip creates 0.
+    assert_eq!(summary.runs_created, 4);
+
+    // Create an overdue scheduled run with short expiration and a stuck Pending run.
+    let dep_exp = srv
+        .storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            name: "dep-exp".to_string(),
+            late_run_expiration_secs: Some(30),
+            ..UpsertDeployment::new(flow.id, "dep-exp")
+        })
+        .await
+        .expect("dep_exp");
+    let now = now_utc();
+    let stale_sched = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: Some(dep_exp.id),
+            work_pool_id: None,
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "expired-sched".to_string(),
+            initial_state: RunState::scheduled(Some(now - ChronoDuration::seconds(120))),
+            parameters: json!({}),
+            idempotency_key: None,
+        })
+        .await
+        .expect("stale sched");
+
+    let stale_time = now - ChronoDuration::seconds(120);
+    let dead_worker = srv
+        .storage
+        .workers()
+        .register_worker(
+            rustflow_core::RegisterWorker::new(pool.id, "w-dead-e2e"),
+            stale_time,
+        )
+        .await
+        .expect("register dead worker");
+
+    let stuck_pending = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: None,
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "stuck-pending-e2e".to_string(),
+            initial_state: RunState::scheduled(Some(stale_time)),
+            parameters: json!({}),
+            idempotency_key: None,
+        })
+        .await
+        .expect("stuck pending");
+    let claimed = srv
+        .storage
+        .flow_runs()
+        .claim_pending_flow_runs_for_worker(pool.id, Some(dead_worker.id), 1, stale_time)
+        .await
+        .expect("claim by dead worker");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, stuck_pending.id);
+
+    let reaper_hub = srv.work_hub.clone();
+    let reaper = LeaseReaperService::new(
+        srv.storage.clone(),
+        ReaperConfig {
+            pending_timeout: ChronoDuration::seconds(30),
+            ..ReaperConfig::default()
+        },
+    )
+    .with_work_notifier(Arc::new(move |pid| reaper_hub.notify_pool(pid)));
+
+    let reap_summary = reaper.tick(now).await.expect("reap");
+    assert_eq!(reap_summary.expired_scheduled_runs, 1);
+    assert_eq!(reap_summary.workers_marked_offline, 1);
+    assert_eq!(reap_summary.orphan_runs_requeued, 1);
+    assert_eq!(
+        srv.storage
+            .flow_runs()
+            .get_flow_run(stale_sched.id)
+            .await
+            .unwrap()
+            .state_type,
+        StateType::Cancelled
+    );
+    assert_eq!(
+        srv.storage
+            .flow_runs()
+            .get_flow_run(stuck_pending.id)
+            .await
+            .unwrap()
+            .state_type,
+        StateType::Scheduled
+    );
+
+    // Start a real worker; it must pick up and execute the requeued run (reporting process_exited).
+    let worker_shutdown = CancellationToken::new();
+    let worker = RustflowWorker::new(
+        WorkerConfig::new(srv.api_url(), "m11-recovery-pool", "w-recover")
+            .with_drain_timeout(Duration::from_secs(5)),
+        Arc::new(ProcessDriver),
+    );
+    let worker_task = tokio::spawn(worker.run(worker_shutdown.clone()));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = srv
+            .storage
+            .events()
+            .list_events(
+                &EventFilter {
+                    name_prefix: Some("rustflow.worker.process_exited".to_string()),
+                    resource_id: Some(stuck_pending.id.to_string()),
+                    ..Default::default()
+                },
+                Pagination::new(10, 0),
+            )
+            .await
+            .expect("list events");
+        if !events.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker did not execute requeued run in time"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    worker_shutdown.cancel();
+    let _ = worker_task.await;
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn m11_worker_graceful_drain_finishes_inflight_and_skips_new_work() {
+    let srv = M11TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m11", "drain-clean"))
+        .await
+        .expect("flow");
+    let mut pool_cmd = UpsertWorkPool::new("m11-drain-pool", "process");
+    pool_cmd.base_job_template = json!({ "command": sleep_command(500) });
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(pool_cmd)
+        .await
+        .expect("pool");
+
+    let run1 = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: None,
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "drain-run-1".to_string(),
+            initial_state: RunState::scheduled(Some(now_utc())),
+            parameters: json!({}),
+            idempotency_key: None,
+        })
+        .await
+        .expect("run1");
+
+    let worker_shutdown = CancellationToken::new();
+    let worker = RustflowWorker::new(
+        WorkerConfig::new(srv.api_url(), "m11-drain-pool", "w-drain")
+            .with_drain_timeout(Duration::from_secs(5)),
+        Arc::new(ProcessDriver),
+    );
+    let worker_task = tokio::spawn(worker.run(worker_shutdown.clone()));
+
+    // Wait until run1 has started executing on the worker.
+    let start_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = srv
+            .storage
+            .events()
+            .list_events(
+                &EventFilter {
+                    name_prefix: Some("rustflow.worker.process_started".to_string()),
+                    resource_id: Some(run1.id.to_string()),
+                    ..Default::default()
+                },
+                Pagination::new(5, 0),
+            )
+            .await
+            .expect("list started");
+        if !events.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < start_deadline,
+            "run1 did not start in time"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Trigger graceful shutdown while run1 is running, then enqueue run2.
+    worker_shutdown.cancel();
+    let run2 = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: None,
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "drain-run-2".to_string(),
+            initial_state: RunState::scheduled(Some(now_utc())),
+            parameters: json!({}),
+            idempotency_key: None,
+        })
+        .await
+        .expect("run2");
+    srv.work_hub.notify_pool(pool.id);
+
+    tokio::time::timeout(Duration::from_secs(6), worker_task)
+        .await
+        .expect("worker exited cleanly within drain timeout")
+        .expect("worker join ok")
+        .expect("worker ok");
+
+    let exited = srv
+        .storage
+        .events()
+        .list_events(
+            &EventFilter {
+                name_prefix: Some("rustflow.worker.process_exited".to_string()),
+                resource_id: Some(run1.id.to_string()),
+                ..Default::default()
+            },
+            Pagination::new(5, 0),
+        )
+        .await
+        .expect("list exited");
+    assert_eq!(
+        exited.len(),
+        1,
+        "expected run1 to finish cleanly during drain"
+    );
+    assert_ne!(
+        srv.storage
+            .flow_runs()
+            .get_flow_run(run1.id)
+            .await
+            .unwrap()
+            .state_type,
+        StateType::Crashed
+    );
+    assert_eq!(
+        srv.storage
+            .flow_runs()
+            .get_flow_run(run2.id)
+            .await
+            .unwrap()
+            .state_type,
+        StateType::Scheduled,
+        "draining worker must not claim run2"
+    );
+
+    let workers = srv
+        .storage
+        .workers()
+        .list_workers_by_pool(pool.id)
+        .await
+        .unwrap();
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0].status, "offline");
+
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn m11_worker_drain_timeout_cancels_inflight_and_marks_crashed() {
+    let srv = M11TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m11", "drain-timeout"))
+        .await
+        .expect("flow");
+    let mut pool_cmd = UpsertWorkPool::new("m11-timeout-pool", "process");
+    pool_cmd.base_job_template = json!({ "command": sleep_command(30_000) });
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(pool_cmd)
+        .await
+        .expect("pool");
+
+    let run = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: None,
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "slow-run".to_string(),
+            initial_state: RunState::scheduled(Some(now_utc())),
+            parameters: json!({}),
+            idempotency_key: None,
+        })
+        .await
+        .expect("run");
+    let run_id: FlowRunId = run.id;
+
+    let worker_shutdown = CancellationToken::new();
+    let worker = RustflowWorker::new(
+        WorkerConfig::new(srv.api_url(), "m11-timeout-pool", "w-timeout")
+            .with_drain_timeout(Duration::from_millis(150)),
+        Arc::new(ProcessDriver),
+    );
+    let worker_task = tokio::spawn(worker.run(worker_shutdown.clone()));
+
+    let start_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = srv
+            .storage
+            .events()
+            .list_events(
+                &EventFilter {
+                    name_prefix: Some("rustflow.worker.process_started".to_string()),
+                    resource_id: Some(run_id.to_string()),
+                    ..Default::default()
+                },
+                Pagination::new(5, 0),
+            )
+            .await
+            .expect("list started");
+        if !events.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < start_deadline,
+            "slow run did not start in time"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    worker_shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(4), worker_task)
+        .await
+        .expect("worker must exit promptly after drain timeout")
+        .expect("worker join ok")
+        .expect("worker ok");
+
+    let after = srv.storage.flow_runs().get_flow_run(run_id).await.unwrap();
+    assert_eq!(after.state_type, StateType::Crashed);
+
+    let workers = srv
+        .storage
+        .workers()
+        .list_workers_by_pool(pool.id)
+        .await
+        .unwrap();
+    assert_eq!(workers[0].status, "offline");
+
+    srv.stop().await;
+}

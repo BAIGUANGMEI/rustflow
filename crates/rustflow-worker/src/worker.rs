@@ -29,6 +29,7 @@ pub struct WorkerConfig {
     pub api_key: Option<String>,
     pub max_concurrent: usize,
     pub reconnect_delay: Duration,
+    pub drain_timeout: Duration,
     pub retry_startup: bool,
 }
 
@@ -41,6 +42,7 @@ impl fmt::Debug for WorkerConfig {
             .field("api_key", &self.api_key.as_deref().map(|_| "[REDACTED]"))
             .field("max_concurrent", &self.max_concurrent)
             .field("reconnect_delay", &self.reconnect_delay)
+            .field("drain_timeout", &self.drain_timeout)
             .field("retry_startup", &self.retry_startup)
             .finish()
     }
@@ -64,6 +66,7 @@ impl WorkerConfig {
             api_key,
             max_concurrent: 4,
             reconnect_delay: Duration::from_secs(2),
+            drain_timeout: Duration::from_secs(30),
             retry_startup: false,
         }
     }
@@ -73,6 +76,12 @@ impl WorkerConfig {
         self.api_key = api_key
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        self
+    }
+
+    #[must_use]
+    pub fn with_drain_timeout(mut self, drain_timeout: Duration) -> Self {
+        self.drain_timeout = drain_timeout;
         self
     }
 
@@ -196,7 +205,11 @@ impl RustflowWorker {
             "rustflow worker registered"
         );
 
-        let hb_cancel = shutdown.child_token();
+        let hb_stop = CancellationToken::new();
+        let hb_cancel = hb_stop.clone();
+        let draining = Arc::new(AtomicBool::new(false));
+        let hb_draining = draining.clone();
+        let jobs_cancel = CancellationToken::new();
         let hb_active = active_runs.clone();
         let hb_worker_id = worker_id.clone();
         let hb_auth = auth_header.clone();
@@ -208,9 +221,14 @@ impl RustflowWorker {
                 tokio::select! {
                     () = hb_cancel.cancelled() => break,
                     _ = ticker.tick() => {
+                        let status = if hb_draining.load(Ordering::SeqCst) {
+                            "draining"
+                        } else {
+                            "online"
+                        };
                         let req = v1::HeartbeatRequest {
                             worker_id: hb_worker_id.clone(),
-                            status: "online".to_string(),
+                            status: status.to_string(),
                             active_runs: hb_active.load(Ordering::SeqCst),
                         };
                         if let Err(err) = hb_client.heartbeat(auth_req(req, hb_auth.as_ref())).await {
@@ -278,7 +296,7 @@ impl RustflowWorker {
                             let w_id = worker_id.clone();
                             let task_channel = channel.clone();
                             let task_active = active_runs.clone();
-                            let job_cancel = shutdown.child_token();
+                            let job_cancel = jobs_cancel.child_token();
 
                             job_tasks.spawn(async move {
                                 let _permit = permit;
@@ -319,8 +337,69 @@ impl RustflowWorker {
             }
         }
 
-        while job_tasks.join_next().await.is_some() {}
+        draining.store(true, Ordering::SeqCst);
+        let remaining_active = active_runs.load(Ordering::SeqCst);
+        if remaining_active > 0 || !job_tasks.is_empty() {
+            tracing::info!(
+                %worker_id,
+                active_runs = remaining_active,
+                drain_timeout_secs = self.config.drain_timeout.as_secs_f64(),
+                "worker entering draining mode"
+            );
+            let mut drain_hb_client = WorkerServiceClient::new(channel.clone());
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                drain_hb_client.heartbeat(auth_req(
+                    v1::HeartbeatRequest {
+                        worker_id: worker_id.clone(),
+                        status: "draining".to_string(),
+                        active_runs: remaining_active,
+                    },
+                    auth_header.as_ref(),
+                )),
+            )
+            .await;
+
+            if self.config.drain_timeout.is_zero() {
+                jobs_cancel.cancel();
+                while job_tasks.join_next().await.is_some() {}
+            } else {
+                let drain_res = tokio::time::timeout(self.config.drain_timeout, async {
+                    while job_tasks.join_next().await.is_some() {}
+                })
+                .await;
+                match drain_res {
+                    Ok(()) => {
+                        tracing::info!(%worker_id, "all in-flight runs drained cleanly");
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            %worker_id,
+                            "drain timeout elapsed; cancelling remaining in-flight runs"
+                        );
+                        jobs_cancel.cancel();
+                        while job_tasks.join_next().await.is_some() {}
+                    }
+                }
+            }
+        }
+
+        hb_stop.cancel();
         let _ = hb_handle.await;
+
+        let mut final_hb_client = WorkerServiceClient::new(channel);
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            final_hb_client.heartbeat(auth_req(
+                v1::HeartbeatRequest {
+                    worker_id,
+                    status: "offline".to_string(),
+                    active_runs: 0,
+                },
+                auth_header.as_ref(),
+            )),
+        )
+        .await;
         Ok(())
     }
 }
