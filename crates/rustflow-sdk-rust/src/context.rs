@@ -322,7 +322,10 @@ impl FlowContext {
                         .propose_task_run_state(task_run_id, version, state, None)
                         .await?;
                     return match decision {
-                        TransitionDecision::Abort { reason } => Err(SdkError::Aborted(reason)),
+                        TransitionDecision::Abort { reason }
+                        | TransitionDecision::Reject { reason, .. } => {
+                            Err(SdkError::Aborted(reason))
+                        }
                         _ => Ok(TaskOutcome::Executed(value)),
                     };
                 }

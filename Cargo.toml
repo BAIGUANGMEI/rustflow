@@ -69,7 +69,7 @@ http = "1.6"
 http-body-util = "0.1"
 hyper = { version = "1.13", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-tonic = "0.14"
+tonic = { version = "0.14", features = ["tls-ring", "tls-webpki-roots"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 prost = "0.14"

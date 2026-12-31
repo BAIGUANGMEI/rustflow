@@ -1,9 +1,10 @@
 //! Client configuration for `rustflow-sdk-core`.
 
+use std::fmt;
 use std::time::Duration;
 
 /// Configuration controlling gRPC transport, transient retries, and log batching.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ClientConfig {
     pub endpoint: String,
     pub api_key: Option<String>,
@@ -15,6 +16,26 @@ pub struct ClientConfig {
     pub log_batch_size: usize,
     pub log_flush_interval: Duration,
     pub log_channel_capacity: usize,
+}
+
+impl fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientConfig")
+            .field("endpoint", &self.endpoint)
+            .field(
+                "api_key",
+                &self.api_key.as_deref().map(|_| "[REDACTED]"),
+            )
+            .field("connect_timeout", &self.connect_timeout)
+            .field("request_timeout", &self.request_timeout)
+            .field("max_retries", &self.max_retries)
+            .field("initial_backoff", &self.initial_backoff)
+            .field("max_backoff", &self.max_backoff)
+            .field("log_batch_size", &self.log_batch_size)
+            .field("log_flush_interval", &self.log_flush_interval)
+            .field("log_channel_capacity", &self.log_channel_capacity)
+            .finish()
+    }
 }
 
 impl ClientConfig {

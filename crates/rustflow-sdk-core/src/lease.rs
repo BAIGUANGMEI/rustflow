@@ -15,6 +15,7 @@ pub struct LeaseGuard {
     lease_id: LeaseId,
     cancel: CancellationToken,
     handle: Option<JoinHandle<()>>,
+    released: bool,
 }
 
 impl LeaseGuard {
@@ -46,6 +47,7 @@ impl LeaseGuard {
             lease_id,
             cancel,
             handle: Some(handle),
+            released: false,
         }
     }
 
@@ -56,6 +58,7 @@ impl LeaseGuard {
 
     /// Cancels background renewal and releases the lease on the server.
     pub async fn release(mut self) -> Result<bool> {
+        self.released = true;
         self.cancel.cancel();
         if let Some(handle) = self.handle.take() {
             let _ = handle.await;
@@ -67,5 +70,16 @@ impl LeaseGuard {
 impl Drop for LeaseGuard {
     fn drop(&mut self) {
         self.cancel.cancel();
+        if !self.released
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let client = self.client.clone();
+            let lease_id = self.lease_id;
+            handle.spawn(async move {
+                if let Err(err) = client.release_lease(lease_id).await {
+                    tracing::debug!(%lease_id, error = %err, "best-effort lease release on drop failed");
+                }
+            });
+        }
     }
 }

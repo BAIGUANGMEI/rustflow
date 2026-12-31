@@ -78,16 +78,33 @@ impl FlowRunner {
                 }
             }
         });
+        struct SignalAbortGuard(Option<tokio::task::JoinHandle<()>>);
+        impl Drop for SignalAbortGuard {
+            fn drop(&mut self) {
+                if let Some(handle) = self.0.take() {
+                    handle.abort();
+                }
+            }
+        }
+        let signal_guard = SignalAbortGuard(Some(signal_task));
 
-        let (start_decision, running_version) = client
+        let (start_decision, running_version) = match client
             .propose_flow_run_state(flow_run_id, version, RunState::running(), None)
-            .await?;
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                drop(signal_guard);
+                let _ = log_batcher.flush_and_close().await;
+                return Err(SdkError::from(err));
+            }
+        };
         match start_decision {
             TransitionDecision::Accept { .. } => {
                 version = running_version;
             }
             TransitionDecision::Abort { reason } => {
-                signal_task.abort();
+                drop(signal_guard);
                 let _ = log_batcher.flush_and_close().await;
                 return Err(SdkError::Aborted(reason));
             }
@@ -108,13 +125,50 @@ impl FlowRunner {
 
         let final_result = match outcome {
             Ok(output) if !cancel_token.is_cancelled() => {
-                let _ = client
+                match client
                     .propose_flow_run_state(flow_run_id, version, RunState::completed(), None)
-                    .await;
-                Ok(FlowExecution {
-                    flow_run_id,
-                    output,
-                })
+                    .await
+                {
+                    Ok((TransitionDecision::Accept { .. }, _)) => Ok(FlowExecution {
+                        flow_run_id,
+                        output,
+                    }),
+                    Ok((TransitionDecision::Abort { reason }, _))
+                    | Ok((TransitionDecision::Reject { reason, .. }, _)) => {
+                        if let Ok(latest) = client.get_flow_run(flow_run_id).await
+                            && is_cancelling_or_cancelled(&latest)
+                        {
+                            finalize_terminal_state(
+                                client,
+                                flow_run_id,
+                                RunState::cancelled().with_message("cancelled during execution"),
+                            )
+                            .await;
+                            Err(SdkError::Cancelled(reason))
+                        } else {
+                            Err(SdkError::Aborted(reason))
+                        }
+                    }
+                    Ok((other, _)) => Err(SdkError::Aborted(format!(
+                        "unexpected completion decision: {other:?}"
+                    ))),
+                    Err(err @ RustflowError::Conflict(_)) => {
+                        if let Ok(latest) = client.get_flow_run(flow_run_id).await
+                            && is_cancelling_or_cancelled(&latest)
+                        {
+                            finalize_terminal_state(
+                                client,
+                                flow_run_id,
+                                RunState::cancelled().with_message("cancelled during execution"),
+                            )
+                            .await;
+                            Err(SdkError::Cancelled("flow run cancelled".to_string()))
+                        } else {
+                            Err(SdkError::from(err))
+                        }
+                    }
+                    Err(err) => Err(SdkError::from(err)),
+                }
             }
             Ok(_) => {
                 finalize_terminal_state(
@@ -151,13 +205,21 @@ impl FlowRunner {
             }
         };
 
-        signal_task.abort();
+        drop(signal_guard);
         if let Err(err) = log_batcher.flush_and_close().await {
             tracing::warn!(%flow_run_id, error = %err, "failed to flush flow logs on exit");
         }
 
         final_result
     }
+}
+
+fn is_cancelling_or_cancelled(run: &v1::FlowRunMessage) -> bool {
+    run.state
+        .as_ref()
+        .and_then(|s| v1::StateType::try_from(s.state_type).ok())
+        .and_then(|s| StateType::try_from(s).ok())
+        .is_some_and(|st| matches!(st, StateType::Cancelling | StateType::Cancelled))
 }
 
 async fn finalize_terminal_state(

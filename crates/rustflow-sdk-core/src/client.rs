@@ -11,7 +11,8 @@ use rustflow_proto::convert::datetime_to_proto;
 use rustflow_proto::v1;
 use rustflow_proto::v1::orchestration_service_client::OrchestrationServiceClient;
 use rustflow_proto::v1::worker_service_client::WorkerServiceClient;
-use tonic::transport::{Channel, Endpoint};
+use tonic::metadata::{Ascii, MetadataValue};
+use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 use tonic::{Code, Request, Status, Streaming};
 
 use crate::config::ClientConfig;
@@ -21,6 +22,7 @@ use crate::config::ClientConfig;
 pub struct RustflowClient {
     config: ClientConfig,
     channel: Channel,
+    auth_header: Option<MetadataValue<Ascii>>,
 }
 
 fn map_status(status: Status) -> RustflowError {
@@ -42,29 +44,59 @@ fn map_status(status: Status) -> RustflowError {
     }
 }
 
-fn is_transient(status: &Status) -> bool {
-    matches!(status.code(), Code::Unavailable | Code::DeadlineExceeded)
+fn is_transient(status: &Status, retry_deadline_exceeded: bool) -> bool {
+    status.code() == Code::Unavailable
+        || (retry_deadline_exceeded && status.code() == Code::DeadlineExceeded)
 }
 
 impl RustflowClient {
-    /// Connects to a `rustflow` server endpoint (`http://host:port`).
+    /// Connects to a `rustflow` server endpoint (`http://host:port` or `https://host:port`).
     pub async fn connect(config: ClientConfig) -> Result<Self> {
-        let endpoint = Endpoint::from_shared(config.endpoint.clone())
+        let auth_header = match config.api_key.as_deref() {
+            Some(key) => {
+                let parsed: MetadataValue<Ascii> = format!("Bearer {key}")
+                    .parse()
+                    .map_err(|err| RustflowError::Config(format!("invalid api_key header: {err}")))?;
+                Some(parsed)
+            }
+            None => None,
+        };
+
+        let mut endpoint = Endpoint::from_shared(config.endpoint.clone())
             .map_err(|err| RustflowError::Config(format!("invalid endpoint URL: {err}")))?
             .connect_timeout(config.connect_timeout)
             .timeout(config.request_timeout);
+
+        if config.endpoint.trim_start().starts_with("https://") {
+            endpoint = endpoint
+                .tls_config(ClientTlsConfig::new().with_enabled_roots())
+                .map_err(|err| RustflowError::Config(format!("failed to configure TLS: {err}")))?;
+        }
 
         let channel = endpoint.connect().await.map_err(|err| {
             RustflowError::Internal(format!("failed to connect to server: {err}"))
         })?;
 
-        Ok(Self { config, channel })
+        Ok(Self {
+            config,
+            channel,
+            auth_header,
+        })
     }
 
     /// Returns the client configuration.
     #[must_use]
     pub fn config(&self) -> &ClientConfig {
         &self.config
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_channel(config: ClientConfig, channel: Channel) -> Self {
+        Self {
+            config,
+            channel,
+            auth_header: None,
+        }
     }
 
     fn service_client(&self) -> OrchestrationServiceClient<Channel> {
@@ -77,15 +109,25 @@ impl RustflowClient {
 
     fn auth_request<T>(&self, payload: T) -> Request<T> {
         let mut req = Request::new(payload);
-        if let Some(ref key) = self.config.api_key
-            && let Ok(val) = format!("Bearer {key}").parse()
-        {
-            req.metadata_mut().insert("authorization", val);
+        if let Some(ref val) = self.auth_header {
+            req.metadata_mut().insert("authorization", val.clone());
         }
         req
     }
 
     async fn with_retry<T, F, Fut>(&self, mut op: F) -> Result<T>
+    where
+        F: FnMut(OrchestrationServiceClient<Channel>) -> Fut,
+        Fut: Future<Output = std::result::Result<T, Status>>,
+    {
+        self.with_retry_policy(true, |c| op(c)).await
+    }
+
+    async fn with_retry_policy<T, F, Fut>(
+        &self,
+        retry_deadline_exceeded: bool,
+        mut op: F,
+    ) -> Result<T>
     where
         F: FnMut(OrchestrationServiceClient<Channel>) -> Fut,
         Fut: Future<Output = std::result::Result<T, Status>>,
@@ -96,7 +138,10 @@ impl RustflowClient {
         loop {
             match op(self.service_client()).await {
                 Ok(val) => return Ok(val),
-                Err(status) if is_transient(&status) && attempt < self.config.max_retries => {
+                Err(status)
+                    if is_transient(&status, retry_deadline_exceeded)
+                        && attempt < self.config.max_retries =>
+                {
                     attempt += 1;
                     tokio::time::sleep(backoff).await;
                     backoff = backoff.saturating_mul(2).min(self.config.max_backoff);
@@ -131,8 +176,9 @@ impl RustflowClient {
         &self,
         req: v1::CreateFlowRunRequest,
     ) -> Result<v1::FlowRunMessage> {
+        let retry_deadline = req.idempotency_key.is_some();
         let resp = self
-            .with_retry(|mut c| {
+            .with_retry_policy(retry_deadline, |mut c| {
                 let req = self.auth_request(req.clone());
                 async move { c.create_flow_run(req).await }
             })
@@ -171,7 +217,7 @@ impl RustflowClient {
         req: v1::CreateTaskRunRequest,
     ) -> Result<v1::TaskRunMessage> {
         let resp = self
-            .with_retry(|mut c| {
+            .with_retry_policy(false, |mut c| {
                 let req = self.auth_request(req.clone());
                 async move { c.create_task_run(req).await }
             })
@@ -247,7 +293,7 @@ impl RustflowClient {
             ttl_ms: i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX),
         };
         let resp = self
-            .with_retry(|mut c| {
+            .with_retry_policy(false, |mut c| {
                 let req = self.auth_request(req.clone());
                 async move { c.acquire_concurrency_lease(req).await }
             })
@@ -403,5 +449,44 @@ impl RustflowClient {
             .await
             .map_err(map_status)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn client_config_debug_redacts_api_key() {
+        let cfg = ClientConfig::new("http://127.0.0.1:4200")
+            .with_api_key(Some("super-secret-token".to_string()));
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("super-secret-token"), "{dbg}");
+        assert!(dbg.contains("[REDACTED]"), "{dbg}");
+    }
+
+    #[tokio::test]
+    async fn connect_rejects_invalid_api_key_header_and_https_plaintext_listener() {
+        let bad = ClientConfig::new("http://127.0.0.1:4200")
+            .with_api_key(Some("bad\nkey".to_string()));
+        assert!(matches!(
+            RustflowClient::connect(bad).await,
+            Err(RustflowError::Config(_))
+        ));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accept = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        let tls_cfg = ClientConfig::new(format!("https://{addr}"))
+            .with_api_key(Some("tok".to_string()));
+        let err = RustflowClient::connect(tls_cfg).await.unwrap_err();
+        assert!(
+            matches!(err, RustflowError::Internal(_)),
+            "expected TLS handshake error, got {err:?}"
+        );
+        let _ = accept.await;
     }
 }
