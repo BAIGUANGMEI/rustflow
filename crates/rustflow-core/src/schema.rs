@@ -79,7 +79,9 @@ fn validate_node(
         return;
     }
     if ctx.remaining_steps == 0 {
-        errors.push(format!("{path}: schema validation complexity limit exceeded"));
+        errors.push(format!(
+            "{path}: schema validation complexity limit exceeded"
+        ));
         return;
     }
     ctx.remaining_steps -= 1;

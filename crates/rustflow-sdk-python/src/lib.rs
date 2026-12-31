@@ -43,11 +43,7 @@ struct NativeLeaseGuard {
 #[pymethods]
 impl NativeLeaseGuard {
     fn release(&self, py: Python<'_>) -> PyResult<bool> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
         let Some(guard) = guard else {
             return Ok(false);
         };
@@ -292,7 +288,13 @@ impl NativeFlowSession {
         };
         let guard = self.log_sender.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref sender) = *guard {
-            sender.emit(Some(self.flow_run_id), parsed_task, level, logger_name, message);
+            sender.emit(
+                Some(self.flow_run_id),
+                parsed_task,
+                level,
+                logger_name,
+                message,
+            );
         }
         Ok(())
     }

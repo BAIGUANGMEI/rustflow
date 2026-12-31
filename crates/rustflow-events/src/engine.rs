@@ -228,9 +228,7 @@ impl AutomationEngine {
             if let Some((old_key, _)) = active_keys.remove(&map_key) {
                 delay_queue.remove(&old_key);
             }
-            let remaining = (bucket.window_end - now)
-                .to_std()
-                .unwrap_or(Duration::ZERO);
+            let remaining = (bucket.window_end - now).to_std().unwrap_or(Duration::ZERO);
             let dq_key = delay_queue.insert(map_key.clone(), remaining);
             active_keys.insert(map_key, (dq_key, bucket.window_end));
             count += 1;
@@ -265,9 +263,7 @@ impl AutomationEngine {
             if let Some((old_key, _)) = active_keys.remove(&map_key) {
                 delay_queue.remove(&old_key);
             }
-            let remaining = (bucket.window_end - now)
-                .to_std()
-                .unwrap_or(Duration::ZERO);
+            let remaining = (bucket.window_end - now).to_std().unwrap_or(Duration::ZERO);
             let dq_key = delay_queue.insert(map_key.clone(), remaining);
             active_keys.insert(map_key, (dq_key, bucket.window_end));
             count += 1;

@@ -53,7 +53,9 @@ pub fn generate_api_key() -> rustflow_core::Result<(String, String)> {
     let rng = SystemRandom::new();
     let mut bytes = [0u8; 24];
     rng.fill(&mut bytes).map_err(|_| {
-        rustflow_core::RustflowError::Internal("failed to generate random API key bytes".to_string())
+        rustflow_core::RustflowError::Internal(
+            "failed to generate random API key bytes".to_string(),
+        )
     })?;
     let raw = format!("rf_{}", hex_encode(&bytes));
     let prefix = raw.chars().take(11).collect();

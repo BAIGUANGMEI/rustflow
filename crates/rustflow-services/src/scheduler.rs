@@ -508,7 +508,8 @@ impl SchedulerService {
 
         // Step 3: Process due Scheduled runs (including lookahead-created runs whose
         // scheduled_start_time passed between scheduler ticks) independent of MisfirePolicy.
-        let due_limit = u32::try_from(self.config.max_runs_per_deployment.max(1)).unwrap_or(u32::MAX);
+        let due_limit =
+            u32::try_from(self.config.max_runs_per_deployment.max(1)).unwrap_or(u32::MAX);
         let due_runs = self
             .storage
             .flow_runs()

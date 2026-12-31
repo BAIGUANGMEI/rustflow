@@ -311,8 +311,7 @@ impl AutomationRepo for SqliteStorage {
         let auto_id_str = encode_uuid(automation_id.into_uuid());
         let now_us = encode_ts(now);
         let end_us = encode_ts(window_end);
-        let cutoff_us =
-            encode_ts(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
+        let cutoff_us = encode_ts(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
 
         let dedup_res = sqlx::query(
             "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at) VALUES (?1, ?2, ?3) ON CONFLICT (automation_id, event_id) DO NOTHING",
@@ -392,8 +391,7 @@ impl AutomationRepo for SqliteStorage {
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
         let auto_id_str = encode_uuid(automation_id.into_uuid());
         let now_us = encode_ts(now);
-        let cutoff_us =
-            encode_ts(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
+        let cutoff_us = encode_ts(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
         let res = sqlx::query(
             "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at) VALUES (?1, ?2, ?3) ON CONFLICT (automation_id, event_id) DO NOTHING",
         )

@@ -771,11 +771,12 @@ impl FlowRunRepo for PostgresStorage {
                         .map_err(map_pg_err)?;
                     if let Some(cap) = qr.and_then(|r| r.get::<Option<i64>, _>("concurrency_limit"))
                     {
-                        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-                            .bind(advisory_lock_key(QUEUE_LOCK_DOMAIN, q))
-                            .fetch_one(&mut *tx)
-                            .await
-                            .map_err(map_pg_err)?;
+                        let locked: bool =
+                            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+                                .bind(advisory_lock_key(QUEUE_LOCK_DOMAIN, q))
+                                .fetch_one(&mut *tx)
+                                .await
+                                .map_err(map_pg_err)?;
                         if !locked {
                             skipped_in_page += 1;
                             continue;
@@ -802,11 +803,12 @@ impl FlowRunRepo for PostgresStorage {
                         .map_err(map_pg_err)?;
                     if let Some(cap) = dr.and_then(|r| r.get::<Option<i64>, _>("concurrency_limit"))
                     {
-                        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-                            .bind(advisory_lock_key(DEPLOYMENT_LOCK_DOMAIN, d))
-                            .fetch_one(&mut *tx)
-                            .await
-                            .map_err(map_pg_err)?;
+                        let locked: bool =
+                            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+                                .bind(advisory_lock_key(DEPLOYMENT_LOCK_DOMAIN, d))
+                                .fetch_one(&mut *tx)
+                                .await
+                                .map_err(map_pg_err)?;
                         if !locked {
                             skipped_in_page += 1;
                             continue;

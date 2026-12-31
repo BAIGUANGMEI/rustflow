@@ -367,7 +367,12 @@ mod tests {
         assert_eq!(pending.len(), 123);
         let first = rx.try_recv().expect("flushed capped line");
         assert_eq!(first.line.len(), MAX_LINE_BYTES);
-        flush_pending_line(&mut pending, LogStream::Stdout, Some(&tx), &mut dropped_lines);
+        flush_pending_line(
+            &mut pending,
+            LogStream::Stdout,
+            Some(&tx),
+            &mut dropped_lines,
+        );
         assert_eq!(dropped_lines, 0);
         let second = rx.try_recv().expect("flushed remainder");
         assert_eq!(second.line.len(), 123);

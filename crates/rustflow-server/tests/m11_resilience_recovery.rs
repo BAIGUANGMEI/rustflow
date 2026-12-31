@@ -1449,7 +1449,12 @@ async fn batch_a_first_key_guards_masked_secrets_cancel_old_and_backfill_idempot
         )
         .await;
     assert_eq!(st_run, StatusCode::CREATED);
-    let after_pending = srv.storage.flow_runs().get_flow_run(pending_run.id).await.unwrap();
+    let after_pending = srv
+        .storage
+        .flow_runs()
+        .get_flow_run(pending_run.id)
+        .await
+        .unwrap();
     assert_eq!(after_pending.state_type, StateType::Cancelling);
 
     // 4. Backfill idempotency hit does not duplicate flow_runs_created metric or events.
@@ -1464,7 +1469,9 @@ async fn batch_a_first_key_guards_masked_secrets_cancel_old_and_backfill_idempot
         .await;
     assert_eq!(bf1, StatusCode::CREATED);
     let (_, stats1) = srv.http_json(Method::GET, "/api/v1/stats", None).await;
-    let count1 = stats1["metrics"]["flow_runs_created_total"].as_u64().unwrap_or(0);
+    let count1 = stats1["metrics"]["flow_runs_created_total"]
+        .as_u64()
+        .unwrap_or(0);
     let (bf2, _) = srv
         .http_json(
             Method::POST,
@@ -1474,8 +1481,13 @@ async fn batch_a_first_key_guards_masked_secrets_cancel_old_and_backfill_idempot
         .await;
     assert_eq!(bf2, StatusCode::CREATED);
     let (_, stats2) = srv.http_json(Method::GET, "/api/v1/stats", None).await;
-    let count2 = stats2["metrics"]["flow_runs_created_total"].as_u64().unwrap_or(0);
-    assert_eq!(count1, count2, "idempotent backfill must not double-count created metric");
+    let count2 = stats2["metrics"]["flow_runs_created_total"]
+        .as_u64()
+        .unwrap_or(0);
+    assert_eq!(
+        count1, count2,
+        "idempotent backfill must not double-count created metric"
+    );
 
     srv.stop().await;
 }

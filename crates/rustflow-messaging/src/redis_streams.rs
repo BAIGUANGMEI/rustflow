@@ -145,9 +145,8 @@ impl RedisStreamsBroker {
                     event,
                     Box::new(move || {
                         Box::pin(async move {
-                            let res: redis::RedisResult<i64> = cb_conn
-                                .xack(&cb_stream, &cb_group, &[cb_id.as_str()])
-                                .await;
+                            let res: redis::RedisResult<i64> =
+                                cb_conn.xack(&cb_stream, &cb_group, &[cb_id.as_str()]).await;
                             res.map(|_| ()).map_err(|err| {
                                 RustflowError::Internal(format!("redis XACK failed: {err}"))
                             })
@@ -521,13 +520,9 @@ impl EventBroker for RedisStreamsBroker {
                             ) {
                                 conn = new_conn;
                                 ack_conn = new_ack;
-                                if let Err(group_err) = Self::ensure_group(
-                                    &mut conn,
-                                    &stream_key,
-                                    &group_name,
-                                    "0",
-                                )
-                                .await
+                                if let Err(group_err) =
+                                    Self::ensure_group(&mut conn, &stream_key, &group_name, "0")
+                                        .await
                                 {
                                     tracing::warn!(
                                         error = %group_err,
