@@ -13,6 +13,14 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    LoseFirstReply,
+    UnavailableOnce,
+    InvalidArgument,
+}
+
 struct LogServer {
     storage: Arc<SqliteStorage>,
     url: String,
@@ -23,7 +31,7 @@ struct LogServer {
 }
 
 impl LogServer {
-    async fn start(lose_first_response: bool) -> Self {
+    async fn start(fault: Fault) -> Self {
         let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
         let state = ServerState::new(storage.clone());
         let live = state.log_hub.subscribe();
@@ -33,9 +41,18 @@ impl LogServer {
             from_fn_with_state(
                 calls.clone(),
                 move |State(calls): State<Arc<AtomicUsize>>, req: Request, next: Next| async move {
-                    let logs = req.uri().path().ends_with("/StreamLogs");
+                    if !req.uri().path().ends_with("/StreamLogs") {
+                        return next.run(req).await;
+                    }
+                    let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                    if fault == Fault::InvalidArgument {
+                        return tonic::Status::invalid_argument("bad record").into_http();
+                    }
+                    if first && fault == Fault::UnavailableOnce {
+                        return tonic::Status::unavailable("temporary outage").into_http();
+                    }
                     let response = next.run(req).await;
-                    if logs && calls.fetch_add(1, Ordering::SeqCst) == 0 && lose_first_response {
+                    if first && fault == Fault::LoseFirstReply {
                         return tonic::Status::unavailable("reply lost after commit").into_http();
                     }
                     response
@@ -75,7 +92,7 @@ impl Drop for LogServer {
 
 #[tokio::test]
 async fn closing_an_sdk_batcher_respects_the_batch_size_and_drains_the_last_batch() {
-    let mut server = LogServer::start(false).await;
+    let mut server = LogServer::start(Fault::None).await;
     let batcher = server.batcher().await;
     let sender = batcher.sender();
     for i in 0..40 {
@@ -92,7 +109,7 @@ async fn closing_an_sdk_batcher_respects_the_batch_size_and_drains_the_last_batc
 
 #[tokio::test]
 async fn lost_log_acknowledgement_does_not_duplicate_storage_or_notifications() {
-    let mut server = LogServer::start(true).await;
+    let mut server = LogServer::start(Fault::LoseFirstReply).await;
     let batcher = server.batcher().await;
     batcher
         .sender()
@@ -112,7 +129,7 @@ async fn lost_log_acknowledgement_does_not_duplicate_storage_or_notifications() 
 
 #[tokio::test]
 async fn a_dropped_session_drains_queued_logs_even_with_an_outstanding_sender() {
-    let mut server = LogServer::start(false).await;
+    let mut server = LogServer::start(Fault::None).await;
     let batcher = server.batcher().await;
     let sender = batcher.sender();
     sender.emit(None, None, "INFO", "sdk", "final line");
@@ -130,7 +147,7 @@ async fn shutdown_does_not_acknowledge_an_unfinished_log_stream_as_complete() {
     use rustflow_proto::v1::{
         LogEntryMessage, orchestration_service_client::OrchestrationServiceClient,
     };
-    let mut server = LogServer::start(false).await;
+    let mut server = LogServer::start(Fault::None).await;
     let mut client = OrchestrationServiceClient::connect(server.url.clone())
         .await
         .unwrap();
@@ -162,4 +179,23 @@ async fn shutdown_does_not_acknowledge_an_unfinished_log_stream_as_complete() {
         .await
         .unwrap();
     assert_eq!(stored.len(), 128);
+}
+
+#[tokio::test]
+async fn sdk_log_retries_only_transient_failures_within_the_configured_budget() {
+    for (fault, retries, expected_calls, expected_rows) in [
+        (Fault::InvalidArgument, 3, 1, 0),
+        (Fault::UnavailableOnce, 0, 1, 0),
+        (Fault::UnavailableOnce, 1, 2, 1),
+    ] {
+        let server = LogServer::start(fault).await;
+        let mut config = ClientConfig::new(server.url.clone())
+            .with_api_key(None)
+            .with_workspace(None);
+        config.max_retries = retries;
+        let batcher = LogBatcher::spawn(RustflowClient::connect(config).await.unwrap());
+        batcher.sender().emit(None, None, "WARN", "client", "entry");
+        assert_eq!(batcher.flush_and_close().await.unwrap(), expected_rows);
+        assert_eq!(server.calls.load(Ordering::SeqCst), expected_calls);
+    }
 }

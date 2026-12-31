@@ -11,7 +11,6 @@ use uuid::Uuid;
 use crate::client::RustflowClient;
 
 const MIN_FLUSH_INTERVAL: Duration = Duration::from_millis(10);
-const LOG_RETRY_BACKOFFS_MS: [u64; 2] = [50, 150];
 
 /// Cheaply cloneable handle for enqueueing structured logs into a [`LogBatcher`].
 #[derive(Clone, Debug)]
@@ -44,28 +43,13 @@ impl LogSender {
     }
 }
 
-async fn flush_batch_with_retry(client: &RustflowClient, batch: Vec<LogEntry>) -> u64 {
-    if batch.is_empty() {
-        return 0;
-    }
-    let mut attempt = 0usize;
-    loop {
-        match client.stream_logs(batch.clone()).await {
-            Ok(accepted) => return accepted,
-            Err(err) if attempt < LOG_RETRY_BACKOFFS_MS.len() => {
-                let wait = Duration::from_millis(LOG_RETRY_BACKOFFS_MS[attempt]);
-                attempt += 1;
-                tracing::debug!(error = %err, attempt, "retrying transient stream_logs failure");
-                tokio::time::sleep(wait).await;
-            }
-            Err(err) => {
-                tracing::warn!(
-                    count = batch.len(),
-                    error = %err,
-                    "dropping log batch after repeated stream_logs failures"
-                );
-                return 0;
-            }
+async fn flush_batch(client: &RustflowClient, batch: Vec<LogEntry>) -> u64 {
+    let count = batch.len();
+    match client.stream_logs(batch).await {
+        Ok(accepted) => accepted,
+        Err(err) => {
+            tracing::warn!(count, error = %err, "failed to deliver log batch");
+            0
         }
     }
 }
@@ -114,7 +98,7 @@ impl LogBatcher {
                     _ = ticker.tick(), if !draining => {}
                     received = rx.recv_many(&mut buffer, remaining) => {
                         if received == 0 {
-                            total_accepted += flush_batch_with_retry(&client, buffer).await;
+                            total_accepted += flush_batch(&client, buffer).await;
                             return Ok(total_accepted);
                         }
                         if buffer.len() < batch_size {
@@ -124,7 +108,7 @@ impl LogBatcher {
                 }
                 if !buffer.is_empty() {
                     let batch = std::mem::take(&mut buffer);
-                    total_accepted += flush_batch_with_retry(&client, batch).await;
+                    total_accepted += flush_batch(&client, batch).await;
                 }
             }
         });

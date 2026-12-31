@@ -1,6 +1,7 @@
 //! Typed async gRPC client shared across language SDKs (Rust, future PyO3 Python, TS).
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream;
@@ -382,29 +383,35 @@ impl RustflowClient {
         Ok(resp.into_inner().released)
     }
 
+    /// Sends logs with stable UUIDs. Only newly committed records in the
+    /// acknowledged attempt count as accepted, including after a retry.
     pub async fn stream_logs(&self, entries: Vec<LogEntry>) -> Result<u64> {
         if entries.is_empty() {
             return Ok(0);
         }
-        let messages: Vec<v1::LogEntryMessage> = entries
-            .into_iter()
-            .map(|entry| v1::LogEntryMessage {
-                id: entry.id.to_string(),
-                flow_run_id: entry.flow_run_id.map(|id| id.to_string()),
-                task_run_id: entry.task_run_id.map(|id| id.to_string()),
-                level: entry.level,
-                message: entry.message,
-                logger_name: entry.logger_name,
-                timestamp: Some(datetime_to_proto(entry.timestamp)),
+        let entries = Arc::new(entries);
+        let response = self
+            .with_retry(|mut client| {
+                // Each RPC owns its stream. Convert one entry at a time rather
+                // than copying the whole batch for every attempt.
+                let batch = Arc::clone(&entries);
+                let messages = (0..batch.len()).map(move |index| {
+                    let entry = &batch[index];
+                    v1::LogEntryMessage {
+                        id: entry.id.to_string(),
+                        flow_run_id: entry.flow_run_id.map(|id| id.to_string()),
+                        task_run_id: entry.task_run_id.map(|id| id.to_string()),
+                        level: entry.level.clone(),
+                        message: entry.message.clone(),
+                        logger_name: entry.logger_name.clone(),
+                        timestamp: Some(datetime_to_proto(entry.timestamp)),
+                    }
+                });
+                let request = self.auth_request(stream::iter(messages));
+                async move { client.stream_logs(request).await }
             })
-            .collect();
-
-        let mut client = self.service_client();
-        let resp = client
-            .stream_logs(self.auth_request(stream::iter(messages)))
-            .await
-            .map_err(map_status)?;
-        Ok(resp.into_inner().accepted)
+            .await?;
+        Ok(response.into_inner().accepted)
     }
 
     pub async fn subscribe_signals(
