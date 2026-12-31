@@ -184,18 +184,37 @@ impl RustflowClient {
         }
     }
 
+    /// Registers by name without changing existing labels on servers >= 0.2.3.
+    pub async fn get_or_create_flow(
+        &self,
+        namespace: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Result<v1::FlowMessage> {
+        self.register_flow(v1::UpsertFlowRequest {
+            namespace: namespace.into(),
+            name: name.into(),
+            labels_json: String::new(),
+        })
+        .await
+    }
+
+    /// Registers a flow and explicitly replaces its labels. Use an empty object to clear them.
     pub async fn upsert_flow(
         &self,
         namespace: impl Into<String>,
         name: impl Into<String>,
         labels: serde_json::Value,
     ) -> Result<v1::FlowMessage> {
-        let req = v1::UpsertFlowRequest {
+        self.register_flow(v1::UpsertFlowRequest {
             namespace: namespace.into(),
             name: name.into(),
             labels_json: serde_json::to_string(&labels)
                 .map_err(|err| RustflowError::Serialization(err.to_string()))?,
-        };
+        })
+        .await
+    }
+
+    async fn register_flow(&self, req: v1::UpsertFlowRequest) -> Result<v1::FlowMessage> {
         let resp = self
             .with_retry(|mut c| {
                 let req = self.auth_request(req.clone());

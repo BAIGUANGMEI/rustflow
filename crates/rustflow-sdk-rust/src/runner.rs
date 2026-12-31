@@ -38,9 +38,15 @@ impl FlowRunner {
         let created = if let Some(attach_id) = opts.attach_flow_run_id {
             client.get_flow_run(attach_id).await?
         } else {
-            let flow = client
-                .upsert_flow(&opts.namespace, &opts.flow_name, opts.labels)
-                .await?;
+            let flow = if opts.labels.is_null() {
+                client
+                    .get_or_create_flow(&opts.namespace, &opts.flow_name)
+                    .await?
+            } else {
+                client
+                    .upsert_flow(&opts.namespace, &opts.flow_name, opts.labels)
+                    .await?
+            };
 
             let parameters_json = serde_json::to_string(&opts.parameters)
                 .map_err(|err| RustflowError::Serialization(err.to_string()))?;

@@ -10,6 +10,7 @@ pub struct FlowOptions {
     pub namespace: String,
     pub flow_name: String,
     pub run_name: String,
+    /// Null preserves registered labels. An object, including {}, replaces them.
     pub labels: serde_json::Value,
     pub parameters: serde_json::Value,
     pub idempotency_key: Option<String>,
@@ -26,7 +27,7 @@ impl FlowOptions {
             namespace: namespace.into(),
             flow_name,
             run_name,
-            labels: serde_json::Value::Object(serde_json::Map::new()),
+            labels: serde_json::Value::Null,
             parameters: serde_json::Value::Object(serde_json::Map::new()),
             idempotency_key: None,
             attach_flow_run_id: None,

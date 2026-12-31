@@ -170,6 +170,34 @@ async fn e2e_registration_distinguishes_omitted_labels_from_explicit_replacement
 }
 
 #[tokio::test]
+async fn e2e_registration_from_rust_runner_preserves_and_can_clear_metadata() {
+    let server = TestServer::start().await;
+    let client = server.client().await;
+    let labels = json!({"team": "ops"});
+    let original = client
+        .upsert_flow("reports", "daily", labels)
+        .await
+        .unwrap();
+    let options = FlowOptions::new("reports", "daily");
+    FlowRunner::run(&client, options.clone(), |_| async { Ok(()) })
+        .await
+        .unwrap();
+    assert_eq!(
+        client.get_or_create_flow("reports", "daily").await.unwrap(),
+        original
+    );
+    FlowRunner::run(&client, options.with_labels(json!({})), |_| async {
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let cleared = client.get_or_create_flow("reports", "daily").await.unwrap();
+    assert_eq!(cleared.id, original.id);
+    assert_eq!(cleared.labels_json, "{}");
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn e2e_retry_budget_survives_transitions_without_an_attempt_override() {
     use rustflow_core::{CreateFlowRun, CreateTaskRun, StateType, UpsertFlow};
 
