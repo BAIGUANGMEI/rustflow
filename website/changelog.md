@@ -2,6 +2,21 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.1.2] — 2026-12-31
+
+### Reliable retries and automation
+- A full automation action queue now waits for capacity before acknowledging delivery. Previously, a committed trigger could lose its action when all 256 task slots were occupied.
+- Flow and task retries preserve their attempt number when a client resumes from `AwaitingRetry` without resending it. Backoff increases correctly and retries stop when the budget is exhausted.
+- The server checks worker ownership before recording process events or applying crash and cancellation reports. Legacy clients can still report with the owning worker ID alone.
+
+### Database performance and concurrency
+- A live lease renewal uses a single conditional update. Out-of-order renewals cannot shorten the lease, and both databases check the exact duration bounds.
+- PostgreSQL acquires ordered queue and deployment locks in one query and reads limits with candidates. A new limit under contention no longer traps the claimant on the same page or blocks unrelated work.
+- Release builds now run a retrying flow against the packaged CLI and Python wheel on Linux, macOS and Windows before publishing.
+
+### Upgrade notes
+No new migrations since v0.1.1. Clients providing retry metadata should use integers in the ranges `1..2147483647` for `attempt` and `0..2147483646` for `max_retries`, inclusive. Invalid values are rejected before changing state.
+
 ## [0.1.1] — 2026-12-31
 
 ### Worker reliability and scheduling

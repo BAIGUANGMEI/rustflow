@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-bench"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "clap",
@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "http",
@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "figment",
@@ -2665,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-events"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-messaging"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -2710,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-orchestration"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "criterion",
@@ -2722,7 +2722,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "prost",
@@ -2739,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-sdk-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "futures-util",
  "rustflow-core",
@@ -2754,7 +2754,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-sdk-rust"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rustflow-core",
  "rustflow-proto",
@@ -2768,7 +2768,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "chrono",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-services"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2818,7 +2818,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-storage"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2835,7 +2835,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-worker"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "bollard",

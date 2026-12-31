@@ -14,7 +14,7 @@
   <img alt="Rust 1.95+" src="https://img.shields.io/badge/Rust-1.95%2B-orange?logo=rust&logoColor=white" />
   <img alt="Edition 2024" src="https://img.shields.io/badge/Edition-2024-blue" />
   <img alt="unsafe_code forbid" src="https://img.shields.io/badge/unsafe__code-forbid-success" />
-  <img alt="Release v0.1.1" src="https://img.shields.io/badge/version-v0.1.1-informational" />
+  <img alt="Release v0.1.2" src="https://img.shields.io/badge/version-v0.1.2-informational" />
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-green" />
 </p>
 
@@ -147,12 +147,12 @@ rustflow/
 
 ### 1. 安装并启动单二进制本地模式（SQLite WAL）
 
-从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.1) 下载 `v0.1.1` 预编译单二进制（已内置 Web UI、SQLite/PostgreSQL、Redis/NATS 与 Process/Docker/Kubernetes 驱动，零外部依赖）：
+从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.2) 下载 `v0.1.2` 预编译单二进制（已内置 Web UI、SQLite/PostgreSQL、Redis/NATS 与 Process/Docker/Kubernetes 驱动，零外部依赖）：
 
 **Linux（`x86_64`）**
 
 ```bash
-VERSION=v0.1.1
+VERSION=v0.1.2
 TARGET=x86_64-unknown-linux-gnu
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -164,7 +164,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **macOS（`aarch64` / Apple Silicon）**
 
 ```bash
-VERSION=v0.1.1
+VERSION=v0.1.2
 TARGET=aarch64-apple-darwin
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -177,7 +177,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **Windows（`x64` / PowerShell）**
 
 ```powershell
-$Version = "v0.1.1"
+$Version = "v0.1.2"
 $Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip.sha256" -OutFile "$Zip.sha256"
@@ -217,12 +217,12 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 
 ### 2. 用 Python SDK 运行第一个工作流
 
-从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.1) 下载对应平台的 `abi3-py311` 预编译 `.whl`（要求 Python `>= 3.11`，**无需安装 Rust 工具链**）：
+从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.2) 下载对应平台的 `abi3-py311` 预编译 `.whl`（要求 Python `>= 3.11`，**无需安装 Rust 工具链**）：
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install ./rustflow-0.1.1-cp311-abi3-*.whl
+pip install ./rustflow-0.1.2-cp311-abi3-*.whl
 ```
 
 <details>
