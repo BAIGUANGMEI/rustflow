@@ -699,6 +699,33 @@ describe('WebUI interactive components', () => {
     fetchSpy.mockRestore();
   });
 
+  it('preserves labels on blank registration and sends explicit objects unchanged', async () => {
+    const spy = mockJsonFetch({
+      '/api/v1/flows': { flows: [] },
+      '/api/v1/deployments': { deployments: [] },
+      '/api/v1/work-pools': { work_pools: [] },
+      '/api/v1/blocks': { blocks: [] },
+    });
+    withProviders(<DeploymentsView />);
+    for (const value of ['', '   ', '{}', '{"team":"ops"}']) {
+      fireEvent.click(screen.getByRole('button', { name: 'New Flow' }));
+      const dialog = within(await screen.findByRole('dialog'));
+      fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'daily' } });
+      const input = dialog.getByLabelText('Labels (JSON)');
+      expect(input).toHaveValue('');
+      expect(input).toHaveAccessibleDescription(/Leave blank to keep existing labels/);
+      fireEvent.change(input, { target: { value } });
+      fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    }
+    const posts = spy.mock.calls
+      .filter(([url, init]) => String(url).includes('/api/v1/flows') && init?.method === 'POST')
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    const identity = { name: 'daily', namespace: 'default' };
+    expect(posts).toEqual([identity, identity, { ...identity, labels: {} }, { ...identity, labels: { team: 'ops' } }]);
+    spy.mockRestore();
+  });
+
   it('SwitchToggle blocks clicks while loading and DeploymentsView modal uses Active (!paused) semantics', async () => {
     const onToggle = vi.fn();
     const sentDeployments: Array<Record<string, unknown>> = [];

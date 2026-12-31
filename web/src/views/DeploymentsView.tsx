@@ -142,7 +142,7 @@ export function DeploymentsView() {
   const [flowModalOpen, setFlowModalOpen] = useState(false);
   const [fNs, setFNs] = useState('default');
   const [fName, setFName] = useState('');
-  const [fLabels, setFLabels] = useState('{}');
+  const [fLabels, setFLabels] = useState('');
 
   const openDepModal = (dep: Deployment | null) => {
     setEditingDep(dep);
@@ -345,12 +345,19 @@ export function DeploymentsView() {
 
   const saveFlowMut = useMutation({
     mutationFn: async () => {
-      const parsedLabels = JSON.parse(fLabels || '{}') as unknown;
+      const identity = { namespace: fNs.trim(), name: fName.trim() };
+      if (!fLabels.trim()) return api.upsertFlow(identity);
+      let parsedLabels: unknown;
+      try {
+        parsedLabels = JSON.parse(fLabels);
+      } catch {
+        throw new Error(t('dep.flowLabelsInvalid'));
+      }
       if (!parsedLabels || typeof parsedLabels !== 'object' || Array.isArray(parsedLabels)) {
-        throw new Error('Flow labels must be a JSON object');
+        throw new Error(t('dep.flowLabelsInvalid'));
       }
       const labels = parsedLabels as Record<string, unknown>;
-      return api.upsertFlow({ namespace: fNs.trim(), name: fName.trim(), labels });
+      return api.upsertFlow({ ...identity, labels });
     },
     onSuccess: () => {
       toast(t('label.saved'), 'ok');
@@ -579,7 +586,7 @@ export function DeploymentsView() {
             onClick={() => {
               setFNs('default');
               setFName('');
-              setFLabels('{}');
+              setFLabels('');
               setFlowModalOpen(true);
             }}
           >
@@ -1065,22 +1072,27 @@ export function DeploymentsView() {
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.namespace')}</label>
-              <input className="rf-input font-mono-code" value={fNs} onChange={(e) => setFNs(e.target.value)} />
+              <label htmlFor="flow-namespace" className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.namespace')}</label>
+              <input id="flow-namespace" className="rf-input font-mono-code" value={fNs} onChange={(e) => setFNs(e.target.value)} />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
-              <input className="rf-input font-mono-code" value={fName} onChange={(e) => setFName(e.target.value)} />
+              <label htmlFor="flow-name" className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+              <input id="flow-name" className="rf-input font-mono-code" value={fName} onChange={(e) => setFName(e.target.value)} />
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.labels')} (JSON)</label>
+            <label htmlFor="flow-labels" className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.labels')} (JSON)</label>
             <textarea
+              id="flow-labels"
+              aria-describedby="flow-labels-hint"
               rows={3}
               className="rf-input font-mono-code"
               value={fLabels}
               onChange={(e) => setFLabels(e.target.value)}
             />
+            <p id="flow-labels-hint" className="mt-1 text-[11.5px] text-[var(--text-secondary)]">
+              {t('dep.flowLabelsHint')}
+            </p>
           </div>
         </div>
       </Modal>

@@ -326,6 +326,8 @@ export const en = {
   'dep.backfillEnd': 'End Time (UTC RFC3339)',
   'dep.backfillMax': 'Max Runs',
   'dep.flowModalTitle': 'Register Flow',
+  'dep.flowLabelsHint': 'Leave blank to keep existing labels. Enter {} to clear them.',
+  'dep.flowLabelsInvalid': 'Enter a JSON object for the flow labels.',
   'dep.noSchemaHint': 'No parameter schema attached — edit parameters directly as JSON.',
   'dep.depsCount': 'deployments',
 

@@ -328,6 +328,8 @@ export const zh: Record<TranslationKey, string> = {
   'dep.backfillEnd': '结束时间 (UTC RFC3339)',
   'dep.backfillMax': '最大补数条数',
   'dep.flowModalTitle': '注册 Flow',
+  'dep.flowLabelsHint': '留空可保留已有标签，输入 {} 可清空标签。',
+  'dep.flowLabelsInvalid': '请使用 JSON 对象填写流程标签。',
   'dep.noSchemaHint': '未配置参数 Schema，请直接编辑 JSON 参数。',
   'dep.depsCount': '个部署',
 
