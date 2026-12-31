@@ -1170,13 +1170,6 @@ async fn trigger_deployment(
         Ok(plan) => plan,
         Err(err) => return error_response(err),
     };
-    for old_run in plan.superseded {
-        let reason = "superseded by newer manual run (collision_strategy=cancel_old)".to_string();
-        if let Err(err) = state.coordinator.cancel_flow_run(old_run.id, reason).await {
-            tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
-        }
-    }
-
     let cmd = CreateFlowRun {
         flow_id: dep.flow_id,
         deployment_id: Some(dep.id),
@@ -1199,6 +1192,13 @@ async fn trigger_deployment(
         .await
     {
         Ok(run) => {
+            for old_run in plan.superseded {
+                let reason =
+                    "superseded by newer manual run (collision_strategy=cancel_old)".to_string();
+                if let Err(err) = state.coordinator.cancel_flow_run(old_run.id, reason).await {
+                    tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
+                }
+            }
             if run.state_type == StateType::Scheduled
                 && let Some(pool_id) = run.work_pool_id
             {

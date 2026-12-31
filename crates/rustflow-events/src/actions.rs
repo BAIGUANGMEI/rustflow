@@ -426,6 +426,22 @@ impl ActionExecutor for DefaultActionExecutor {
                 validate_parameters(&dep.parameter_schema, &merged_params)?;
 
                 let plan = plan_deployment_run(self.storage.flow_runs(), &dep, None).await?;
+                let prefix = name_prefix.as_deref().unwrap_or(&ctx.automation_name);
+                let run_name = format!("{prefix}-{}", dep.name);
+                let cmd = CreateFlowRun {
+                    flow_id: dep.flow_id,
+                    deployment_id: Some(dep.id),
+                    work_pool_id: dep.work_pool_id,
+                    work_queue_id: dep.work_queue_id,
+                    parent_task_run_id: None,
+                    root_flow_run_id: None,
+                    name: run_name,
+                    initial_state: plan.initial_state,
+                    parameters: merged_params,
+                    idempotency_key: None,
+                    skip_late_expiration: false,
+                };
+                let run = self.storage.flow_runs().create_flow_run(cmd).await?;
                 for old_run in plan.superseded {
                     let reason = format!(
                         "superseded by automation `{}` (collision_strategy=cancel_old)",
@@ -453,23 +469,6 @@ impl ActionExecutor for DefaultActionExecutor {
                         }
                     }
                 }
-
-                let prefix = name_prefix.as_deref().unwrap_or(&ctx.automation_name);
-                let run_name = format!("{prefix}-{}", dep.name);
-                let cmd = CreateFlowRun {
-                    flow_id: dep.flow_id,
-                    deployment_id: Some(dep.id),
-                    work_pool_id: dep.work_pool_id,
-                    work_queue_id: dep.work_queue_id,
-                    parent_task_run_id: None,
-                    root_flow_run_id: None,
-                    name: run_name,
-                    initial_state: plan.initial_state,
-                    parameters: merged_params,
-                    idempotency_key: None,
-                    skip_late_expiration: false,
-                };
-                let run = self.storage.flow_runs().create_flow_run(cmd).await?;
                 if run.state_type == StateType::Scheduled
                     && let Some(pool_id) = run.work_pool_id
                     && let Some(ref notifier) = self.work_notifier

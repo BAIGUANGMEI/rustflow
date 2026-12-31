@@ -529,6 +529,121 @@ async fn server_side_parameter_schema_validation_and_merging_on_trigger_and_back
 }
 
 #[tokio::test]
+async fn cancel_old_keeps_active_work_when_replacement_insert_fails() {
+    use rustflow_core::{ActionSpec, AutomationId, MisfirePolicy};
+    use rustflow_events::{ActionContext, ActionExecutor, DefaultActionExecutor};
+
+    let srv = M6TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("failure", "collision"))
+        .await
+        .unwrap();
+    let dep = srv
+        .storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            concurrency_limit: Some(1),
+            collision_strategy: CollisionStrategy::CancelOld,
+            schedule: Some(Schedule::Interval {
+                seconds: 60,
+                anchor_time: None,
+            }),
+            misfire_policy: MisfirePolicy::Skip,
+            ..UpsertDeployment::new(flow.id, "durable-first")
+        })
+        .await
+        .unwrap();
+    let old = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            deployment_id: Some(dep.id),
+            ..CreateFlowRun::new(flow.id, "already-running", RunState::running())
+        })
+        .await
+        .unwrap();
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(srv._temp_dir.path().join("rustflow_m6.db")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TRIGGER fail_replacement BEFORE INSERT ON flow_runs BEGIN SELECT RAISE(ABORT, 'cannot insert replacement'); END")
+        .execute(&db).await.unwrap();
+
+    let (status, _) = srv
+        .http_json(
+            Method::POST,
+            &format!("/api/v1/deployments/{}/run", dep.id),
+            None,
+        )
+        .await;
+    assert!(status.is_server_error());
+    let after_manual = srv.storage.flow_runs().get_flow_run(old.id).await.unwrap();
+
+    let executor = DefaultActionExecutor::new(srv.storage.clone());
+    let result = executor
+        .execute(
+            &ActionSpec::TriggerDeployment {
+                deployment_id: dep.id,
+                parameters: json!({}),
+                name_prefix: None,
+            },
+            &ActionContext {
+                automation_id: AutomationId::new(),
+                automation_name: "test".into(),
+                trigger_kind: "reactive".into(),
+                reason: "sample".into(),
+                resource_id: old.id.to_string(),
+                resource_kind: "flow_run".into(),
+                event: None,
+                triggered_at: now_utc(),
+            },
+        )
+        .await;
+    assert!(result.is_err());
+    let after_action = srv.storage.flow_runs().get_flow_run(old.id).await.unwrap();
+
+    let scheduler = SchedulerService::new(
+        srv.storage.clone(),
+        SchedulerConfig {
+            lookahead: ChronoDuration::zero(),
+            ..SchedulerConfig::default()
+        },
+    );
+    let due = dep.created_at + ChronoDuration::seconds(60);
+    assert_eq!(scheduler.tick(due).await.unwrap().runs_created, 0);
+    let after_schedule = srv.storage.flow_runs().get_flow_run(old.id).await.unwrap();
+    for (source, run) in [
+        ("manual", after_manual),
+        ("automation", after_action),
+        ("scheduler", after_schedule),
+    ] {
+        assert_eq!(run.state_type, StateType::Running, "{source}");
+        assert_eq!(run.version, old.version, "{source}");
+    }
+
+    sqlx::query("DROP TRIGGER fail_replacement")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    assert_eq!(scheduler.tick(due).await.unwrap().runs_created, 1);
+    assert_eq!(
+        srv.storage
+            .flow_runs()
+            .get_flow_run(old.id)
+            .await
+            .unwrap()
+            .state_type,
+        StateType::Cancelling
+    );
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn deployment_collision_strategies_and_multi_schedule_dedup() {
     let srv = M6TestServer::start().await;
     let flow = srv

@@ -40,4 +40,5 @@ hyper-util.workspace = true
 rustflow-sdk-core.workspace = true
 rustflow-sdk-rust.workspace = true
 rustflow-worker.workspace = true
+sqlx.workspace = true
 tempfile.workspace = true

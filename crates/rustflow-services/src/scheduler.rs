@@ -11,7 +11,10 @@ use rustflow_core::{
     MAX_SCHEDULE_WINDOW_SECS, MisfirePolicy, Result, RunState, SchedulerSettings, StateType,
     WorkPoolId, now_utc, validate_parameters,
 };
-use rustflow_storage::{FlowRunCreation, ScheduledTrigger, StorageBackend, plan_deployment_run};
+use rustflow_storage::{
+    DeploymentRunPlan, FlowRunCreation, ScheduledTrigger, StorageBackend, SupersededRun,
+    plan_deployment_run,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::schedule::{latest_occurrence_anchored, upcoming_occurrences_anchored};
@@ -145,7 +148,12 @@ impl SchedulerService {
             }),
         )
         .await?;
-        for old_run in plan.superseded {
+        self.cancel_superseded(plan.superseded).await;
+        Ok(plan.initial_state)
+    }
+
+    async fn cancel_superseded(&self, superseded: Vec<SupersededRun>) {
+        for old_run in superseded {
             let reason =
                 "superseded by newer scheduled run (collision_strategy=cancel_old)".to_string();
             let target_state = RunState::cancelling().with_message(&reason);
@@ -174,7 +182,6 @@ impl SchedulerService {
                 }
             }
         }
-        Ok(plan.initial_state)
     }
 
     async fn schedule_occurrence(
@@ -233,10 +240,21 @@ impl SchedulerService {
 
         // Defer CancelOld / CancelNew until the run is actually due (`ts <= now`) so lookahead
         // scheduling never prematurely cancels an active run or a future slot.
-        let initial_state = if is_due {
-            self.apply_collision_strategy(dep, ts, None).await?
+        let plan = if is_due {
+            plan_deployment_run(
+                self.storage.flow_runs(),
+                dep,
+                Some(ScheduledTrigger {
+                    scheduled_at: ts,
+                    created_at: None,
+                }),
+            )
+            .await?
         } else {
-            RunState::scheduled(Some(ts))
+            DeploymentRunPlan {
+                initial_state: RunState::scheduled(Some(ts)),
+                superseded: Vec::new(),
+            }
         };
 
         let cmd = CreateFlowRun {
@@ -247,7 +265,7 @@ impl SchedulerService {
             parent_task_run_id: None,
             root_flow_run_id: None,
             name: format!("{}-{}", dep.name, ts.format("%Y%m%dT%H%M%SZ")),
-            initial_state,
+            initial_state: plan.initial_state,
             parameters: dep.parameters.clone(),
             idempotency_key: Some(idempotency_key),
             skip_late_expiration: false,
@@ -263,6 +281,11 @@ impl SchedulerService {
             .await?;
         let created = matches!(outcome, FlowRunCreation::Created(_));
         let run = outcome.into_run();
+        // Only a durable replacement can supersede live work. Replays must
+        // not cancel a second set of runs from a competing scheduler's plan.
+        if created {
+            self.cancel_superseded(plan.superseded).await;
+        }
         if is_due {
             evaluated_due_ids.insert(run.id);
             if run.state_type == StateType::Scheduled
@@ -1826,11 +1849,11 @@ mod tests {
             ids.push(storage.flow_runs().create_flow_run(cmd).await.unwrap().id);
         }
         let scheduler = SchedulerService::new(storage.clone(), SchedulerConfig::default());
-        let state = scheduler
-            .apply_collision_strategy(&dep, ts, None)
+        let created = scheduler
+            .schedule_occurrence(&dep, ts, ts, &mut HashSet::new(), &mut HashSet::new())
             .await
             .unwrap();
-        assert_eq!(state.state_type, StateType::Scheduled);
+        assert!(created);
         assert_eq!(
             storage
                 .flow_runs()
