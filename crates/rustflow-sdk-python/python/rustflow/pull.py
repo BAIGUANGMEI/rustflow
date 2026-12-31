@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import ipaddress
 import os
 import re
 import socket
+import ssl
 import subprocess
 import tarfile
 import urllib.error
@@ -143,7 +145,7 @@ def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool
     )
 
 
-def _validate_pull_url(url: str, *, allow_private: bool) -> None:
+def _validate_pull_url(url: str, *, allow_private: bool) -> Optional[str]:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme.lower() not in ("http", "https"):
         raise RustflowError(f"http_archive requires http/https URL, got {url!r}")
@@ -151,7 +153,7 @@ def _validate_pull_url(url: str, *, allow_private: bool) -> None:
     if not host:
         raise RustflowError(f"http_archive URL missing host: {url!r}")
     if allow_private:
-        return
+        return None
     bare = host.strip("[]")
     try:
         ip = ipaddress.ip_address(bare)
@@ -160,7 +162,7 @@ def _validate_pull_url(url: str, *, allow_private: bool) -> None:
     if ip is not None:
         if _is_disallowed_ip(ip):
             raise RustflowError(f"http_archive target IP {ip} is blocked by SSRF policy")
-        return
+        return str(ip)
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     try:
         infos = socket.getaddrinfo(bare, port, type=socket.SOCK_STREAM)
@@ -168,6 +170,7 @@ def _validate_pull_url(url: str, *, allow_private: bool) -> None:
         raise RustflowError(f"http_archive DNS lookup failed for {bare!r}: {exc}") from exc
     if not infos:
         raise RustflowError(f"http_archive host {bare!r} resolved to no addresses")
+    first_ip: Optional[str] = None
     for info in infos:
         addr_str = info[4][0].split("%", 1)[0]
         resolved_ip = ipaddress.ip_address(addr_str)
@@ -175,6 +178,62 @@ def _validate_pull_url(url: str, *, allow_private: bool) -> None:
             raise RustflowError(
                 f"http_archive target IP {resolved_ip} is blocked by SSRF policy"
             )
+        if first_ip is None:
+            first_ip = str(resolved_ip)
+    return first_ip
+
+
+def _make_pinned_http_connection(pinned_ip: str) -> type[http.client.HTTPConnection]:
+    class _PinnedHTTPConnection(http.client.HTTPConnection):
+        def connect(self) -> None:
+            self.sock = socket.create_connection(
+                (pinned_ip, self.port), self.timeout, self.source_address
+            )
+            if self._tunnel_host:
+                self._tunnel()
+
+    return _PinnedHTTPConnection
+
+
+def _make_pinned_https_connection(pinned_ip: str) -> type[http.client.HTTPSConnection]:
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+        def connect(self) -> None:
+            sock = socket.create_connection(
+                (pinned_ip, self.port), self.timeout, self.source_address
+            )
+            if self._tunnel_host:
+                self.sock = sock
+                self._tunnel()
+            server_hostname = self._tunnel_host or self.host.strip("[]")
+            self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+    return _PinnedHTTPSConnection
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, *, allow_private: bool) -> None:
+        super().__init__()
+        self._allow_private = allow_private
+
+    def http_open(self, req: Any) -> Any:
+        pinned_ip = _validate_pull_url(req.full_url, allow_private=self._allow_private)
+        if pinned_ip is None:
+            return super().http_open(req)
+        return self.do_open(_make_pinned_http_connection(pinned_ip), req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, *, allow_private: bool) -> None:
+        super().__init__(context=ssl.create_default_context())
+        self._allow_private = allow_private
+
+    def https_open(self, req: Any) -> Any:
+        pinned_ip = _validate_pull_url(req.full_url, allow_private=self._allow_private)
+        if pinned_ip is None:
+            return super().https_open(req)
+        return self.do_open(
+            _make_pinned_https_connection(pinned_ip), req, context=self._context
+        )
 
 
 def _safe_extract_zip(
@@ -233,13 +292,14 @@ def _safe_extract_tar(
     target_resolved = target_dir.resolve()
     target_resolved.mkdir(parents=True, exist_ok=True)
     total_bytes = 0
+    file_count = 0
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
-        members = tf.getmembers()
-        if len(members) > max_files:
-            raise RustflowError(
-                f"tar archive exceeds maximum file count ({len(members)} > {max_files})"
-            )
-        for member in members:
+        for member in tf:
+            file_count += 1
+            if file_count > max_files:
+                raise RustflowError(
+                    f"tar archive exceeds maximum file count (> {max_files})"
+                )
             dest = (target_resolved / member.name).resolve()
             try:
                 dest.relative_to(target_resolved)
@@ -366,14 +426,19 @@ def _exec_git_clone(
 
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
-    secrets: tuple[str, ...] = ()
+    secret_list: list[str] = []
+    parsed_repo = urllib.parse.urlparse(repo)
+    if parsed_repo.password:
+        secret_list.append(parsed_repo.password)
+        unquoted_pw = urllib.parse.unquote(parsed_repo.password)
+        if unquoted_pw != parsed_repo.password:
+            secret_list.append(unquoted_pw)
     if creds_block:
         secret = _load_secret_value(str(creds_block), api_url, api_key, workspace=workspace)
         if "\r" in secret or "\n" in secret:
             raise RustflowError("git credentials secret must not contain newlines")
         basic = base64.b64encode(f"x-access-token:{secret}".encode("utf-8")).decode("ascii")
-        secrets = (secret, basic)
-        parsed_repo = urllib.parse.urlparse(repo)
+        secret_list.extend([secret, basic])
         if parsed_repo.scheme in ("http", "https") and parsed_repo.netloc:
             # Scope credentials to the target repository origin so redirects/submodules never leak them.
             count = int(env.get("GIT_CONFIG_COUNT", "0"))
@@ -381,6 +446,7 @@ def _exec_git_clone(
             env["GIT_CONFIG_COUNT"] = str(count + 1)
             env[f"GIT_CONFIG_KEY_{count}"] = f"http.{origin}.extraHeader"
             env[f"GIT_CONFIG_VALUE_{count}"] = f"Authorization: Basic {basic}"
+    secrets: tuple[str, ...] = tuple(secret_list)
 
     clone_args = ["clone"]
     if branch and not commit:
@@ -444,9 +510,14 @@ def _exec_http_archive(
             raise RustflowError("http_archive credentials secret must not contain newlines")
         req.add_header("Authorization", f"Bearer {secret}")
 
-    opener = urllib.request.build_opener(
+    handlers: list[urllib.request.BaseHandler] = [
         _SameOriginAuthRedirectHandler(allow_private=allow_private)
-    )
+    ]
+    if not allow_private:
+        handlers.insert(0, urllib.request.ProxyHandler({}))
+        handlers.append(_PinnedHTTPHandler(allow_private=False))
+        handlers.append(_PinnedHTTPSHandler(allow_private=False))
+    opener = urllib.request.build_opener(*handlers)
     buf = bytearray()
     try:
         with opener.open(req, timeout=120) as resp:
@@ -527,16 +598,39 @@ def _exec_s3_pull(
     dest = _resolve_within(root, directory) if directory else cwd
     dest.mkdir(parents=True, exist_ok=True)
 
+    max_download_bytes = int(step.get("max_bytes") or MAX_ARCHIVE_DOWNLOAD_BYTES)
+    if max_download_bytes <= 0:
+        raise RustflowError("s3_pull max_bytes must be > 0")
+    max_files = int(step.get("max_files") or MAX_ARCHIVE_FILES)
+    if max_files <= 0:
+        raise RustflowError("s3_pull max_files must be > 0")
+
+    def _read_body_capped(body: Any, remaining_budget: int, label: str) -> bytes:
+        buf = bytearray()
+        while True:
+            chunk = body.read(_DOWNLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > remaining_budget:
+                raise RustflowError(
+                    f"s3_pull {label} exceeds maximum size ({remaining_budget} bytes)"
+                )
+        return bytes(buf)
+
     # Single archive object key vs prefix sync.
     if prefix.lower().endswith((".zip", ".tar.gz", ".tgz", ".tar")):
         obj = client.get_object(Bucket=bucket_name, Key=prefix)
-        data = obj["Body"].read()
-        _extract_archive_bytes(data, prefix, dest)
+        data = _read_body_capped(obj["Body"], max_download_bytes, f"object {prefix!r}")
+        if not _extract_archive_bytes(data, prefix, dest):
+            raise RustflowError(f"unsupported archive format for s3 key {prefix!r}")
         return dest
 
     clean_prefix = prefix.lstrip("/")
     dir_prefix = clean_prefix if (not clean_prefix or clean_prefix.endswith("/")) else f"{clean_prefix}/"
     token: Optional[str] = None
+    file_count = 0
+    total_bytes = 0
     while True:
         list_kwargs: dict[str, Any] = {"Bucket": bucket_name, "Prefix": clean_prefix}
         if token:
@@ -548,6 +642,9 @@ def _exec_s3_pull(
                 continue
             if clean_prefix and key != clean_prefix and not key.startswith(dir_prefix):
                 continue
+            file_count += 1
+            if file_count > max_files:
+                raise RustflowError(f"s3_pull exceeds maximum file count ({max_files})")
             rel = key[len(dir_prefix) :].lstrip("/") if (clean_prefix and key.startswith(dir_prefix)) else (
                 Path(key).name if (clean_prefix and key == clean_prefix) else key
             )
@@ -556,7 +653,10 @@ def _exec_s3_pull(
             out_path = _resolve_within(dest, rel)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             obj = client.get_object(Bucket=bucket_name, Key=key)
-            out_path.write_bytes(obj["Body"].read())
+            remaining = max_download_bytes - total_bytes
+            data = _read_body_capped(obj["Body"], remaining, f"prefix {prefix!r}")
+            total_bytes += len(data)
+            out_path.write_bytes(data)
         if not resp.get("IsTruncated"):
             break
         token = resp.get("NextContinuationToken")

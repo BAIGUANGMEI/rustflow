@@ -124,7 +124,8 @@ pub fn render_job_template_with_context(
         }
     });
 
-    let env_engine = Environment::new();
+    let mut env_engine = Environment::new();
+    env_engine.set_fuel(Some(50_000));
     let template_ctx = minijinja::Value::from(minijinja::value::Serde(&ctx));
     let render_field = |tpl: &str, label: &str| -> Result<String> {
         env_engine
@@ -402,5 +403,22 @@ mod tests {
         )
         .expect("render empty pull steps");
         assert!(!empty_pull.env.contains_key("RUSTFLOW_PULL_STEPS"));
+    }
+
+    #[test]
+    fn rejects_runaway_template_via_fuel_limit() {
+        let tpl = r#"{"command":["python","-c","{% for i in range(100000) %}x{% endfor %}"]}"#;
+        let err = render_job_template_with_context(
+            tpl,
+            &sample_flow_run(),
+            "http://127.0.0.1:4200",
+            DeploymentTemplateContext::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.to_lowercase().contains("fuel") || err.contains("failed to render"),
+            "{err}"
+        );
     }
 }

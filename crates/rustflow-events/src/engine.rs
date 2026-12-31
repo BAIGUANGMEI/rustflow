@@ -29,6 +29,7 @@ const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(5);
 const PROACTIVE_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 const PROACTIVE_RETRY_DELAY: Duration = Duration::from_secs(5);
 const AUTOMATION_CONSUMER_GROUP: &str = "rustflow-automation-engine";
+const EVENT_DEDUP_RETENTION_SECS: i64 = 7 * 24 * 3600;
 
 fn compute_window_end(
     now: chrono::DateTime<Utc>,
@@ -106,14 +107,15 @@ impl AutomationEngine {
     /// Runs the automation engine loop until `shutdown` is cancelled.
     pub async fn run(self, shutdown: CancellationToken) -> Result<()> {
         let mut delay_queue: DelayQueue<(AutomationId, String)> = DelayQueue::new();
-        let mut active_keys: HashMap<(AutomationId, String), Key> = HashMap::new();
+        let mut active_keys: HashMap<(AutomationId, String), (Key, chrono::DateTime<Utc>)> =
+            HashMap::new();
         let mut action_tasks: JoinSet<()> = JoinSet::new();
         let action_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_ACTIONS));
 
         // Subscribe BEFORE recovering timers or processing events so nothing is missed.
         let mut stream = self
             .broker
-            .subscribe_group(AUTOMATION_CONSUMER_GROUP)
+            .subscribe_group_ack(AUTOMATION_CONSUMER_GROUP)
             .await?;
         let recovered = self
             .recover_pending_buckets(&mut delay_queue, &mut active_keys)
@@ -134,11 +136,19 @@ impl AutomationEngine {
                         tracing::warn!(error = %err, "periodic proactive bucket sweep failed");
                     }
                 }
-                maybe_event = stream.next() => {
-                    match maybe_event {
-                        Some(event) => {
-                            if let Err(err) = self.handle_event(&event, &mut delay_queue, &mut active_keys, &mut action_tasks, &action_sem).await {
-                                tracing::warn!(event_id = %event.id, event_name = %event.name, error = %err, "automation evaluation failed");
+                maybe_delivery = stream.next() => {
+                    match maybe_delivery {
+                        Some(delivery) => {
+                            let event = delivery.event.clone();
+                            match self.handle_event(&event, &mut delay_queue, &mut active_keys, &mut action_tasks, &action_sem).await {
+                                Ok(()) => {
+                                    if let Err(ack_err) = delivery.ack().await {
+                                        tracing::warn!(event_id = %event.id, error = %ack_err, "failed to ack processed event");
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::warn!(event_id = %event.id, event_name = %event.name, error = %err, "automation evaluation failed; leaving unacked for retry");
+                                }
                             }
                         }
                         None => {
@@ -152,7 +162,7 @@ impl AutomationEngine {
                                     () = shutdown.cancelled() => break None,
                                     () = tokio::time::sleep(backoff) => {}
                                 }
-                                match self.broker.subscribe_group(AUTOMATION_CONSUMER_GROUP).await {
+                                match self.broker.subscribe_group_ack(AUTOMATION_CONSUMER_GROUP).await {
                                     Ok(s) => break Some(s),
                                     Err(err) => {
                                         tracing::warn!(
@@ -183,7 +193,7 @@ impl AutomationEngine {
                         {
                             let dq_key =
                                 delay_queue.insert(entry.key().clone(), PROACTIVE_RETRY_DELAY);
-                            entry.insert(dq_key);
+                            entry.insert((dq_key, now_utc() + chrono::Duration::seconds(5)));
                         }
                     }
                 }
@@ -197,7 +207,7 @@ impl AutomationEngine {
     async fn recover_missing_pending_buckets(
         &self,
         delay_queue: &mut DelayQueue<(AutomationId, String)>,
-        active_keys: &mut HashMap<(AutomationId, String), Key>,
+        active_keys: &mut HashMap<(AutomationId, String), (Key, chrono::DateTime<Utc>)>,
     ) -> Result<usize> {
         let pending = self
             .storage
@@ -205,17 +215,34 @@ impl AutomationEngine {
             .list_pending_buckets(PROACTIVE_PREFIX)
             .await?;
         let now = now_utc();
+        let mut live_keys = std::collections::HashSet::with_capacity(pending.len());
         let mut count = 0usize;
         for bucket in pending {
             let map_key = (bucket.automation_id, bucket.bucket_key.clone());
-            if active_keys.contains_key(&map_key) {
+            live_keys.insert(map_key.clone());
+            if let Some((_, existing_end)) = active_keys.get(&map_key)
+                && *existing_end == bucket.window_end
+            {
                 continue;
             }
-            let remaining = (bucket.window_end - now).to_std().unwrap_or(Duration::ZERO);
+            if let Some((old_key, _)) = active_keys.remove(&map_key) {
+                delay_queue.remove(&old_key);
+            }
+            let remaining = (bucket.window_end - now)
+                .to_std()
+                .unwrap_or(Duration::ZERO);
             let dq_key = delay_queue.insert(map_key.clone(), remaining);
-            active_keys.insert(map_key, dq_key);
+            active_keys.insert(map_key, (dq_key, bucket.window_end));
             count += 1;
         }
+        active_keys.retain(|k, (dq_key, _)| {
+            if live_keys.contains(k) {
+                true
+            } else {
+                delay_queue.remove(dq_key);
+                false
+            }
+        });
         Ok(count)
     }
 
@@ -223,7 +250,7 @@ impl AutomationEngine {
     pub async fn recover_pending_buckets(
         &self,
         delay_queue: &mut DelayQueue<(AutomationId, String)>,
-        active_keys: &mut HashMap<(AutomationId, String), Key>,
+        active_keys: &mut HashMap<(AutomationId, String), (Key, chrono::DateTime<Utc>)>,
     ) -> Result<usize> {
         let pending = self
             .storage
@@ -235,12 +262,14 @@ impl AutomationEngine {
 
         for bucket in pending {
             let map_key = (bucket.automation_id, bucket.bucket_key.clone());
-            if let Some(old_key) = active_keys.remove(&map_key) {
+            if let Some((old_key, _)) = active_keys.remove(&map_key) {
                 delay_queue.remove(&old_key);
             }
-            let remaining = (bucket.window_end - now).to_std().unwrap_or(Duration::ZERO);
+            let remaining = (bucket.window_end - now)
+                .to_std()
+                .unwrap_or(Duration::ZERO);
             let dq_key = delay_queue.insert(map_key.clone(), remaining);
-            active_keys.insert(map_key, dq_key);
+            active_keys.insert(map_key, (dq_key, bucket.window_end));
             count += 1;
         }
 
@@ -251,7 +280,7 @@ impl AutomationEngine {
         &self,
         event: &Event,
         delay_queue: &mut DelayQueue<(AutomationId, String)>,
-        active_keys: &mut HashMap<(AutomationId, String), Key>,
+        active_keys: &mut HashMap<(AutomationId, String), (Key, chrono::DateTime<Utc>)>,
         action_tasks: &mut JoinSet<()>,
         action_sem: &Arc<Semaphore>,
     ) -> Result<()> {
@@ -362,39 +391,31 @@ impl AutomationEngine {
         let (window_end, _) = compute_window_end(now, within_ms)?;
 
         let event_id_str = event.id.to_string();
-        let saved = self
+        let fired = self
             .storage
             .automations()
-            .increment_or_reset_reactive_bucket_dedup(
+            .record_reactive_event_and_maybe_trigger(
                 auto.id,
                 &bucket_key,
+                &event_id_str,
                 now,
                 window_end,
-                Some(&event_id_str),
+                threshold,
+                EVENT_DEDUP_RETENTION_SECS,
             )
             .await?;
-        if saved.count >= threshold {
-            let won = self
-                .storage
-                .automations()
-                .mark_bucket_triggered(auto.id, &bucket_key, now)
-                .await?;
-            if won {
-                let ctx = ActionContext {
-                    automation_id: auto.id,
-                    automation_name: auto.name.clone(),
-                    trigger_kind: "reactive".to_string(),
-                    reason: format!(
-                        "event `{}` reached threshold {}/{}",
-                        event.name, saved.count, threshold
-                    ),
-                    resource_id: event.resource_id.clone(),
-                    resource_kind: event.resource_kind.clone(),
-                    event: Some(event.clone()),
-                    triggered_at: now,
-                };
-                self.spawn_actions(actions, ctx, action_tasks, action_sem);
-            }
+        if fired {
+            let ctx = ActionContext {
+                automation_id: auto.id,
+                automation_name: auto.name.clone(),
+                trigger_kind: "reactive".to_string(),
+                reason: format!("event `{}` reached threshold {threshold}", event.name),
+                resource_id: event.resource_id.clone(),
+                resource_kind: event.resource_kind.clone(),
+                event: Some(event.clone()),
+                triggered_at: now,
+            };
+            self.spawn_actions(actions, ctx, action_tasks, action_sem);
         }
 
         Ok(())
@@ -409,13 +430,32 @@ impl AutomationEngine {
         expect_event_prefix: &str,
         within_ms: u64,
         delay_queue: &mut DelayQueue<(AutomationId, String)>,
-        active_keys: &mut HashMap<(AutomationId, String), Key>,
+        active_keys: &mut HashMap<(AutomationId, String), (Key, chrono::DateTime<Utc>)>,
     ) -> Result<()> {
         let bucket_key = format!("{PROACTIVE_PREFIX}{}", event.resource_id);
         let map_key = (auto.id, bucket_key.clone());
+        let is_expect = matches_prefix(expect_event_prefix, &event.name);
+        let is_after = !is_expect && matches_prefix(after_event_prefix, &event.name);
+        if !is_expect && !is_after {
+            return Ok(());
+        }
+        let now = now_utc();
+        let is_first = self
+            .storage
+            .automations()
+            .claim_automation_event_once(
+                auto.id,
+                &event.id.to_string(),
+                now,
+                EVENT_DEDUP_RETENTION_SECS,
+            )
+            .await?;
+        if !is_first {
+            return Ok(());
+        }
 
-        if matches_prefix(expect_event_prefix, &event.name) {
-            if let Some(dq_key) = active_keys.remove(&map_key) {
+        if is_expect {
+            if let Some((dq_key, _)) = active_keys.remove(&map_key) {
                 delay_queue.remove(&dq_key);
             }
             let _ = self
@@ -426,24 +466,21 @@ impl AutomationEngine {
             return Ok(());
         }
 
-        if matches_prefix(after_event_prefix, &event.name) {
-            if let Some(old_key) = active_keys.remove(&map_key) {
-                delay_queue.remove(&old_key);
-            }
-            let now = now_utc();
-            let (window_end, queue_dur) = compute_window_end(now, within_ms)?;
-            let bucket = AutomationBucket {
-                automation_id: auto.id,
-                bucket_key,
-                count: 1,
-                window_start: now,
-                window_end,
-                triggered_at: None,
-            };
-            self.storage.automations().upsert_bucket(&bucket).await?;
-            let dq_key = delay_queue.insert(map_key.clone(), queue_dur);
-            active_keys.insert(map_key, dq_key);
+        if let Some((old_key, _)) = active_keys.remove(&map_key) {
+            delay_queue.remove(&old_key);
         }
+        let (window_end, queue_dur) = compute_window_end(now, within_ms)?;
+        let bucket = AutomationBucket {
+            automation_id: auto.id,
+            bucket_key,
+            count: 1,
+            window_start: now,
+            window_end,
+            triggered_at: None,
+        };
+        self.storage.automations().upsert_bucket(&bucket).await?;
+        let dq_key = delay_queue.insert(map_key.clone(), queue_dur);
+        active_keys.insert(map_key, (dq_key, window_end));
 
         Ok(())
     }
@@ -452,7 +489,7 @@ impl AutomationEngine {
         &self,
         (automation_id, bucket_key): (AutomationId, String),
         delay_queue: &mut DelayQueue<(AutomationId, String)>,
-        active_keys: &mut HashMap<(AutomationId, String), Key>,
+        active_keys: &mut HashMap<(AutomationId, String), (Key, chrono::DateTime<Utc>)>,
         action_tasks: &mut JoinSet<()>,
         action_sem: &Arc<Semaphore>,
     ) -> Result<()> {
@@ -482,7 +519,7 @@ impl AutomationEngine {
                     "transient error loading proactive automation; re-scheduling retry"
                 );
                 let dq_key = delay_queue.insert(map_key.clone(), PROACTIVE_RETRY_DELAY);
-                active_keys.insert(map_key, dq_key);
+                active_keys.insert(map_key, (dq_key, now_utc() + chrono::Duration::seconds(5)));
                 return Ok(());
             }
         };
@@ -1230,5 +1267,177 @@ mod tests {
         shutdown.cancel();
         let _ = task.await;
         assert!(fired.is_ok(), "engine did not fire event after resubscribe");
+    }
+
+    #[tokio::test]
+    async fn proactive_redelivered_after_does_not_rearm_and_sweep_prunes_or_shortens_timers() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let broker = Arc::new(InMemoryBroker::new(16));
+        let exec = Arc::new(RecordingExecutor::default());
+        let auto = storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "pro-dedup-prune".to_string(),
+                enabled: true,
+                trigger: TriggerSpec::Proactive {
+                    after_event_prefix: "job.start".to_string(),
+                    expect_event_prefix: "job.done".to_string(),
+                    resource_kind: None,
+                    within_ms: 60_000,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "warn".to_string(),
+                    message: "timeout".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+
+        let engine = AutomationEngine::new(storage.clone(), broker, exec);
+        let mut dq = DelayQueue::new();
+        let mut active = HashMap::new();
+        let mut tasks = JoinSet::new();
+        let sem = Arc::new(Semaphore::new(4));
+
+        let ev_start = mk_event("job.start", "j-99", "job");
+        let ev_done = mk_event("job.done", "j-99", "job");
+        engine
+            .handle_event(&ev_start, &mut dq, &mut active, &mut tasks, &sem)
+            .await
+            .unwrap();
+        assert_eq!(active.len(), 1);
+        engine
+            .handle_event(&ev_done, &mut dq, &mut active, &mut tasks, &sem)
+            .await
+            .unwrap();
+        assert!(active.is_empty());
+        // Re-delivering original start event must NOT re-arm bucket!
+        engine
+            .handle_event(&ev_start, &mut dq, &mut active, &mut tasks, &sem)
+            .await
+            .unwrap();
+        assert!(active.is_empty());
+
+        // Arm a bucket, shorten its window_end in DB, verify sweep updates deadline; delete in DB, verify sweep prunes.
+        let ev_start2 = mk_event("job.start", "j-100", "job");
+        engine
+            .handle_event(&ev_start2, &mut dq, &mut active, &mut tasks, &sem)
+            .await
+            .unwrap();
+        let map_key = (auto.id, format!("{PROACTIVE_PREFIX}j-100"));
+        let shortened = now_utc() + ChronoDuration::seconds(2);
+        storage
+            .automations()
+            .upsert_bucket(&AutomationBucket {
+                automation_id: auto.id,
+                bucket_key: map_key.1.clone(),
+                count: 1,
+                window_start: now_utc(),
+                window_end: shortened,
+                triggered_at: None,
+            })
+            .await
+            .unwrap();
+        let updated = engine
+            .recover_missing_pending_buckets(&mut dq, &mut active)
+            .await
+            .unwrap();
+        assert_eq!(updated, 1);
+        assert_eq!(active.get(&map_key).unwrap().1, shortened);
+
+        storage
+            .automations()
+            .delete_bucket(auto.id, &map_key.1)
+            .await
+            .unwrap();
+        engine
+            .recover_missing_pending_buckets(&mut dq, &mut active)
+            .await
+            .unwrap();
+        assert!(active.is_empty());
+    }
+
+    #[tokio::test]
+    async fn engine_explicitly_acks_delivery_after_processing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::mpsc;
+        use tokio_stream::wrappers::ReceiverStream;
+
+        #[derive(Debug)]
+        struct AckBroker {
+            tx: std::sync::Mutex<Option<mpsc::Sender<rustflow_messaging::EventDelivery>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl EventBroker for AckBroker {
+            fn broker_name(&self) -> &'static str {
+                "ack-test"
+            }
+            async fn publish(&self, _event: Event) -> Result<()> {
+                Ok(())
+            }
+            async fn subscribe(&self) -> Result<rustflow_messaging::EventStream> {
+                let (_tx, rx) = mpsc::channel(4);
+                Ok(Box::pin(ReceiverStream::new(rx)))
+            }
+            async fn subscribe_group_ack(
+                &self,
+                _group: &str,
+            ) -> Result<rustflow_messaging::DeliveryStream> {
+                let (tx, rx) = mpsc::channel(8);
+                *self.tx.lock().unwrap() = Some(tx);
+                Ok(Box::pin(ReceiverStream::new(rx)))
+            }
+        }
+
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let acks = Arc::new(AtomicUsize::new(0));
+        let broker = Arc::new(AckBroker {
+            tx: std::sync::Mutex::new(None),
+        });
+        let exec = Arc::new(RecordingExecutor::default());
+        let shutdown = CancellationToken::new();
+        let engine = AutomationEngine::new(storage, broker.clone(), exec);
+        let run_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            engine.run(run_shutdown).await.unwrap();
+        });
+
+        let tx = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(t) = broker.tx.lock().unwrap().take() {
+                    break t;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let acks_cb = acks.clone();
+        tx.send(rustflow_messaging::EventDelivery::with_ack(
+            mk_event("ack.test", "r1", "job"),
+            Box::new(move || {
+                Box::pin(async move {
+                    acks_cb.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            }),
+        ))
+        .await
+        .unwrap();
+
+        let ok = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if acks.load(Ordering::SeqCst) == 1 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        shutdown.cancel();
+        let _ = task.await;
+        assert!(ok.is_ok(), "engine did not invoke explicit delivery ack");
     }
 }

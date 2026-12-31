@@ -212,10 +212,16 @@ pub(crate) async fn ingest_logs(
     State(state): State<HttpState>,
     Json(body): Json<IngestLogsBody>,
 ) -> Response {
+    const MAX_INGEST_LOG_BATCH: usize = 1_000;
     let items = match body {
         IngestLogsBody::Batch { logs } => logs,
         IngestLogsBody::Single(item) => vec![item],
     };
+    if items.len() > MAX_INGEST_LOG_BATCH {
+        return error_response(RustflowError::InvalidInput(format!(
+            "log batch exceeds maximum size ({MAX_INGEST_LOG_BATCH})"
+        )));
+    }
     let mut entries = Vec::with_capacity(items.len());
     for item in items {
         let flow_run_id = match parse_opt_id::<FlowRunId>(item.flow_run_id, "flow_run_id") {

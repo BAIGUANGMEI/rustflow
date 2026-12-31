@@ -6,12 +6,13 @@ pub mod nats;
 #[cfg(feature = "redis")]
 pub mod redis_streams;
 
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
 #[cfg(not(all(feature = "redis", feature = "nats")))]
 use rustflow_core::RustflowError;
 use rustflow_core::{Event, MessagingConfig, Result};
@@ -22,8 +23,58 @@ pub use nats::NatsBroker;
 #[cfg(feature = "redis")]
 pub use redis_streams::RedisStreamsBroker;
 
+/// Boxed future executed to explicitly acknowledge a delivered event after processing.
+pub type AckFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+
+/// Closure invoked once consumer processing succeeds.
+pub type AckCallback = Box<dyn FnOnce() -> AckFuture + Send>;
+
+/// Domain event paired with an optional post-processing acknowledgement callback.
+pub struct EventDelivery {
+    pub event: Event,
+    ack: Option<AckCallback>,
+}
+
+impl fmt::Debug for EventDelivery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EventDelivery")
+            .field("event", &self.event)
+            .field("requires_ack", &self.ack.is_some())
+            .finish()
+    }
+}
+
+impl EventDelivery {
+    /// Wraps an event that requires no explicit broker acknowledgement.
+    #[must_use]
+    pub fn auto_acked(event: Event) -> Self {
+        Self { event, ack: None }
+    }
+
+    /// Wraps an event with an explicit post-processing acknowledgement callback.
+    #[must_use]
+    pub fn with_ack(event: Event, ack: AckCallback) -> Self {
+        Self {
+            event,
+            ack: Some(ack),
+        }
+    }
+
+    /// Acknowledges successful processing of this event on the underlying broker.
+    pub async fn ack(mut self) -> Result<()> {
+        if let Some(cb) = self.ack.take() {
+            cb().await
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Boxed stream of domain events delivered by an [`EventBroker`].
 pub type EventStream = Pin<Box<dyn Stream<Item = Event> + Send>>;
+
+/// Boxed stream of event deliveries supporting explicit post-processing acknowledgement.
+pub type DeliveryStream = Pin<Box<dyn Stream<Item = EventDelivery> + Send>>;
 
 /// Dyn-compatible pub/sub event bus powering automations, gRPC streams, and SSE.
 #[async_trait]
@@ -41,6 +92,12 @@ pub trait EventBroker: Send + Sync + Debug {
     /// so cluster replicas share delivery instead of duplicating every event.
     async fn subscribe_group(&self, _group: &str) -> Result<EventStream> {
         self.subscribe().await
+    }
+
+    /// Subscribes using a named competing-consumer group with explicit post-processing ack.
+    async fn subscribe_group_ack(&self, group: &str) -> Result<DeliveryStream> {
+        let stream = self.subscribe_group(group).await?;
+        Ok(Box::pin(stream.map(EventDelivery::auto_acked)))
     }
 }
 

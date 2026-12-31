@@ -258,6 +258,8 @@ impl RustflowWorker {
 
         let hb_stop = CancellationToken::new();
         let hb_cancel = hb_stop.clone();
+        let superseded = CancellationToken::new();
+        let hb_superseded = superseded.clone();
         let draining = Arc::new(AtomicBool::new(false));
         let hb_draining = draining.clone();
         let jobs_cancel = CancellationToken::new();
@@ -288,6 +290,13 @@ impl RustflowWorker {
                             () = hb_cancel.cancelled() => break,
                             res = hb_client.heartbeat(auth_req(req, &hb_headers)) => {
                                 if let Err(err) = res {
+                                    if err.code() == tonic::Code::Aborted
+                                        || err.message().contains("worker session superseded")
+                                    {
+                                        tracing::warn!(error = %err, "worker session superseded during heartbeat; shutting down worker loop");
+                                        hb_superseded.cancel();
+                                        break;
+                                    }
                                     tracing::warn!(error = %err, "worker heartbeat failed");
                                 }
                             }
@@ -299,7 +308,7 @@ impl RustflowWorker {
 
         let mut job_tasks = tokio::task::JoinSet::new();
 
-        while !shutdown.is_cancelled() {
+        while !shutdown.is_cancelled() && !superseded.is_cancelled() {
             while job_tasks.try_join_next().is_some() {}
 
             let stream_res = stream_client
@@ -318,9 +327,17 @@ impl RustflowWorker {
             let mut stream = match stream_res {
                 Ok(resp) => resp.into_inner(),
                 Err(err) => {
+                    if err.code() == tonic::Code::Aborted
+                        || err.message().contains("worker session superseded")
+                    {
+                        tracing::warn!(error = %err, "worker session superseded on StreamWork; shutting down worker loop");
+                        superseded.cancel();
+                        break;
+                    }
                     tracing::warn!(error = %err, "StreamWork failed; reconnecting");
                     tokio::select! {
                         () = shutdown.cancelled() => break,
+                        () = superseded.cancelled() => break,
                         () = tokio::time::sleep(self.config.reconnect_delay) => continue,
                     }
                 }
@@ -329,6 +346,7 @@ impl RustflowWorker {
             loop {
                 let permit = tokio::select! {
                     () = shutdown.cancelled() => break,
+                    () = superseded.cancelled() => break,
                     Some(_) = job_tasks.join_next(), if !job_tasks.is_empty() => continue,
                     p = semaphore.clone().acquire_owned() => match p {
                         Ok(permit) => permit,
@@ -338,6 +356,10 @@ impl RustflowWorker {
 
                 tokio::select! {
                     () = shutdown.cancelled() => {
+                        drop(permit);
+                        break;
+                    }
+                    () = superseded.cancelled() => {
                         drop(permit);
                         break;
                     }
@@ -387,6 +409,13 @@ impl RustflowWorker {
                         }
                         Err(err) => {
                             drop(permit);
+                            if err.code() == tonic::Code::Aborted
+                                || err.message().contains("worker session superseded")
+                            {
+                                tracing::warn!(error = %err, "worker session superseded in StreamWork; shutting down worker loop");
+                                superseded.cancel();
+                                break;
+                            }
                             tracing::warn!(error = %err, "StreamWork error; reconnecting");
                             break;
                         }
@@ -394,9 +423,10 @@ impl RustflowWorker {
                 }
             }
 
-            if !shutdown.is_cancelled() {
+            if !shutdown.is_cancelled() && !superseded.is_cancelled() {
                 tokio::select! {
                     () = shutdown.cancelled() => break,
+                    () = superseded.cancelled() => break,
                     () = tokio::time::sleep(self.config.reconnect_delay) => {}
                 }
             }

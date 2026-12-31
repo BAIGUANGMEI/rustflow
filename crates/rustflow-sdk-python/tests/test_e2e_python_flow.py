@@ -927,7 +927,19 @@ def test_python_m9_pull_steps_and_worker_live_stdout_stderr(rustflow_server: str
                 a["key"] == "m9-git-art" and a["data"]["markdown"] == "pulled:pinned-v1"
                 for a in detail["artifacts"]
             )
-            _, logs_resp = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}/logs")
+            # Worker log_forwarder flushes stdout over gRPC on a 100ms tick after child exit.
+            log_deadline = time.time() + 5.0
+            logs_resp = {"logs": []}
+            while time.time() < log_deadline:
+                _, logs_resp = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}/logs")
+                if any(
+                    l["logger_name"] == "worker.process"
+                    and l["level"] == "INFO"
+                    and "bare-stdout-from-git-flow:pinned-v1" in l["message"]
+                    for l in logs_resp["logs"]
+                ):
+                    break
+                time.sleep(0.1)
             assert any(
                 l["logger_name"] == "worker.process"
                 and l["level"] == "INFO"

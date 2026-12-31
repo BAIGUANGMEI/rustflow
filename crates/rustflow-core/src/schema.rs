@@ -26,6 +26,12 @@ pub fn merge_parameters(defaults: &Value, overrides: Option<&Value>) -> Value {
     }
 }
 
+struct ValidationCtx<'a> {
+    root: &'a Value,
+    remaining_steps: usize,
+    active_refs: HashSet<(String, String)>,
+}
+
 /// Validates `instance` against a JSON Schema document (`parameter_schema`).
 ///
 /// An empty object `{}` or `null` schema permits any value.
@@ -43,18 +49,12 @@ pub fn validate_parameters(schema: &Value, instance: &Value) -> Result<()> {
     }
 
     let mut errors = Vec::new();
-    let mut visited_refs = HashSet::new();
-    let mut remaining_steps = MAX_VALIDATION_STEPS;
-    validate_node(
-        schema,
-        schema,
-        instance,
-        "$",
-        0,
-        &mut remaining_steps,
-        &mut visited_refs,
-        &mut errors,
-    );
+    let mut ctx = ValidationCtx {
+        root: schema,
+        remaining_steps: MAX_VALIDATION_STEPS,
+        active_refs: HashSet::new(),
+    };
+    validate_node(&mut ctx, schema, instance, "$", 0, &mut errors);
 
     if errors.is_empty() {
         Ok(())
@@ -67,46 +67,35 @@ pub fn validate_parameters(schema: &Value, instance: &Value) -> Result<()> {
 }
 
 fn validate_node(
-    root: &Value,
+    ctx: &mut ValidationCtx<'_>,
     schema: &Value,
     instance: &Value,
     path: &str,
     depth: usize,
-    remaining_steps: &mut usize,
-    active_refs: &mut HashSet<(String, String)>,
     errors: &mut Vec<String>,
 ) {
     if depth > MAX_VALIDATION_DEPTH {
         errors.push(format!("{path}: schema validation max depth exceeded"));
         return;
     }
-    if *remaining_steps == 0 {
+    if ctx.remaining_steps == 0 {
         errors.push(format!("{path}: schema validation complexity limit exceeded"));
         return;
     }
-    *remaining_steps -= 1;
+    ctx.remaining_steps -= 1;
     let Some(obj) = schema.as_object() else {
         return;
     };
 
     if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
         let ref_key = (ref_str.to_string(), path.to_string());
-        if active_refs.contains(&ref_key) {
+        if ctx.active_refs.contains(&ref_key) {
             return;
         }
-        if let Some(target) = resolve_local_ref(root, ref_str) {
-            active_refs.insert(ref_key.clone());
-            validate_node(
-                root,
-                target,
-                instance,
-                path,
-                depth + 1,
-                remaining_steps,
-                active_refs,
-                errors,
-            );
-            active_refs.remove(&ref_key);
+        if let Some(target) = resolve_local_ref(ctx.root, ref_str) {
+            ctx.active_refs.insert(ref_key.clone());
+            validate_node(ctx, target, instance, path, depth + 1, errors);
+            ctx.active_refs.remove(&ref_key);
         } else {
             errors.push(format!("{path}: unresolved schema $ref `{ref_str}`"));
         }
@@ -141,27 +130,14 @@ fn validate_node(
     match instance {
         Value::String(s) => validate_string(obj, s, path, errors),
         Value::Number(n) => validate_number(obj, n, path, errors),
-        Value::Array(items) => {
-            validate_array(root, obj, items, path, depth, remaining_steps, active_refs, errors)
-        }
-        Value::Object(map) => {
-            validate_object(root, obj, map, path, depth, remaining_steps, active_refs, errors)
-        }
+        Value::Array(items) => validate_array(ctx, obj, items, path, depth, errors),
+        Value::Object(map) => validate_object(ctx, obj, map, path, depth, errors),
         _ => {}
     }
 
     if let Some(all_of) = obj.get("allOf").and_then(Value::as_array) {
         for sub in all_of {
-            validate_node(
-                root,
-                sub,
-                instance,
-                path,
-                depth + 1,
-                remaining_steps,
-                active_refs,
-                errors,
-            );
+            validate_node(ctx, sub, instance, path, depth + 1, errors);
         }
     }
 
@@ -170,19 +146,10 @@ fn validate_node(
     {
         let matched = any_of.iter().any(|sub| {
             let mut sub_errors = Vec::new();
-            validate_node(
-                root,
-                sub,
-                instance,
-                path,
-                depth + 1,
-                remaining_steps,
-                active_refs,
-                &mut sub_errors,
-            );
+            validate_node(ctx, sub, instance, path, depth + 1, &mut sub_errors);
             sub_errors.is_empty()
         });
-        if *remaining_steps == 0 {
+        if ctx.remaining_steps == 0 {
             errors.push(format!(
                 "{path}: schema validation complexity limit exceeded"
             ));
@@ -200,20 +167,11 @@ fn validate_node(
             .iter()
             .filter(|sub| {
                 let mut sub_errors = Vec::new();
-                validate_node(
-                    root,
-                    sub,
-                    instance,
-                    path,
-                    depth + 1,
-                    remaining_steps,
-                    active_refs,
-                    &mut sub_errors,
-                );
+                validate_node(ctx, sub, instance, path, depth + 1, &mut sub_errors);
                 sub_errors.is_empty()
             })
             .count();
-        if *remaining_steps == 0 {
+        if ctx.remaining_steps == 0 {
             errors.push(format!(
                 "{path}: schema validation complexity limit exceeded"
             ));
@@ -289,13 +247,11 @@ fn validate_number(
 }
 
 fn validate_array(
-    root: &Value,
+    ctx: &mut ValidationCtx<'_>,
     obj: &Map<String, Value>,
     items: &[Value],
     path: &str,
     depth: usize,
-    remaining_steps: &mut usize,
-    active_refs: &mut HashSet<(String, String)>,
     errors: &mut Vec<String>,
 ) {
     let len = items.len() as u64;
@@ -326,28 +282,17 @@ fn validate_array(
     if let Some(item_schema) = obj.get("items") {
         for (idx, item) in items.iter().enumerate() {
             let child_path = format!("{path}[{idx}]");
-            validate_node(
-                root,
-                item_schema,
-                item,
-                &child_path,
-                depth + 1,
-                remaining_steps,
-                active_refs,
-                errors,
-            );
+            validate_node(ctx, item_schema, item, &child_path, depth + 1, errors);
         }
     }
 }
 
 fn validate_object(
-    root: &Value,
+    ctx: &mut ValidationCtx<'_>,
     obj: &Map<String, Value>,
     map: &Map<String, Value>,
     path: &str,
     depth: usize,
-    remaining_steps: &mut usize,
-    active_refs: &mut HashSet<(String, String)>,
     errors: &mut Vec<String>,
 ) {
     if let Some(required) = obj.get("required").and_then(Value::as_array) {
@@ -363,16 +308,7 @@ fn validate_object(
         for (k, prop_schema) in props_map {
             if let Some(val) = map.get(k) {
                 let child_path = format!("{path}.{k}");
-                validate_node(
-                    root,
-                    prop_schema,
-                    val,
-                    &child_path,
-                    depth + 1,
-                    remaining_steps,
-                    active_refs,
-                    errors,
-                );
+                validate_node(ctx, prop_schema, val, &child_path, depth + 1, errors);
             }
         }
     }
@@ -389,16 +325,7 @@ fn validate_object(
                 Value::Bool(true) => {}
                 sub_schema @ Value::Object(_) => {
                     let child_path = format!("{path}.{k}");
-                    validate_node(
-                        root,
-                        sub_schema,
-                        val,
-                        &child_path,
-                        depth + 1,
-                        remaining_steps,
-                        active_refs,
-                        errors,
-                    );
+                    validate_node(ctx, sub_schema, val, &child_path, depth + 1, errors);
                 }
                 _ => {}
             }

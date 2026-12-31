@@ -873,3 +873,173 @@ def test_workspace_override_propagates_and_submit_diamond_no_deadlock(
         return int(final.result(timeout=15))
 
     assert diamond_submit_flow() == 7
+
+
+def test_batch_b_task_flow_cancelled_store_failure_proxy_redaction_and_tar_cap(
+    rustflow_server: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rustflow.context import FlowRunContext, _current_flow
+    from rustflow.exceptions import FlowCancelledError
+    from rustflow.pull import _exec_git_clone, _exec_http_archive, _safe_extract_tar
+
+    # 1. FlowCancelledError inside @task with retries>0 must NOT retry and must propose cancelled.
+    states: list[tuple[str, str | None]] = []
+
+    class _FakeSession:
+        flow_run_id = "00000000-0000-0000-0000-000000000011"
+
+        def is_cancelled(self) -> bool:
+            return False
+
+        def create_task_run(self, **_: Any) -> tuple[str, int]:
+            return ("00000000-0000-0000-0000-000000000012", 1)
+
+        def propose_task_state(
+            self,
+            task_run_id: str,
+            expected_version: int,
+            state_type: str,
+            message: str | None = None,
+            data_ref: str | None = None,
+            details_json: str = "{}",
+        ) -> str:
+            states.append((state_type, message))
+            return json.dumps(
+                {
+                    "decision": {"decision": "accept", "state": {"details": {}}},
+                    "new_version": expected_version + 1,
+                }
+            )
+
+    attempts = {"sync": 0, "async": 0}
+
+    @task(name="fc-sync", retries=3)
+    def fc_sync() -> None:
+        attempts["sync"] += 1
+        raise FlowCancelledError("cancelled inside sync task")
+
+    @task(name="fc-async", retries=3)
+    async def fc_async() -> None:
+        attempts["async"] += 1
+        raise FlowCancelledError("cancelled inside async task")
+
+    tok = _current_flow.set(
+        FlowRunContext(
+            session=_FakeSession(),
+            flow_run_id="00000000-0000-0000-0000-000000000011",
+            api_url=rustflow_server,
+        )
+    )
+    try:
+        with pytest.raises(FlowCancelledError):
+            fc_sync()
+        with pytest.raises(FlowCancelledError):
+            asyncio.run(fc_async())
+    finally:
+        _current_flow.reset(tok)
+    assert attempts == {"sync": 1, "async": 1}
+    assert [s for s, _ in states if s == "cancelled"] == ["cancelled", "cancelled"]
+    assert all(s != "failed" for s, _ in states)
+
+    # 2. store.put() failure inside @task must mark task failed instead of leaving it Running.
+    put_states: list[str] = []
+
+    class _FailStore:
+        def put(self, key: str, value: Any) -> str:
+            raise OSError("disk full")
+
+        def get(self, uri: str) -> Any:
+            return None
+
+    class _FakeSession2(_FakeSession):
+        def propose_task_state(
+            self,
+            task_run_id: str,
+            expected_version: int,
+            state_type: str,
+            message: str | None = None,
+            data_ref: str | None = None,
+            details_json: str = "{}",
+        ) -> str:
+            put_states.append(state_type)
+            return json.dumps(
+                {
+                    "decision": {"decision": "accept", "state": {"details": {}}},
+                    "new_version": expected_version + 1,
+                }
+            )
+
+    @task(name="fail-store-task", persist_result=True, result_store=_FailStore())
+    def fail_store_task() -> dict[str, int]:
+        return {"ok": 1}
+
+    tok2 = _current_flow.set(
+        FlowRunContext(
+            session=_FakeSession2(),
+            flow_run_id="00000000-0000-0000-0000-000000000011",
+            api_url=rustflow_server,
+        )
+    )
+    try:
+        with pytest.raises(OSError, match="disk full"):
+            fail_store_task()
+    finally:
+        _current_flow.reset(tok2)
+    assert put_states[-1] == "failed"
+
+    # 3. asyncio.CancelledError in async @flow marks flow run cancelled (not failed).
+    @flow(name="async-cancel-flow", namespace="audit", api_url=rustflow_server)
+    async def async_cancel_flow() -> None:
+        raise asyncio.CancelledError("caller cancelled")
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(async_cancel_flow())
+    _, runs_resp = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs?limit=50")
+    cancelled_run = next(
+        r for r in runs_resp["flow_runs"] if r["name"].startswith("async-cancel-flow")
+    )
+    assert cancelled_run["state_type"] == "cancelled"
+
+    # 4. http_archive ignores HTTP_PROXY when allow_private_network=False (blocks private host directly).
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.delenv("RUSTFLOW_ALLOW_PRIVATE_PULL", raising=False)
+    with pytest.raises(RustflowError, match="SSRF policy"):
+        _exec_http_archive(
+            {"url": "http://127.0.0.1:12345/archive.tar.gz"},
+            tmp_path,
+            tmp_path,
+            rustflow_server,
+            None,
+        )
+
+    # 5. git_clone redacts inline password from repository URL in stderr.
+    def _fake_git_fail(*args: Any, **kwargs: Any) -> Any:
+        import subprocess as _sp
+
+        return _sp.CompletedProcess(
+            args=args[0],
+            returncode=128,
+            stdout="",
+            stderr="fatal: auth failed for https://user:inline-s3cr3t%21@example.com/org/repo.git",
+        )
+
+    monkeypatch.setattr("rustflow.pull.subprocess.run", _fake_git_fail)
+    with pytest.raises(RustflowError) as exc_info:
+        _exec_git_clone(
+            {"repository": "https://user:inline-s3cr3t%21@example.com/org/repo.git"},
+            tmp_path,
+            tmp_path,
+            rustflow_server,
+            None,
+        )
+    assert "inline-s3cr3t" not in str(exc_info.value)
+
+    # 6. _safe_extract_tar enforces incremental max_files cap.
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
+        for i in range(5):
+            info = tarfile.TarInfo(f"f{i}.txt")
+            info.size = 1
+            tf.addfile(info, io.BytesIO(b"x"))
+    with pytest.raises(RustflowError, match="maximum file count"):
+        _safe_extract_tar(tar_buf.getvalue(), tmp_path / "tar_out", max_files=3)

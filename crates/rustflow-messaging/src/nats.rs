@@ -9,7 +9,7 @@ use rustflow_core::{Event, Result, RustflowError};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::{EventBroker, EventStream};
+use crate::{DeliveryStream, EventBroker, EventDelivery, EventStream};
 
 const SUBSCRIBER_BUFFER: usize = 256;
 const STREAM_MAX_MESSAGES: i64 = 100_000;
@@ -101,7 +101,11 @@ impl NatsBroker {
         }
     }
 
-    async fn spawn_jetstream_consumer(&self, durable_name: Option<String>) -> Result<EventStream> {
+    async fn spawn_jetstream_consumer(
+        &self,
+        durable_name: Option<String>,
+        defer_ack: bool,
+    ) -> Result<DeliveryStream> {
         let stream = self
             .jetstream
             .get_stream(&self.subject_prefix)
@@ -109,7 +113,7 @@ impl NatsBroker {
             .map_err(|err| {
                 RustflowError::Internal(format!("nats jetstream get_stream failed: {err}"))
             })?;
-        let config = jetstream::consumer::pull::Config {
+        let base_config = jetstream::consumer::pull::Config {
             durable_name: durable_name.clone(),
             filter_subject: self.wildcard_subject.clone(),
             deliver_policy: jetstream::consumer::DeliverPolicy::New,
@@ -117,7 +121,7 @@ impl NatsBroker {
             ..Default::default()
         };
         let consumer =
-            Self::get_or_create_consumer(&stream, durable_name.as_deref(), config.clone())
+            Self::get_or_create_consumer(&stream, durable_name.as_deref(), base_config.clone())
                 .await
                 .map_err(|err| {
                     RustflowError::Internal(format!("nats jetstream create_consumer failed: {err}"))
@@ -132,6 +136,7 @@ impl NatsBroker {
 
         tokio::spawn(async move {
             let mut backoff = RECONNECT_INITIAL_BACKOFF;
+            let mut last_stream_seq: Option<u64> = None;
             loop {
                 tokio::select! {
                     () = tx.closed() => break,
@@ -139,18 +144,40 @@ impl NatsBroker {
                         match maybe_msg {
                             Some(Ok(msg)) => {
                                 backoff = RECONNECT_INITIAL_BACKOFF;
+                                if let Ok(info) = msg.info() {
+                                    last_stream_seq = Some(info.stream_sequence);
+                                }
                                 match serde_json::from_slice::<Event>(&msg.payload) {
                                     Ok(event) => {
-                                        if tx.send(event).await.is_err() {
+                                        let delivery = if defer_ack {
+                                            EventDelivery::with_ack(
+                                                event,
+                                                Box::new(move || {
+                                                    Box::pin(async move {
+                                                        msg.ack().await.map_err(|err| {
+                                                            RustflowError::Internal(format!(
+                                                                "nats JetStream ack failed: {err}"
+                                                            ))
+                                                        })
+                                                    })
+                                                }),
+                                            )
+                                        } else {
+                                            if let Err(err) = msg.ack().await {
+                                                tracing::warn!(error = %err, "failed to ack NATS JetStream message");
+                                            }
+                                            EventDelivery::auto_acked(event)
+                                        };
+                                        if tx.send(delivery).await.is_err() {
                                             break;
                                         }
                                     }
                                     Err(err) => {
                                         tracing::warn!(error = %err, "dropping malformed event JSON from NATS JetStream");
+                                        if let Err(ack_err) = msg.ack().await {
+                                            tracing::warn!(error = %ack_err, "failed to ack malformed NATS JetStream message");
+                                        }
                                     }
-                                }
-                                if let Err(err) = msg.ack().await {
-                                    tracing::warn!(error = %err, "failed to ack NATS JetStream message");
                                 }
                             }
                             Some(Err(err)) => {
@@ -161,8 +188,17 @@ impl NatsBroker {
                                     }
                                     tokio::time::sleep(backoff).await;
                                     backoff = (backoff.saturating_mul(2)).min(RECONNECT_MAX_BACKOFF);
+                                    let mut cfg = base_config.clone();
+                                    if durable_name.is_none()
+                                        && let Some(seq) = last_stream_seq
+                                    {
+                                        cfg.deliver_policy =
+                                            jetstream::consumer::DeliverPolicy::ByStartSequence {
+                                                start_sequence: seq.saturating_add(1),
+                                            };
+                                    }
                                     if let Ok(s) = jetstream.get_stream(&stream_name).await
-                                        && let Ok(c) = Self::get_or_create_consumer(&s, durable_name.as_deref(), config.clone()).await
+                                        && let Ok(c) = Self::get_or_create_consumer(&s, durable_name.as_deref(), cfg).await
                                         && let Ok(m) = c.messages().await
                                     {
                                         messages = m;
@@ -178,8 +214,17 @@ impl NatsBroker {
                                     }
                                     tokio::time::sleep(backoff).await;
                                     backoff = (backoff.saturating_mul(2)).min(RECONNECT_MAX_BACKOFF);
+                                    let mut cfg = base_config.clone();
+                                    if durable_name.is_none()
+                                        && let Some(seq) = last_stream_seq
+                                    {
+                                        cfg.deliver_policy =
+                                            jetstream::consumer::DeliverPolicy::ByStartSequence {
+                                                start_sequence: seq.saturating_add(1),
+                                            };
+                                    }
                                     if let Ok(s) = jetstream.get_stream(&stream_name).await
-                                        && let Ok(c) = Self::get_or_create_consumer(&s, durable_name.as_deref(), config.clone()).await
+                                        && let Ok(c) = Self::get_or_create_consumer(&s, durable_name.as_deref(), cfg).await
                                         && let Ok(m) = c.messages().await
                                     {
                                         messages = m;
@@ -219,11 +264,20 @@ impl EventBroker for NatsBroker {
     }
 
     async fn subscribe(&self) -> Result<EventStream> {
-        self.spawn_jetstream_consumer(None).await
+        let deliveries = self.spawn_jetstream_consumer(None, false).await?;
+        Ok(Box::pin(deliveries.map(|d| d.event)))
     }
 
     async fn subscribe_group(&self, group: &str) -> Result<EventStream> {
-        self.spawn_jetstream_consumer(Some(group.to_string())).await
+        let deliveries = self
+            .spawn_jetstream_consumer(Some(group.to_string()), false)
+            .await?;
+        Ok(Box::pin(deliveries.map(|d| d.event)))
+    }
+
+    async fn subscribe_group_ack(&self, group: &str) -> Result<DeliveryStream> {
+        self.spawn_jetstream_consumer(Some(group.to_string()), true)
+            .await
     }
 }
 

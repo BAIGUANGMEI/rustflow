@@ -34,6 +34,7 @@ fn push_line_chunk(
     chunk: &[u8],
     stream: LogStream,
     log_tx: Option<&LogLineSender>,
+    dropped_lines: &mut u64,
 ) {
     append_tail(tail, chunk);
     let Some(tx) = log_tx else {
@@ -50,7 +51,9 @@ fn push_line_chunk(
                     pending.pop();
                 }
                 let line = String::from_utf8_lossy(pending).into_owned();
-                let _ = tx.try_send(LogLine { stream, line });
+                if tx.try_send(LogLine { stream, line }).is_err() {
+                    *dropped_lines += 1;
+                }
                 pending.clear();
                 rest = &rest[pos + 1..];
             }
@@ -60,7 +63,9 @@ fn push_line_chunk(
                 rest = &rest[take..];
                 if pending.len() >= MAX_LINE_BYTES {
                     let line = String::from_utf8_lossy(pending).into_owned();
-                    let _ = tx.try_send(LogLine { stream, line });
+                    if tx.try_send(LogLine { stream, line }).is_err() {
+                        *dropped_lines += 1;
+                    }
                     pending.clear();
                 }
             }
@@ -68,7 +73,12 @@ fn push_line_chunk(
     }
 }
 
-fn flush_pending_line(pending: &mut Vec<u8>, stream: LogStream, log_tx: Option<&LogLineSender>) {
+fn flush_pending_line(
+    pending: &mut Vec<u8>,
+    stream: LogStream,
+    log_tx: Option<&LogLineSender>,
+    dropped_lines: &mut u64,
+) {
     if pending.is_empty() {
         return;
     }
@@ -77,7 +87,9 @@ fn flush_pending_line(pending: &mut Vec<u8>, stream: LogStream, log_tx: Option<&
             pending.pop();
         }
         let line = String::from_utf8_lossy(pending).into_owned();
-        let _ = tx.try_send(LogLine { stream, line });
+        if tx.try_send(LogLine { stream, line }).is_err() {
+            *dropped_lines += 1;
+        }
     }
     pending.clear();
 }
@@ -147,6 +159,7 @@ impl DockerDriver {
             let mut stderr_tail = Vec::new();
             let mut stdout_pending = Vec::new();
             let mut stderr_pending = Vec::new();
+            let mut dropped_lines = 0u64;
 
             while let Some(item) = stream.next().await {
                 match item {
@@ -156,6 +169,7 @@ impl DockerDriver {
                         &message,
                         LogStream::Stdout,
                         log_tx.as_ref(),
+                        &mut dropped_lines,
                     ),
                     Ok(LogOutput::StdErr { message }) => push_line_chunk(
                         &mut stderr_pending,
@@ -163,6 +177,7 @@ impl DockerDriver {
                         &message,
                         LogStream::Stderr,
                         log_tx.as_ref(),
+                        &mut dropped_lines,
                     ),
                     Ok(_) => {}
                     Err(err) => {
@@ -172,8 +187,21 @@ impl DockerDriver {
                 }
             }
 
-            flush_pending_line(&mut stdout_pending, LogStream::Stdout, log_tx.as_ref());
-            flush_pending_line(&mut stderr_pending, LogStream::Stderr, log_tx.as_ref());
+            flush_pending_line(
+                &mut stdout_pending,
+                LogStream::Stdout,
+                log_tx.as_ref(),
+                &mut dropped_lines,
+            );
+            flush_pending_line(
+                &mut stderr_pending,
+                LogStream::Stderr,
+                log_tx.as_ref(),
+                &mut dropped_lines,
+            );
+            if dropped_lines > 0 {
+                tracing::warn!(%container_id, dropped_lines, "dropped docker log lines because live log channel was full or closed");
+            }
 
             (
                 String::from_utf8_lossy(&stdout_tail).into_owned(),
@@ -203,6 +231,14 @@ impl InfraDriver for DockerDriver {
         cancel: CancellationToken,
         log_tx: Option<LogLineSender>,
     ) -> Result<ExecutionReport> {
+        if cancel.is_cancelled() {
+            return Ok(ExecutionReport {
+                exit_code: None,
+                stdout_tail: String::new(),
+                stderr_tail: "docker container cancelled before start".to_string(),
+                success: false,
+            });
+        }
         let image = job
             .image
             .or_else(|| self.default_image.clone())
@@ -319,11 +355,20 @@ mod tests {
         let mut pending = Vec::new();
         let mut tail = Vec::new();
         let huge = vec![b'x'; MAX_LINE_BYTES + 123];
-        push_line_chunk(&mut pending, &mut tail, &huge, LogStream::Stdout, Some(&tx));
+        let mut dropped_lines = 0u64;
+        push_line_chunk(
+            &mut pending,
+            &mut tail,
+            &huge,
+            LogStream::Stdout,
+            Some(&tx),
+            &mut dropped_lines,
+        );
         assert_eq!(pending.len(), 123);
         let first = rx.try_recv().expect("flushed capped line");
         assert_eq!(first.line.len(), MAX_LINE_BYTES);
-        flush_pending_line(&mut pending, LogStream::Stdout, Some(&tx));
+        flush_pending_line(&mut pending, LogStream::Stdout, Some(&tx), &mut dropped_lines);
+        assert_eq!(dropped_lines, 0);
         let second = rx.try_recv().expect("flushed remainder");
         assert_eq!(second.line.len(), 123);
         assert!(pending.is_empty());

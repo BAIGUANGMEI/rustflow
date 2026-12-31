@@ -45,7 +45,8 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_audit_storage_hardening(backend.clone()).await;
     conformance_artifacts_dag_logs_blocks_governance(backend.clone()).await;
     conformance_resilience_recovery_queries(backend.clone()).await;
-    conformance_automation_dedup_and_saturated_queue_claiming(backend).await;
+    conformance_automation_dedup_and_saturated_queue_claiming(backend.clone()).await;
+    conformance_atomic_reactive_trigger_and_event_dedup(backend).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
@@ -3123,6 +3124,160 @@ async fn conformance_automation_dedup_and_saturated_queue_claiming(
         .await
         .expect("claim again while sat-q is at cap");
     assert!(extra.is_empty(), "sat-q cap=1 must stay enforced");
+}
+
+async fn conformance_atomic_reactive_trigger_and_event_dedup(backend: Arc<dyn StorageBackend>) {
+    let now = now_utc();
+    let window_end = now + Duration::seconds(60);
+
+    let auto1 = backend
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "atomic-t1-auto".to_string(),
+            enabled: true,
+            trigger: TriggerSpec::Reactive {
+                event_name_prefix: "atomic.t1".to_string(),
+                resource_kind: None,
+                resource_id: None,
+                threshold: 1,
+                within_ms: 60_000,
+                group_by_resource: false,
+            },
+            actions: vec![ActionSpec::LogAlert {
+                level: "info".to_string(),
+                message: "fired".to_string(),
+            }],
+        })
+        .await
+        .expect("upsert atomic t1");
+
+    // 1. Concurrent threshold=1 burst with 10 distinct event IDs must fire EXACTLY 10 times (zero swallowed triggers).
+    let mut set = JoinSet::new();
+    for i in 0..10 {
+        let b = backend.clone();
+        let aid = auto1.id;
+        set.spawn(async move {
+            b.automations()
+                .record_reactive_event_and_maybe_trigger(
+                    aid,
+                    "reactive:global",
+                    &format!("burst-t1-{i}"),
+                    now,
+                    window_end,
+                    1,
+                    3600,
+                )
+                .await
+                .expect("record burst")
+        });
+    }
+    let mut fired_t1 = 0usize;
+    while let Some(res) = set.join_next().await {
+        if res.expect("join") {
+            fired_t1 += 1;
+        }
+    }
+    assert_eq!(fired_t1, 10, "threshold=1 burst must not swallow triggers");
+
+    // 2. Interleaved redelivery E1 -> E2 -> E1 for threshold=3 must NOT reach 3.
+    let auto3 = backend
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "atomic-t3-auto".to_string(),
+            enabled: true,
+            trigger: TriggerSpec::Reactive {
+                event_name_prefix: "atomic.t3".to_string(),
+                resource_kind: None,
+                resource_id: None,
+                threshold: 3,
+                within_ms: 60_000,
+                group_by_resource: false,
+            },
+            actions: vec![ActionSpec::LogAlert {
+                level: "info".to_string(),
+                message: "fired".to_string(),
+            }],
+        })
+        .await
+        .expect("upsert atomic t3");
+    assert!(
+        !backend
+            .automations()
+            .record_reactive_event_and_maybe_trigger(
+                auto3.id,
+                "reactive:global",
+                "e1",
+                now,
+                window_end,
+                3,
+                3600
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !backend
+            .automations()
+            .record_reactive_event_and_maybe_trigger(
+                auto3.id,
+                "reactive:global",
+                "e2",
+                now,
+                window_end,
+                3,
+                3600
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !backend
+            .automations()
+            .record_reactive_event_and_maybe_trigger(
+                auto3.id,
+                "reactive:global",
+                "e1",
+                now,
+                window_end,
+                3,
+                3600
+            )
+            .await
+            .unwrap(),
+        "interleaved redelivery of e1 must not double-count"
+    );
+    assert!(
+        backend
+            .automations()
+            .record_reactive_event_and_maybe_trigger(
+                auto3.id,
+                "reactive:global",
+                "e3",
+                now,
+                window_end,
+                3,
+                3600
+            )
+            .await
+            .unwrap(),
+        "third distinct event e3 must fire threshold=3"
+    );
+
+    // 3. Proactive event dedup helper.
+    assert!(
+        backend
+            .automations()
+            .claim_automation_event_once(auto3.id, "pro-1", now, 3600)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !backend
+            .automations()
+            .claim_automation_event_once(auto3.id, "pro-1", now, 3600)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]

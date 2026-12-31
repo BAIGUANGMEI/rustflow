@@ -1452,8 +1452,14 @@ async fn list_upcoming_deployments(
 }
 
 async fn preview_schedules(Json(req): Json<PreviewSchedulesRequest>) -> Response {
+    const MAX_PREVIEW_SCHEDULES: usize = 32;
     let count = req.count.unwrap_or(5).clamp(1, 25);
     let horizon_hours = req.horizon_hours.unwrap_or(720).clamp(1, 8_760);
+    if req.schedules.len() > MAX_PREVIEW_SCHEDULES {
+        return error_response(RustflowError::InvalidInput(format!(
+            "too many schedules to preview (max {MAX_PREVIEW_SCHEDULES})"
+        )));
+    }
     if req.schedules.is_empty() {
         return (StatusCode::OK, Json(json!({ "occurrences": [] }))).into_response();
     }

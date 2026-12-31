@@ -184,52 +184,66 @@ impl NativeFlowSession {
                         }
                     });
 
-                    let (decision, next_version) = match client
-                        .propose_flow_run_state(
-                            flow_run_id,
-                            created.version,
-                            RunState::running(),
-                            None,
-                        )
-                        .await
-                    {
-                        Ok(res) => res,
-                        Err(err) => {
-                            signal_task.abort();
-                            let _ = log_batcher.flush_and_close().await;
-                            return Err(err);
+                    let mut start_version = created.version;
+                    let next_version = loop {
+                        let (decision, ver) = match client
+                            .propose_flow_run_state(
+                                flow_run_id,
+                                start_version,
+                                RunState::running(),
+                                None,
+                            )
+                            .await
+                        {
+                            Ok(res) => res,
+                            Err(err) => {
+                                signal_task.abort();
+                                let _ = log_batcher.flush_and_close().await;
+                                return Err(err);
+                            }
+                        };
+                        match decision {
+                            TransitionDecision::Accept { .. } => break ver,
+                            TransitionDecision::Reject { replacement, .. }
+                                if replacement.state_type == StateType::Running =>
+                            {
+                                break ver;
+                            }
+                            TransitionDecision::Delay { retry_after_ms, .. } => {
+                                start_version = ver;
+                                tokio::select! {
+                                    () = cancel_token.cancelled() => {
+                                        signal_task.abort();
+                                        let _ = log_batcher.flush_and_close().await;
+                                        return Err(rustflow_core::RustflowError::InvalidStateTransition(
+                                            "flow run cancelled while awaiting start".to_string(),
+                                        ));
+                                    }
+                                    () = tokio::time::sleep(std::time::Duration::from_millis(retry_after_ms.max(10))) => {}
+                                }
+                            }
+                            TransitionDecision::Abort { reason } => {
+                                signal_task.abort();
+                                let _ = log_batcher.flush_and_close().await;
+                                return Err(rustflow_core::RustflowError::InvalidStateTransition(
+                                    format!("flow run aborted before start: {reason}"),
+                                ));
+                            }
+                            TransitionDecision::Reject {
+                                replacement,
+                                reason,
+                            } => {
+                                signal_task.abort();
+                                let _ = log_batcher.flush_and_close().await;
+                                return Err(rustflow_core::RustflowError::InvalidStateTransition(
+                                    format!(
+                                        "flow run rejected to `{}` before start: {reason}",
+                                        replacement.state_type
+                                    ),
+                                ));
+                            }
                         }
                     };
-                    match decision {
-                        TransitionDecision::Accept { .. } => {}
-                        TransitionDecision::Abort { reason } => {
-                            signal_task.abort();
-                            let _ = log_batcher.flush_and_close().await;
-                            return Err(rustflow_core::RustflowError::InvalidStateTransition(
-                                format!("flow run aborted before start: {reason}"),
-                            ));
-                        }
-                        TransitionDecision::Reject {
-                            replacement,
-                            reason,
-                        } if replacement.state_type != StateType::Running => {
-                            signal_task.abort();
-                            let _ = log_batcher.flush_and_close().await;
-                            return Err(rustflow_core::RustflowError::InvalidStateTransition(
-                                format!(
-                                    "flow run rejected to `{}` before start: {reason}",
-                                    replacement.state_type
-                                ),
-                            ));
-                        }
-                        other => {
-                            signal_task.abort();
-                            let _ = log_batcher.flush_and_close().await;
-                            return Err(rustflow_core::RustflowError::InvalidStateTransition(
-                                format!("unexpected transition decision on start: {other:?}"),
-                            ));
-                        }
-                    }
 
                     Ok::<_, rustflow_core::RustflowError>((
                         client,
@@ -404,29 +418,38 @@ impl NativeFlowSession {
         let accepted = py
             .detach(move || {
                 rt.block_on(async move {
-                    let latest_state = match client.get_flow_run(flow_run_id).await {
-                        Ok(run) => {
-                            let current_st = run
-                                .state
-                                .as_ref()
-                                .and_then(|s| v1::StateType::try_from(s.state_type).ok())
-                                .and_then(|s| StateType::try_from(s).ok());
-                            if current_st.is_some_and(StateType::is_terminal) {
-                                None
-                            } else {
-                                Some((run.version, current_st))
+                    for attempt in 0..3 {
+                        let latest_state = match client.get_flow_run(flow_run_id).await {
+                            Ok(run) => {
+                                let current_st = run
+                                    .state
+                                    .as_ref()
+                                    .and_then(|s| v1::StateType::try_from(s.state_type).ok())
+                                    .and_then(|s| StateType::try_from(s).ok());
+                                if current_st.is_some_and(StateType::is_terminal) {
+                                    None
+                                } else {
+                                    Some((run.version, current_st))
+                                }
                             }
-                        }
-                        Err(_) => Some((known_version, None)),
-                    };
+                            Err(_) if attempt == 0 => Some((known_version, None)),
+                            Err(err) => {
+                                eprintln!(
+                                    "rustflow warning: failed fetching flow run state for finish {flow_run_id}: {err}"
+                                );
+                                None
+                            }
+                        };
 
-                    if let Some((ver, current_st)) = latest_state {
+                        let Some((ver, current_st)) = latest_state else {
+                            break;
+                        };
                         let effective_target = if current_st == Some(StateType::Cancelling)
                             && target.state_type == StateType::Completed
                         {
                             RunState::cancelled().with_message("cancelled during execution")
                         } else {
-                            target
+                            target.clone()
                         };
                         match client
                             .propose_flow_run_state(flow_run_id, ver, effective_target, None)
@@ -436,12 +459,18 @@ impl NativeFlowSession {
                                 eprintln!(
                                     "rustflow warning: terminal transition aborted for {flow_run_id}: {reason}"
                                 );
+                                break;
                             }
-                            Ok(_) => {}
+                            Ok(_) => break,
+                            Err(
+                                rustflow_core::RustflowError::Conflict(_)
+                                | rustflow_core::RustflowError::VersionMismatch { .. },
+                            ) if attempt < 2 => continue,
                             Err(err) => {
                                 eprintln!(
                                     "rustflow warning: failed terminal transition for {flow_run_id}: {err}"
                                 );
+                                break;
                             }
                         }
                     }

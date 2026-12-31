@@ -249,6 +249,7 @@ impl KubernetesDriver {
         let log_params = LogParams {
             container: Some("flow-run".to_string()),
             tail_lines: Some(200),
+            limit_bytes: Some(64 * 1024),
             ..Default::default()
         };
         match pods.logs(pod_name, &log_params).await {
@@ -279,6 +280,23 @@ impl InfraDriver for KubernetesDriver {
         job: RenderedJob,
         cancel: CancellationToken,
     ) -> Result<ExecutionReport> {
+        self.execute_with_logs(job, cancel, None).await
+    }
+
+    async fn execute_with_logs(
+        &self,
+        job: RenderedJob,
+        cancel: CancellationToken,
+        log_tx: Option<crate::driver::LogLineSender>,
+    ) -> Result<ExecutionReport> {
+        if cancel.is_cancelled() {
+            return Ok(ExecutionReport {
+                exit_code: None,
+                stdout_tail: String::new(),
+                stderr_tail: "kubernetes job cancelled before start".to_string(),
+                success: false,
+            });
+        }
         let job_name = format!("rustflow-job-{}", Uuid::now_v7().simple());
         let manifest = build_job_manifest(&job, &self.config, &job_name)?;
         let namespace = manifest
@@ -342,6 +360,25 @@ impl InfraDriver for KubernetesDriver {
         };
 
         let logs = self.fetch_job_logs(&namespace, &job_name).await;
+        if let Some(ref tx) = log_tx {
+            let stream_kind = if outcome {
+                crate::driver::LogStream::Stdout
+            } else {
+                crate::driver::LogStream::Stderr
+            };
+            for line in logs.lines() {
+                if tx
+                    .try_send(crate::driver::LogLine {
+                        stream: stream_kind,
+                        line: line.to_string(),
+                    })
+                    .is_err()
+                {
+                    tracing::warn!(%job_name, "kubernetes log stream channel full or closed; dropping remaining lines");
+                    break;
+                }
+            }
+        }
         if self.config.cleanup_on_finish {
             self.delete_job_best_effort(&namespace, &job_name).await;
         }

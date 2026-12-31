@@ -34,8 +34,15 @@ impl LeaseGuard {
                     () = task_cancel.cancelled() => break,
                     () = tokio::time::sleep(renew_interval) => {
                         if let Err(err) = task_client.renew_lease(lease_id, ttl_ms).await {
-                            tracing::warn!(%lease_id, error = %err, "failed to renew concurrency lease");
-                            break;
+                            if matches!(
+                                err,
+                                rustflow_core::RustflowError::Conflict(_)
+                                    | rustflow_core::RustflowError::NotFound { .. }
+                            ) {
+                                tracing::warn!(%lease_id, error = %err, "concurrency lease no longer renewable; stopping renewal loop");
+                                break;
+                            }
+                            tracing::warn!(%lease_id, error = %err, "transient error renewing concurrency lease; will retry");
                         }
                     }
                 }

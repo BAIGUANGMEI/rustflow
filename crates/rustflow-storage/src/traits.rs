@@ -485,6 +485,31 @@ pub trait AutomationRepo: Send + Sync {
         event_id: Option<&str>,
     ) -> Result<AutomationBucket>;
 
+    /// Atomically deduplicates `(automation_id, event_id)`, increments or resets the reactive
+    /// bucket window, and marks `triggered_at = now` inside the same database transaction when
+    /// the updated count reaches `threshold`. Returns `Ok(true)` iff this event fired the rule.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_reactive_event_and_maybe_trigger(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        event_id: &str,
+        now: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        threshold: i64,
+        dedup_retention_secs: i64,
+    ) -> Result<bool>;
+
+    /// Atomically records `(automation_id, event_id)` inside the dedup table (pruning stale rows
+    /// older than `dedup_retention_secs`). Returns `Ok(true)` iff this event was not seen before.
+    async fn claim_automation_event_once(
+        &self,
+        automation_id: AutomationId,
+        event_id: &str,
+        now: DateTime<Utc>,
+        dedup_retention_secs: i64,
+    ) -> Result<bool>;
+
     /// Deletes an automation rule by ID. Returns `true` if removed.
     async fn delete_automation(&self, id: AutomationId) -> Result<bool>;
 }

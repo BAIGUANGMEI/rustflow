@@ -278,6 +278,15 @@ impl FlowContext {
                     TransitionDecision::Delay { retry_after_ms, .. } => {
                         tokio::select! {
                             () = self.cancel_token.cancelled() => {
+                                let _ = self
+                                    .client
+                                    .propose_task_run_state(
+                                        task_run_id,
+                                        version,
+                                        RunState::cancelled().with_message("cancelled while awaiting concurrency slot"),
+                                        Some("cancelled while awaiting concurrency slot".to_string()),
+                                    )
+                                    .await;
                                 return Err(SdkError::Cancelled(
                                     "flow run cancelled while awaiting concurrency slot".to_string(),
                                 ));
@@ -364,6 +373,15 @@ impl FlowContext {
 
                             tokio::select! {
                                 () = self.cancel_token.cancelled() => {
+                                    let _ = self
+                                        .client
+                                        .propose_task_run_state(
+                                            task_run_id,
+                                            version,
+                                            RunState::cancelled().with_message("cancelled while awaiting retry"),
+                                            Some("cancelled while awaiting retry".to_string()),
+                                        )
+                                        .await;
                                     return Err(SdkError::Cancelled(
                                         "flow run cancelled while awaiting retry".to_string(),
                                     ));

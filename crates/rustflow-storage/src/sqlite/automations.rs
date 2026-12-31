@@ -297,6 +297,122 @@ impl AutomationRepo for SqliteStorage {
         row_to_bucket(&row)
     }
 
+    async fn record_reactive_event_and_maybe_trigger(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        event_id: &str,
+        now: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        threshold: i64,
+        dedup_retention_secs: i64,
+    ) -> Result<bool> {
+        let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
+        let auto_id_str = encode_uuid(automation_id.into_uuid());
+        let now_us = encode_ts(now);
+        let end_us = encode_ts(window_end);
+        let cutoff_us =
+            encode_ts(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
+
+        let dedup_res = sqlx::query(
+            "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at) VALUES (?1, ?2, ?3) ON CONFLICT (automation_id, event_id) DO NOTHING",
+        )
+        .bind(&auto_id_str)
+        .bind(event_id)
+        .bind(now_us)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+        if dedup_res.rows_affected() == 0 {
+            tx.commit().await.map_err(map_sqlx_err)?;
+            return Ok(false);
+        }
+
+        let _ = sqlx::query("DELETE FROM automation_event_dedup WHERE seen_at < ?1")
+            .bind(cutoff_us)
+            .execute(&mut *tx)
+            .await;
+
+        let init_triggered = if threshold <= 1 { Some(now_us) } else { None };
+        let row = sqlx::query(
+            r#"
+            INSERT INTO automation_buckets (
+                automation_id, bucket_key, count, window_start, window_end, triggered_at, last_event_id
+            )
+            VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)
+            ON CONFLICT (automation_id, bucket_key) DO UPDATE SET
+                count = CASE
+                    WHEN automation_buckets.window_end < excluded.window_start OR automation_buckets.triggered_at IS NOT NULL THEN 1
+                    ELSE automation_buckets.count + 1
+                END,
+                window_start = CASE
+                    WHEN automation_buckets.window_end < excluded.window_start OR automation_buckets.triggered_at IS NOT NULL THEN excluded.window_start
+                    ELSE automation_buckets.window_start
+                END,
+                window_end = CASE
+                    WHEN automation_buckets.window_end < excluded.window_start OR automation_buckets.triggered_at IS NOT NULL THEN excluded.window_end
+                    ELSE automation_buckets.window_end
+                END,
+                triggered_at = CASE
+                    WHEN (
+                        CASE
+                            WHEN automation_buckets.window_end < excluded.window_start OR automation_buckets.triggered_at IS NOT NULL THEN 1
+                            ELSE automation_buckets.count + 1
+                        END
+                    ) >= ?7 THEN excluded.window_start
+                    ELSE NULL
+                END,
+                last_event_id = excluded.last_event_id
+            RETURNING triggered_at
+            "#,
+        )
+        .bind(&auto_id_str)
+        .bind(bucket_key)
+        .bind(now_us)
+        .bind(end_us)
+        .bind(init_triggered)
+        .bind(event_id)
+        .bind(threshold.max(1))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let triggered: Option<i64> = row.get("triggered_at");
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(triggered.is_some())
+    }
+
+    async fn claim_automation_event_once(
+        &self,
+        automation_id: AutomationId,
+        event_id: &str,
+        now: DateTime<Utc>,
+        dedup_retention_secs: i64,
+    ) -> Result<bool> {
+        let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
+        let auto_id_str = encode_uuid(automation_id.into_uuid());
+        let now_us = encode_ts(now);
+        let cutoff_us =
+            encode_ts(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
+        let res = sqlx::query(
+            "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at) VALUES (?1, ?2, ?3) ON CONFLICT (automation_id, event_id) DO NOTHING",
+        )
+        .bind(&auto_id_str)
+        .bind(event_id)
+        .bind(now_us)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+        if res.rows_affected() > 0 {
+            let _ = sqlx::query("DELETE FROM automation_event_dedup WHERE seen_at < ?1")
+                .bind(cutoff_us)
+                .execute(&mut *tx)
+                .await;
+        }
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn delete_automation(&self, id: AutomationId) -> Result<bool> {
         let res = sqlx::query("DELETE FROM automations WHERE id = ?1")
             .bind(encode_uuid(id.into_uuid()))

@@ -339,13 +339,21 @@ def _register_deployment(
     work_pool_id: Optional[str] = None
     work_queue_id: Optional[str] = None
     if work_pool:
-        _, pools_resp = _http_json(
-            "GET", f"{endpoint}/api/v1/work-pools?limit=200", token, workspace=workspace
-        )
-        existing_pool = next(
-            (p for p in pools_resp.get("work_pools", []) if p["name"] == work_pool),
-            None,
-        )
+        existing_pool = None
+        offset = 0
+        page_limit = 200
+        while True:
+            _, pools_resp = _http_json(
+                "GET",
+                f"{endpoint}/api/v1/work-pools?limit={page_limit}&offset={offset}",
+                token,
+                workspace=workspace,
+            )
+            page = pools_resp.get("work_pools", [])
+            existing_pool = next((p for p in page if p["name"] == work_pool), None)
+            if existing_pool is not None or len(page) < page_limit:
+                break
+            offset += len(page)
         if existing_pool is not None:
             work_pool_id = existing_pool["id"]
         else:
@@ -625,30 +633,44 @@ def flow(
                 session, _ctx, ctx_token, ov_token, executor = _bind_started_session(
                     raw_session, start_kwargs, parent_flow, rstore, pool_workers
                 )
+                def _shield_sync(fn_call: Any, *a: Any, **kw: Any) -> Any:
+                    return asyncio.shield(asyncio.to_thread(fn_call, *a, **kw))
+
+                async def _finish_shielded(state_name: str, msg: Optional[str]) -> None:
+                    fut = asyncio.to_thread(session.finish, state_name, msg)
+                    try:
+                        await asyncio.shield(fut)
+                    except asyncio.CancelledError:
+                        # Ensure cleanup finishes even if caller cancels repeatedly.
+                        try:
+                            await fut
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+
                 try:
                     with attach_logging_bridge():
                         result = await fn(*args, **call_kwargs)
-                except FlowCancelledError as exc:
-                    await asyncio.to_thread(executor.shutdown, wait=True)
+                except (FlowCancelledError, asyncio.CancelledError) as exc:
                     try:
-                        await asyncio.to_thread(session.finish, "cancelled", str(exc))
-                    except Exception:
+                        await _shield_sync(executor.shutdown, wait=True)
+                    except BaseException:
                         pass
+                    await _finish_shielded("cancelled", str(exc) or type(exc).__name__)
                     raise
                 except BaseException as exc:
-                    await asyncio.to_thread(executor.shutdown, wait=True)
                     try:
-                        if session.is_cancelled():
-                            await asyncio.to_thread(session.finish, "cancelled", str(exc))
-                        else:
-                            await asyncio.to_thread(session.finish, "failed", str(exc))
-                    except Exception:
+                        await _shield_sync(executor.shutdown, wait=True)
+                    except BaseException:
                         pass
+                    term_state = "cancelled" if session.is_cancelled() else "failed"
+                    await _finish_shielded(term_state, str(exc))
                     raise
                 else:
                     await asyncio.to_thread(executor.shutdown, wait=True)
                     if session.is_cancelled():
-                        await asyncio.to_thread(session.finish, "cancelled", "cancelled during execution")
+                        await _finish_shielded("cancelled", "cancelled during execution")
                         raise FlowCancelledError("flow run was cancelled")
                     await asyncio.to_thread(session.finish, "completed", None)
                     return result
@@ -880,7 +902,12 @@ def flow(
             in_flight: list[Future[None]] = []
             state_lock = threading.Lock()
             hb_stop = threading.Event()
+            superseded_event = threading.Event()
             hb_status = {"mode": "online"}
+
+            def _is_superseded_error(exc: BaseException) -> bool:
+                msg = str(exc).lower()
+                return "worker session superseded" in msg or "aborted" in msg
 
             def _hb_loop() -> None:
                 while not hb_stop.is_set():
@@ -889,8 +916,11 @@ def flow(
                         active_count = sum(1 for f in in_flight if not f.done())
                     try:
                         worker.heartbeat(status_val, active_count)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        if _is_superseded_error(exc):
+                            print("rustflow serve: worker session superseded during heartbeat; exiting", file=sys.stderr)
+                            superseded_event.set()
+                            break
                     hb_stop.wait(timeout=hb_interval)
 
             hb_thread = threading.Thread(target=_hb_loop, name="rustflow-serve-hb", daemon=True)
@@ -921,6 +951,11 @@ def flow(
                         asyncio.run(wrapper(**call_kwargs))
                     else:
                         wrapper(**call_kwargs)
+                except FlowCancelledError as exc:
+                    try:
+                        worker.report_infra_event(run_id, "process_cancelled", str(exc) or "cancelled")
+                    except Exception:
+                        pass
                 except BaseException as exc:
                     try:
                         worker.report_infra_event(run_id, "process_failed", str(exc))
@@ -934,58 +969,70 @@ def flow(
                 finally:
                     _attach_flow_override.reset(ov_tok)
 
-            with ThreadPoolExecutor(max_workers=concurrency) as pool:
-                try:
-                    while True:
-                        with state_lock:
-                            in_flight[:] = [f for f in in_flight if not f.done()]
-                            active_now = len(in_flight)
-                        if stop_event is not None and stop_event.is_set():
-                            break
-                        if max_runs is not None and submitted >= max_runs:
-                            break
-
-                        available = concurrency - active_now
-                        if max_runs is not None:
-                            available = min(available, max_runs - submitted)
-
-                        if available > 0:
-                            try:
-                                raw_assignments = worker.poll_work(limit=available)
-                            except Exception as exc:
-                                print(f"rustflow serve: poll_work failed ({exc}); retrying", file=sys.stderr)
-                                if stop_event is not None:
-                                    stop_event.wait(timeout=poll_interval)
-                                else:
-                                    time.sleep(poll_interval)
-                                continue
-                            with state_lock:
-                                for raw in raw_assignments:
-                                    item = json.loads(raw)
-                                    in_flight.append(pool.submit(_run_assignment, item))
-                                    submitted += 1
-                                    if max_runs is not None and submitted >= max_runs:
-                                        break
-                            if raw_assignments:
-                                continue
-
-                        if stop_event is not None:
-                            stop_event.wait(timeout=poll_interval)
-                        else:
-                            time.sleep(poll_interval)
-                except KeyboardInterrupt:
-                    pass
-                with state_lock:
-                    hb_status["mode"] = "draining"
-                    drain_futs = list(in_flight)
-                for fut in drain_futs:
-                    fut.result()
-            hb_stop.set()
-            hb_thread.join(timeout=2.0)
             try:
-                worker.heartbeat("offline", 0)
-            except Exception:
-                pass
+                with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                    try:
+                        while True:
+                            with state_lock:
+                                in_flight[:] = [f for f in in_flight if not f.done()]
+                                active_now = len(in_flight)
+                            if superseded_event.is_set():
+                                break
+                            if stop_event is not None and stop_event.is_set():
+                                break
+                            if max_runs is not None and submitted >= max_runs:
+                                break
+
+                            available = concurrency - active_now
+                            if max_runs is not None:
+                                available = min(available, max_runs - submitted)
+
+                            if available > 0:
+                                try:
+                                    raw_assignments = worker.poll_work(limit=available)
+                                except Exception as exc:
+                                    if _is_superseded_error(exc):
+                                        print("rustflow serve: worker session superseded on poll_work; exiting", file=sys.stderr)
+                                        superseded_event.set()
+                                        break
+                                    print(f"rustflow serve: poll_work failed ({exc}); retrying", file=sys.stderr)
+                                    if stop_event is not None:
+                                        stop_event.wait(timeout=poll_interval)
+                                    else:
+                                        time.sleep(poll_interval)
+                                    continue
+                                with state_lock:
+                                    for raw in raw_assignments:
+                                        item = json.loads(raw)
+                                        in_flight.append(pool.submit(_run_assignment, item))
+                                        submitted += 1
+                                        if max_runs is not None and submitted >= max_runs:
+                                            break
+                                if raw_assignments:
+                                    continue
+
+                            if stop_event is not None:
+                                stop_event.wait(timeout=poll_interval)
+                            else:
+                                time.sleep(poll_interval)
+                    except KeyboardInterrupt:
+                        pass
+                    with state_lock:
+                        hb_status["mode"] = "draining"
+                        drain_futs = list(in_flight)
+                    for fut in drain_futs:
+                        try:
+                            fut.result()
+                        except Exception:
+                            pass
+            finally:
+                hb_stop.set()
+                hb_thread.join(timeout=2.0)
+                if not superseded_event.is_set():
+                    try:
+                        worker.heartbeat("offline", 0)
+                    except Exception:
+                        pass
             return submitted
 
         wrapper.parameter_schema = param_schema
@@ -1196,6 +1243,20 @@ def task(
                             break
                         if marker == "DELAY":
                             if session.is_cancelled():
+                                try:
+                                    await asyncio.shield(
+                                        asyncio.to_thread(
+                                            session.propose_task_state,
+                                            task_run_id,
+                                            version,
+                                            "cancelled",
+                                            "cancelled while awaiting concurrency slot",
+                                            None,
+                                            "{}",
+                                        )
+                                    )
+                                except BaseException:
+                                    pass
                                 raise FlowCancelledError("cancelled while awaiting concurrency slot")
                             await asyncio.sleep(float(extra))
                             continue
@@ -1210,24 +1271,36 @@ def task(
                     task_token = _current_task.set(task_ctx)
                     try:
                         value = await fn(*args, **kwargs)
-                    except (asyncio.CancelledError, KeyboardInterrupt, SystemExit) as exc:
+                    except (FlowCancelledError, asyncio.CancelledError, KeyboardInterrupt, SystemExit) as exc:
                         _current_task.reset(task_token)
                         if lease_guard is not None:
+                            rel_fut = asyncio.to_thread(lease_guard.release)
                             try:
-                                await asyncio.to_thread(lease_guard.release)
+                                await asyncio.shield(rel_fut)
+                            except asyncio.CancelledError:
+                                try:
+                                    await rel_fut
+                                except Exception:
+                                    pass
                             except Exception:
                                 pass
                             lease_guard = None
+                        cancel_fut = asyncio.to_thread(
+                            session.propose_task_state,
+                            task_run_id,
+                            version,
+                            "cancelled",
+                            str(exc) or type(exc).__name__,
+                            None,
+                            "{}",
+                        )
                         try:
-                            await asyncio.to_thread(
-                                session.propose_task_state,
-                                task_run_id,
-                                version,
-                                "cancelled",
-                                str(exc) or type(exc).__name__,
-                                None,
-                                "{}",
-                            )
+                            await asyncio.shield(cancel_fut)
+                        except asyncio.CancelledError:
+                            try:
+                                await cancel_fut
+                            except Exception:
+                                pass
                         except Exception:
                             pass
                         raise
@@ -1235,8 +1308,8 @@ def task(
                         _current_task.reset(task_token)
                         if lease_guard is not None:
                             try:
-                                await asyncio.to_thread(lease_guard.release)
-                            except Exception:
+                                await asyncio.shield(asyncio.to_thread(lease_guard.release))
+                            except BaseException:
                                 pass
                             lease_guard = None
                         should_retry, version, attempt, wait_s = await asyncio.to_thread(
@@ -1251,6 +1324,20 @@ def task(
                         )
                         if should_retry:
                             if session.is_cancelled():
+                                try:
+                                    await asyncio.shield(
+                                        asyncio.to_thread(
+                                            session.propose_task_state,
+                                            task_run_id,
+                                            version,
+                                            "cancelled",
+                                            "cancelled while awaiting retry",
+                                            None,
+                                            "{}",
+                                        )
+                                    )
+                                except BaseException:
+                                    pass
                                 raise FlowCancelledError("cancelled while awaiting retry") from exc
                             await asyncio.sleep(wait_s)
                             continue
@@ -1259,22 +1346,39 @@ def task(
                         _current_task.reset(task_token)
                         if lease_guard is not None:
                             try:
-                                await asyncio.to_thread(lease_guard.release)
-                            except Exception:
+                                await asyncio.shield(asyncio.to_thread(lease_guard.release))
+                            except BaseException:
                                 pass
                             lease_guard = None
-                        await asyncio.to_thread(
-                            _persist_and_complete,
-                            session,
-                            task_run_id,
-                            task_name,
-                            version,
-                            value,
-                            task_ctx,
-                            cache_key,
-                            persist_result,
-                            active_store,
-                        )
+                        try:
+                            await asyncio.to_thread(
+                                _persist_and_complete,
+                                session,
+                                task_run_id,
+                                task_name,
+                                version,
+                                value,
+                                task_ctx,
+                                cache_key,
+                                persist_result,
+                                active_store,
+                            )
+                        except Exception as persist_exc:
+                            try:
+                                await asyncio.shield(
+                                    asyncio.to_thread(
+                                        session.propose_task_state,
+                                        task_run_id,
+                                        version,
+                                        "failed",
+                                        str(persist_exc) or type(persist_exc).__name__,
+                                        None,
+                                        "{}",
+                                    )
+                                )
+                            except BaseException:
+                                pass
+                            raise
                         return value
 
             wrapper: Any = async_wrapper
@@ -1327,6 +1431,17 @@ def task(
                             break
                         if marker == "DELAY":
                             if session.is_cancelled():
+                                try:
+                                    session.propose_task_state(
+                                        task_run_id,
+                                        version,
+                                        "cancelled",
+                                        "cancelled while awaiting concurrency slot",
+                                        None,
+                                        "{}",
+                                    )
+                                except Exception:
+                                    pass
                                 raise FlowCancelledError("cancelled while awaiting concurrency slot")
                             time.sleep(float(extra))
                             continue
@@ -1341,7 +1456,7 @@ def task(
                     task_token = _current_task.set(task_ctx)
                     try:
                         value = fn(*args, **kwargs)
-                    except (asyncio.CancelledError, KeyboardInterrupt, SystemExit) as exc:
+                    except (FlowCancelledError, asyncio.CancelledError, KeyboardInterrupt, SystemExit) as exc:
                         _current_task.reset(task_token)
                         if lease_guard is not None:
                             try:
@@ -1375,6 +1490,17 @@ def task(
                         )
                         if should_retry:
                             if session.is_cancelled():
+                                try:
+                                    session.propose_task_state(
+                                        task_run_id,
+                                        version,
+                                        "cancelled",
+                                        "cancelled while awaiting retry",
+                                        None,
+                                        "{}",
+                                    )
+                                except Exception:
+                                    pass
                                 raise FlowCancelledError("cancelled while awaiting retry") from exc
                             time.sleep(wait_s)
                             continue
@@ -1387,17 +1513,31 @@ def task(
                             except Exception:
                                 pass
                             lease_guard = None
-                        _persist_and_complete(
-                            session,
-                            task_run_id,
-                            task_name,
-                            version,
-                            value,
-                            task_ctx,
-                            cache_key,
-                            persist_result,
-                            active_store,
-                        )
+                        try:
+                            _persist_and_complete(
+                                session,
+                                task_run_id,
+                                task_name,
+                                version,
+                                value,
+                                task_ctx,
+                                cache_key,
+                                persist_result,
+                                active_store,
+                            )
+                        except Exception as persist_exc:
+                            try:
+                                session.propose_task_state(
+                                    task_run_id,
+                                    version,
+                                    "failed",
+                                    str(persist_exc) or type(persist_exc).__name__,
+                                    None,
+                                    "{}",
+                                )
+                            except Exception:
+                                pass
+                            raise
                         return value
 
             wrapper = sync_wrapper

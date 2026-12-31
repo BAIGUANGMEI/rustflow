@@ -22,6 +22,7 @@ use crate::config::ClientConfig;
 pub struct RustflowClient {
     config: ClientConfig,
     channel: Channel,
+    stream_channel: Channel,
     auth_header: Option<MetadataValue<Ascii>>,
     workspace_header: Option<MetadataValue<Ascii>>,
 }
@@ -73,24 +74,34 @@ impl RustflowClient {
             None => None,
         };
 
-        let mut endpoint = Endpoint::from_shared(config.endpoint.clone())
+        let mut unary_endpoint = Endpoint::from_shared(config.endpoint.clone())
             .map_err(|err| RustflowError::Config(format!("invalid endpoint URL: {err}")))?
             .connect_timeout(config.connect_timeout)
             .timeout(config.request_timeout);
 
+        let mut stream_endpoint = Endpoint::from_shared(config.endpoint.clone())
+            .map_err(|err| RustflowError::Config(format!("invalid endpoint URL: {err}")))?
+            .connect_timeout(config.connect_timeout);
+
         if config.endpoint.trim_start().starts_with("https://") {
-            endpoint = endpoint
-                .tls_config(ClientTlsConfig::new().with_enabled_roots())
+            let tls = ClientTlsConfig::new().with_enabled_roots();
+            unary_endpoint = unary_endpoint
+                .tls_config(tls.clone())
+                .map_err(|err| RustflowError::Config(format!("failed to configure TLS: {err}")))?;
+            stream_endpoint = stream_endpoint
+                .tls_config(tls)
                 .map_err(|err| RustflowError::Config(format!("failed to configure TLS: {err}")))?;
         }
 
-        let channel = endpoint.connect().await.map_err(|err| {
+        let channel = unary_endpoint.connect().await.map_err(|err| {
             RustflowError::Internal(format!("failed to connect to server: {err}"))
         })?;
+        let stream_channel = stream_endpoint.connect_lazy();
 
         Ok(Self {
             config,
             channel,
+            stream_channel,
             auth_header,
             workspace_header,
         })
@@ -106,6 +117,7 @@ impl RustflowClient {
     pub(crate) fn from_channel(config: ClientConfig, channel: Channel) -> Self {
         Self {
             config,
+            stream_channel: channel.clone(),
             channel,
             auth_header: None,
             workspace_header: None,
@@ -114,6 +126,10 @@ impl RustflowClient {
 
     fn service_client(&self) -> OrchestrationServiceClient<Channel> {
         OrchestrationServiceClient::new(self.channel.clone())
+    }
+
+    fn stream_service_client(&self) -> OrchestrationServiceClient<Channel> {
+        OrchestrationServiceClient::new(self.stream_channel.clone())
     }
 
     fn worker_service_client(&self) -> WorkerServiceClient<Channel> {
@@ -378,7 +394,7 @@ impl RustflowClient {
         &self,
         flow_run_id: FlowRunId,
     ) -> Result<Streaming<v1::ControlSignal>> {
-        let mut client = self.service_client();
+        let mut client = self.stream_service_client();
         let resp = client
             .subscribe_signals(self.auth_request(v1::SubscribeSignalsRequest {
                 flow_run_id: flow_run_id.to_string(),

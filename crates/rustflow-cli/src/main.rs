@@ -1108,10 +1108,14 @@ async fn run() -> Result<()> {
                     return rustflow_server::run_background_only(state, shutdown).await;
                 }
 
-                let bind_addr = format!("{}:{}", cfg.server.host, cfg.server.port);
-                let listener = TcpListener::bind(&bind_addr).await.map_err(|err| {
-                    RustflowError::Internal(format!("failed to bind {bind_addr}: {err}"))
-                })?;
+                let listener = TcpListener::bind((cfg.server.host.as_str(), cfg.server.port))
+                    .await
+                    .map_err(|err| {
+                        RustflowError::Internal(format!(
+                            "failed to bind {}:{}: {err}",
+                            cfg.server.host, cfg.server.port
+                        ))
+                    })?;
                 let local_addr = listener.local_addr().map_err(|err| {
                     RustflowError::Internal(format!("failed to read local address: {err}"))
                 })?;
@@ -1121,7 +1125,8 @@ async fn run() -> Result<()> {
                     backend = storage.backend_name(),
                     broker = broker.broker_name(),
                     role = %cfg.server.role,
-                    auth_enabled = !cfg.server.api_keys.is_empty()
+                    auth_enabled = cfg.server.require_auth
+                        || !cfg.server.api_keys.is_empty()
                         || !cfg.server.scoped_keys.is_empty()
                         || !cfg.server.basic_auth.is_empty(),
                     "rustflow server listening (gRPC + HTTP/JSON + SSE + Web UI)"
