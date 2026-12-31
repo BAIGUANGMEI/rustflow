@@ -41,6 +41,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_events_and_automations_buckets(backend.clone()).await;
     conformance_variables_and_atomic_reactive_bucket(backend.clone()).await;
     conformance_work_queues_decay_and_deployment_limits(backend.clone()).await;
+    conformance_audit_lease_fixes(backend.clone()).await;
     conformance_artifacts_dag_logs_blocks_governance(backend).await;
 }
 
@@ -1836,6 +1837,199 @@ async fn conformance_work_queues_decay_and_deployment_limits(backend: Arc<dyn St
             .await
             .expect("burst 3 capped"),
         AcquireLeaseOutcome::Exhausted { .. }
+    ));
+}
+
+async fn conformance_audit_lease_fixes(backend: Arc<dyn StorageBackend>) {
+    // 1. Disabling decay reconciles active_slots from live leases (no deadlock),
+    //    and reaping expired leases on decaying limits reports released_slots == 0.
+    let mut decay_cmd = UpsertConcurrencyLimit::new("decay-toggle-audit", 2);
+    decay_cmd.slot_decay_per_second = 1.0;
+    backend
+        .leases()
+        .upsert_concurrency_limit(decay_cmd)
+        .await
+        .expect("upsert decay toggle limit");
+
+    let t0 = now_utc() - Duration::seconds(20);
+    for holder in ["h1", "h2"] {
+        assert!(matches!(
+            backend
+                .leases()
+                .acquire_lease(
+                    AcquireLeaseRequest {
+                        tag: "decay-toggle-audit".to_string(),
+                        holder_id: holder.to_string(),
+                        slots: 1,
+                        ttl_ms: 1_000,
+                    },
+                    t0,
+                )
+                .await
+                .expect("acquire decaying lease"),
+            AcquireLeaseOutcome::Acquired(_)
+        ));
+    }
+
+    let reaped = backend
+        .leases()
+        .reap_expired_leases(t0 + Duration::seconds(2))
+        .await
+        .expect("reap expired decaying leases");
+    assert_eq!(reaped.reaped_leases, 2);
+    assert_eq!(reaped.released_slots, 0);
+
+    let disabled = backend
+        .leases()
+        .upsert_concurrency_limit(UpsertConcurrencyLimit::new("decay-toggle-audit", 2))
+        .await
+        .expect("disable decay");
+    assert_eq!(disabled.active_slots, 0);
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(
+                AcquireLeaseRequest {
+                    tag: "decay-toggle-audit".to_string(),
+                    holder_id: "h3".to_string(),
+                    slots: 1,
+                    ttl_ms: 5_000,
+                },
+                now_utc(),
+            )
+            .await
+            .expect("acquire after disabling decay"),
+        AcquireLeaseOutcome::Acquired(_)
+    ));
+
+    // 2. Changing decay rate crystallizes elapsed decay instead of rewriting history.
+    let mut rate_cmd = UpsertConcurrencyLimit::new("decay-rate-change-audit", 10);
+    rate_cmd.slot_decay_per_second = 1.0;
+    backend
+        .leases()
+        .upsert_concurrency_limit(rate_cmd)
+        .await
+        .expect("upsert rate limit");
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(
+                AcquireLeaseRequest {
+                    tag: "decay-rate-change-audit".to_string(),
+                    holder_id: "bulk".to_string(),
+                    slots: 10,
+                    ttl_ms: 60_000,
+                },
+                now_utc() - Duration::seconds(5),
+            )
+            .await
+            .expect("acquire 10 slots 5s ago"),
+        AcquireLeaseOutcome::Acquired(_)
+    ));
+    let mut new_rate = UpsertConcurrencyLimit::new("decay-rate-change-audit", 10);
+    new_rate.slot_decay_per_second = 0.1;
+    let updated = backend
+        .leases()
+        .upsert_concurrency_limit(new_rate)
+        .await
+        .expect("update decay rate");
+    assert_eq!(updated.active_slots, 5);
+
+    // 3. Overflow guards in acquire_lease (slots = i64::MAX, ttl_ms = i64::MAX).
+    backend
+        .leases()
+        .upsert_concurrency_limit(UpsertConcurrencyLimit::new("overflow-audit", 2))
+        .await
+        .expect("upsert overflow limit");
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(
+                AcquireLeaseRequest {
+                    tag: "overflow-audit".to_string(),
+                    holder_id: "one".to_string(),
+                    slots: 1,
+                    ttl_ms: 10_000,
+                },
+                now_utc(),
+            )
+            .await
+            .expect("acquire 1"),
+        AcquireLeaseOutcome::Acquired(_)
+    ));
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(
+                AcquireLeaseRequest {
+                    tag: "overflow-audit".to_string(),
+                    holder_id: "huge".to_string(),
+                    slots: i64::MAX,
+                    ttl_ms: 10_000,
+                },
+                now_utc(),
+            )
+            .await
+            .expect("huge slots returns exhausted"),
+        AcquireLeaseOutcome::Exhausted {
+            active_slots: 1,
+            max_slots: 2
+        }
+    ));
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(
+                AcquireLeaseRequest {
+                    tag: "overflow-audit".to_string(),
+                    holder_id: "huge-ttl".to_string(),
+                    slots: 1,
+                    ttl_ms: i64::MAX,
+                },
+                now_utc(),
+            )
+            .await,
+        Err(RustflowError::InvalidInput(_))
+    ));
+
+    // 4. Backwards clock skew must not rewind last_decay_at.
+    let mut skew_cmd = UpsertConcurrencyLimit::new("decay-skew-audit", 2);
+    skew_cmd.slot_decay_per_second = 1.0;
+    backend
+        .leases()
+        .upsert_concurrency_limit(skew_cmd)
+        .await
+        .expect("upsert skew limit");
+    let skew_base = now_utc();
+    let skew_req = |h: &str| AcquireLeaseRequest {
+        tag: "decay-skew-audit".to_string(),
+        holder_id: h.to_string(),
+        slots: 1,
+        ttl_ms: 30_000,
+    };
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(skew_req("a"), skew_base + Duration::seconds(10))
+            .await
+            .expect("skew acq 1"),
+        AcquireLeaseOutcome::Acquired(_)
+    ));
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(skew_req("b"), skew_base + Duration::seconds(5))
+            .await
+            .expect("skew acq 2"),
+        AcquireLeaseOutcome::Acquired(_)
+    ));
+    assert!(matches!(
+        backend
+            .leases()
+            .acquire_lease(skew_req("c"), skew_base + Duration::seconds(10))
+            .await
+            .expect("skew acq 3 exhausted"),
+        AcquireLeaseOutcome::Exhausted { max_slots: 2, .. }
     ));
 }
 

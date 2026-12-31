@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -84,41 +84,96 @@ impl LeaseRepo for PostgresStorage {
             ));
         }
 
-        let now = now_utc();
+        let now = truncate_micros(now_utc());
         let id = ConcurrencyLimitId::new().into_uuid();
 
-        let row = sqlx::query(
-            r#"
-            INSERT INTO concurrency_limits (id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at)
-            VALUES ($1, $2, $3, 0, $4, 0.0, NULL, $5, $6, $6)
-            ON CONFLICT (tag) DO UPDATE SET
-                max_slots = EXCLUDED.max_slots,
-                decay_slots = CASE
-                    WHEN concurrency_limits.slot_decay_per_second <= 0.0 AND EXCLUDED.slot_decay_per_second > 0.0
-                    THEN concurrency_limits.active_slots::double precision
-                    ELSE concurrency_limits.decay_slots
-                END,
-                last_decay_at = CASE
-                    WHEN concurrency_limits.slot_decay_per_second <= 0.0 AND EXCLUDED.slot_decay_per_second > 0.0
-                    THEN EXCLUDED.updated_at
-                    ELSE concurrency_limits.last_decay_at
-                END,
-                slot_decay_per_second = EXCLUDED.slot_decay_per_second,
-                active = EXCLUDED.active,
-                updated_at = EXCLUDED.updated_at
-            RETURNING id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at
-            "#,
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
+        let existing = sqlx::query(
+            "SELECT id, active_slots, slot_decay_per_second, decay_slots, last_decay_at, updated_at FROM concurrency_limits WHERE tag = $1 FOR UPDATE",
         )
-        .bind(id)
         .bind(&cmd.tag)
-        .bind(cmd.max_slots)
-        .bind(cmd.slot_decay_per_second)
-        .bind(cmd.active)
-        .bind(now)
-        .fetch_one(self.pool())
+        .fetch_optional(&mut *tx)
         .await
         .map_err(map_pg_err)?;
 
+        let row = if let Some(existing) = existing {
+            let existing_id: Uuid = existing.get("id");
+            let old_active: i64 = existing.get("active_slots");
+            let old_rate: f64 = existing.get("slot_decay_per_second");
+            let old_decay_slots: f64 = existing.get("decay_slots");
+            let old_updated_at: DateTime<Utc> = existing.get("updated_at");
+            let old_last_decay_at: Option<DateTime<Utc>> = existing.get("last_decay_at");
+
+            let (new_active, new_decay_slots, new_last_decay_at) =
+                if old_rate > 0.0 && cmd.slot_decay_per_second > 0.0 {
+                    let eff = decayed_slots(
+                        old_decay_slots,
+                        old_rate,
+                        old_last_decay_at,
+                        old_updated_at,
+                        now,
+                    );
+                    (eff.ceil() as i64, eff, Some(now))
+                } else if old_rate > 0.0 && cmd.slot_decay_per_second <= 0.0 {
+                    let live_slots: i64 = sqlx::query_scalar(
+                        "SELECT COALESCE(SUM(slots), 0)::bigint FROM concurrency_leases WHERE limit_id = $1",
+                    )
+                    .bind(existing_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(map_pg_err)?;
+                    (live_slots, 0.0, None)
+                } else if old_rate <= 0.0 && cmd.slot_decay_per_second > 0.0 {
+                    (old_active, old_active as f64, Some(now))
+                } else {
+                    (old_active, 0.0, None)
+                };
+
+            sqlx::query(
+                r#"
+                UPDATE concurrency_limits
+                SET max_slots = $1,
+                    active_slots = $2,
+                    slot_decay_per_second = $3,
+                    decay_slots = $4,
+                    last_decay_at = $5,
+                    active = $6,
+                    updated_at = $7
+                WHERE id = $8
+                RETURNING id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at
+                "#,
+            )
+            .bind(cmd.max_slots)
+            .bind(new_active)
+            .bind(cmd.slot_decay_per_second)
+            .bind(new_decay_slots)
+            .bind(new_last_decay_at)
+            .bind(cmd.active)
+            .bind(now)
+            .bind(existing_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_pg_err)?
+        } else {
+            sqlx::query(
+                r#"
+                INSERT INTO concurrency_limits (id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at)
+                VALUES ($1, $2, $3, 0, $4, 0.0, NULL, $5, $6, $6)
+                RETURNING id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at
+                "#,
+            )
+            .bind(id)
+            .bind(&cmd.tag)
+            .bind(cmd.max_slots)
+            .bind(cmd.slot_decay_per_second)
+            .bind(cmd.active)
+            .bind(now)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_pg_err)?
+        };
+
+        tx.commit().await.map_err(map_pg_err)?;
         Ok(row_to_limit(&row))
     }
 
@@ -165,6 +220,9 @@ impl LeaseRepo for PostgresStorage {
                 "lease ttl_ms must be > 0".to_string(),
             ));
         }
+        let expires_at_dt = Duration::try_milliseconds(req.ttl_ms)
+            .and_then(|d| now.checked_add_signed(d))
+            .ok_or_else(|| RustflowError::InvalidInput("lease ttl_ms out of range".to_string()))?;
 
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
 
@@ -204,9 +262,13 @@ impl LeaseRepo for PostgresStorage {
                     max_slots,
                 });
             }
-            Some(effective + (req.slots as f64))
+            let next_decay_at = last_decay_at.map_or(now, |prev| prev.max(now));
+            Some((effective + (req.slots as f64), truncate_micros(next_decay_at)))
         } else {
-            if active_slots + req.slots > max_slots {
+            if active_slots
+                .checked_add(req.slots)
+                .is_none_or(|sum| sum > max_slots)
+            {
                 tx.commit().await.map_err(map_pg_err)?;
                 return Ok(AcquireLeaseOutcome::Exhausted {
                     active_slots,
@@ -218,7 +280,7 @@ impl LeaseRepo for PostgresStorage {
 
         let lease_id = LeaseId::new().into_uuid();
         let acquired_at = truncate_micros(now);
-        let expires_at = truncate_micros(now + Duration::milliseconds(req.ttl_ms));
+        let expires_at = truncate_micros(expires_at_dt);
 
         let lease_row = sqlx::query(
             r#"
@@ -237,13 +299,13 @@ impl LeaseRepo for PostgresStorage {
         .await
         .map_err(map_pg_err)?;
 
-        if let Some(new_decay) = next_decay_state {
+        if let Some((new_decay, next_decay_at)) = next_decay_state {
             sqlx::query(
                 "UPDATE concurrency_limits SET active_slots = $1, decay_slots = $2, last_decay_at = $3, updated_at = $3 WHERE id = $4",
             )
             .bind(new_decay.ceil() as i64)
             .bind(new_decay)
-            .bind(acquired_at)
+            .bind(next_decay_at)
             .bind(limit_id)
             .execute(&mut *tx)
             .await
@@ -366,18 +428,17 @@ impl LeaseRepo for PostgresStorage {
         .await
         .map_err(map_pg_err)?;
 
-        let mut released_by_limit: HashMap<Uuid, i64> = HashMap::new();
+        let mut released_by_limit: BTreeMap<Uuid, i64> = BTreeMap::new();
         let mut total_released: i64 = 0;
 
         for row in &deleted_rows {
             let limit_id: Uuid = row.get("limit_id");
             let slots: i64 = row.get("slots");
             *released_by_limit.entry(limit_id).or_insert(0) += slots;
-            total_released += slots;
         }
 
         for (limit_id, slots) in released_by_limit {
-            sqlx::query(
+            let res = sqlx::query(
                 "UPDATE concurrency_limits SET active_slots = GREATEST(0, active_slots - $1), updated_at = $2 WHERE id = $3 AND slot_decay_per_second <= 0.0",
             )
             .bind(slots)
@@ -386,6 +447,9 @@ impl LeaseRepo for PostgresStorage {
             .execute(&mut *tx)
             .await
             .map_err(map_pg_err)?;
+            if res.rows_affected() > 0 {
+                total_released += slots;
+            }
         }
 
         tx.commit().await.map_err(map_pg_err)?;
