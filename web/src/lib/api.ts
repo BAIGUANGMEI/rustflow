@@ -157,10 +157,18 @@ export function saveStoredAuth(auth: AuthConfig): void {
 }
 
 let activeAuth: AuthConfig = EMPTY_AUTH;
+let connection = new AbortController();
 let onUnauthorizedHandler: (() => void) | null = null;
 
 export function setApiClientAuth(auth: AuthConfig): void {
+  const previous = connection;
+  connection = new AbortController();
   activeAuth = auth;
+  previous.abort();
+}
+
+export function getConnectionSignal(): AbortSignal {
+  return connection.signal;
 }
 
 export function getApiClientAuth(): AuthConfig {
@@ -186,8 +194,12 @@ export async function apiRequest<T>(
     body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
   }
 
-  const resp = await fetch(path, { ...options, headers, body });
+  const session = getConnectionSignal();
+  const signal = options.signal ? AbortSignal.any([session, options.signal]) : session;
+  const resp = await fetch(path, { ...options, headers, body, signal });
   const text = await resp.text();
+  // A buffered response may finish after a reconnect, including a stale 401.
+  signal.throwIfAborted();
   let data: unknown = null;
   if (text) {
     try {

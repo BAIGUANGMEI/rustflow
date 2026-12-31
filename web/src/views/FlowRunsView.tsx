@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
-import { api, shouldPausePoll } from '../lib/api';
+import { api, getConnectionSignal, shouldPausePoll } from '../lib/api';
 import {
   classifyRunPhase,
   formatDurationMs,
@@ -247,11 +247,13 @@ export function FlowRunsView() {
   );
 
   const runBulkCancel = async () => {
+    const session = getConnectionSignal();
     setBulkBusy(true);
     let ok = 0;
     let fail = 0;
     const reason = bulkReason.trim() || 'bulk cancelled via Web UI';
     for (const r of selectedCancellable) {
+      if (session.aborted) return;
       try {
         await api.cancelFlowRun(r.id, reason);
         ok += 1;
@@ -259,6 +261,7 @@ export function FlowRunsView() {
         fail += 1;
       }
     }
+    if (session.aborted) return;
     setBulkBusy(false);
     setBulkOpen(false);
     setSelectedIds(new Set());
