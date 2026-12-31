@@ -49,22 +49,31 @@ function toScheduleDrafts(dep: Deployment | null): ScheduleDraft[] {
   });
 }
 
-function toSchedules(drafts: ScheduleDraft[]): Schedule[] {
+interface ParsedSchedules {
+  schedules: Schedule[];
+  error?: { key: 'dep.emptySchedule' | 'dep.invalidInterval'; index: number };
+}
+
+// The server stores the step as a signed 64-bit number of microseconds.
+const MAX_INTERVAL_SECONDS = 9_223_372_036_854;
+
+function parseSchedules(drafts: ScheduleDraft[]): ParsedSchedules {
   const out: Schedule[] = [];
-  for (const d of drafts) {
+  for (const [index, d] of drafts.entries()) {
     const v = d.value.trim();
-    if (!v) continue;
+    if (!v) return { schedules: [], error: { key: 'dep.emptySchedule', index } };
     if (d.kind === 'cron') out.push({ kind: 'cron', expression: v, timezone: d.timezone.trim() || 'UTC' });
     else if (d.kind === 'interval') {
       const secs = Number(v);
-      if (Number.isFinite(secs) && secs > 0) {
-        out.push({ kind: 'interval', seconds: Math.round(secs), anchor_time: d.anchor_time ?? null });
+      if (!/^\d+$/.test(v) || secs < 1 || secs > MAX_INTERVAL_SECONDS) {
+        return { schedules: [], error: { key: 'dep.invalidInterval', index } };
       }
+      out.push({ kind: 'interval', seconds: secs, anchor_time: d.anchor_time ?? null });
     } else {
       out.push({ kind: 'rrule', rrule: v, timezone: d.timezone.trim() || 'UTC' });
     }
   }
-  return out;
+  return { schedules: out };
 }
 
 export function DeploymentsView() {
@@ -116,6 +125,12 @@ export function DeploymentsView() {
   const [dEntrypoint, setDEntrypoint] = useState('');
   const [dWorkingDir, setDWorkingDir] = useState('');
   const [dSchedules, setDSchedules] = useState<ScheduleDraft[]>([]);
+  const { schedules, error: invalidSchedule } = useMemo(() => parseSchedules(dSchedules), [dSchedules]);
+  const scheduleError = invalidSchedule
+    ? t(invalidSchedule.key, { row: String(invalidSchedule.index + 1), max: String(MAX_INTERVAL_SECONDS) })
+    : '';
+  const updateSchedule = (index: number, changes: Partial<ScheduleDraft>) =>
+    setDSchedules((prev) => prev.map((row, i) => (i === index ? { ...row, ...changes } : row)));
   const [dParamsRaw, setDParamsRaw] = useState('{}');
   const [dPullSteps, setDPullSteps] = useState<PullStep[]>([]);
   const [dPullStepsErr, setDPullStepsErr] = useState('');
@@ -170,16 +185,15 @@ export function DeploymentsView() {
   // Live schedule preview via POST /api/v1/schedules/preview
   useEffect(() => {
     if (!depModalOpen) return;
-    const valid = toSchedules(dSchedules);
     setPreviewOcc([]);
     setPreviewErr('');
-    setPreviewLoading(valid.length > 0);
-    if (!valid.length) return;
+    setPreviewLoading(schedules.length > 0);
+    if (!schedules.length) return;
     const controller = new AbortController();
     const { signal } = controller;
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.previewSchedules(valid, 5, editingDep?.created_at, signal);
+        const res = await api.previewSchedules(schedules, 5, editingDep?.created_at, signal);
         if (!signal.aborted) setPreviewOcc(res.occurrences);
       } catch (err) {
         if (!signal.aborted) setPreviewErr((err as Error).message);
@@ -191,7 +205,7 @@ export function DeploymentsView() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [dSchedules, depModalOpen, editingDep?.created_at]);
+  }, [schedules, depModalOpen, editingDep?.created_at]);
 
   const saveDepMut = useMutation({
     mutationFn: async () => {
@@ -200,15 +214,7 @@ export function DeploymentsView() {
         throw new Error('Parameters must be a JSON object');
       }
       const parameters = parsedParams as Record<string, unknown>;
-      for (const s of dSchedules) {
-        if (s.kind === 'interval' && s.value.trim() !== '') {
-          const secs = Number(s.value);
-          if (!Number.isInteger(secs) || secs < 1) {
-            throw new Error('Interval seconds must be an integer >= 1');
-          }
-        }
-      }
-      const schedules = toSchedules(dSchedules);
+      if (scheduleError) throw new Error(scheduleError);
       let concurrencyLimit: number | null = null;
       if (dCap.trim() !== '') {
         const parsed = Number(dCap);
@@ -658,7 +664,7 @@ export function DeploymentsView() {
             <button
               type="button"
               className="rf-btn rf-btn-primary"
-              disabled={saveDepMut.isPending || !dName.trim() || !dFlowId || Boolean(dPullStepsErr)}
+              disabled={saveDepMut.isPending || !dName.trim() || !dFlowId || Boolean(dPullStepsErr || scheduleError)}
               onClick={() => saveDepMut.mutate()}
             >
               {t('btn.save')}
@@ -830,51 +836,54 @@ export function DeploymentsView() {
             </div>
             <div className="flex flex-col gap-2">
               {dSchedules.map((s, idx) => (
-                <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                <div key={idx} className="grid grid-cols-1 items-start gap-2 sm:grid-cols-12">
                   <Select
-                    ariaLabel="Schedule kind"
+                    ariaLabel={t('dep.scheduleKind')}
                     className="w-full sm:col-span-2"
                     value={s.kind}
-                    onValueChange={(val) =>
-                      setDSchedules((prev) =>
-                        prev.map((row, i) =>
-                          i === idx ? { ...row, kind: val as ScheduleDraft['kind'] } : row
-                        )
-                      )
-                    }
+                    onValueChange={(val) => updateSchedule(idx, { kind: val as ScheduleDraft['kind'] })}
                     options={[
                       { value: 'cron', label: 'cron' },
                       { value: 'interval', label: 'interval (s)' },
                       { value: 'rrule', label: 'rrule' },
                     ]}
                   />
-                  <input
-                    className="rf-input font-mono-code sm:col-span-6"
-                    value={s.value}
-                    placeholder={s.kind === 'cron' ? '*/5 * * * *' : s.kind === 'interval' ? '300' : 'FREQ=DAILY;BYHOUR=9'}
-                    onChange={(e) =>
-                      setDSchedules((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, value: e.target.value } : row))
-                      )
-                    }
-                  />
+                  {s.kind === 'rrule' ? (
+                    <textarea
+                      className="rf-input font-mono-code sm:col-span-6"
+                      rows={2}
+                      aria-label="RRULE"
+                      aria-invalid={invalidSchedule?.index === idx}
+                      spellCheck={false}
+                      value={s.value}
+                      placeholder="FREQ=DAILY;BYHOUR=9"
+                      onChange={(e) => updateSchedule(idx, { value: e.target.value })}
+                    />
+                  ) : (
+                    <input
+                      className="rf-input font-mono-code sm:col-span-6"
+                      aria-label={t(s.kind === 'cron' ? 'dep.cronExpression' : 'dep.intervalSeconds')}
+                      aria-invalid={invalidSchedule?.index === idx}
+                      inputMode={s.kind === 'interval' ? 'numeric' : 'text'}
+                      value={s.value}
+                      placeholder={s.kind === 'cron' ? '*/5 * * * *' : '300'}
+                      onChange={(e) => updateSchedule(idx, { value: e.target.value })}
+                    />
+                  )}
                   <input
                     className="rf-input font-mono-code sm:col-span-3"
+                    aria-label={t('sidebar.timezone')}
                     value={s.timezone}
                     disabled={s.kind === 'interval'}
                     placeholder="UTC"
-                    onChange={(e) =>
-                      setDSchedules((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, timezone: e.target.value } : row))
-                      )
-                    }
+                    onChange={(e) => updateSchedule(idx, { timezone: e.target.value })}
                   />
                   <button
                     type="button"
                     className="rf-btn rf-btn-danger rf-btn-icon sm:col-span-1"
                     onClick={() => setDSchedules((prev) => prev.filter((_, i) => i !== idx))}
-                    aria-label="Remove schedule"
-                    title="Remove schedule"
+                    aria-label={t('dep.removeSchedule')}
+                    title={t('dep.removeSchedule')}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -887,7 +896,9 @@ export function DeploymentsView() {
                 <CalendarClock className="h-3.5 w-3.5 text-[var(--info)]" />
                 <span>{t('dep.previewTitle')}</span>
               </div>
-              {previewLoading ? (
+              {scheduleError ? (
+                <div role="alert" className="text-[var(--bad)]">{scheduleError}</div>
+              ) : previewLoading ? (
                 <div className="text-[var(--text-muted)]">{t('dep.previewLoading')}</div>
               ) : previewErr ? (
                 <div className="text-[var(--bad)]">{previewErr}</div>

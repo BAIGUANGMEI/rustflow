@@ -776,6 +776,54 @@ describe('WebUI interactive components', () => {
     spy.mockRestore();
   });
 
+  it('keeps multiline recurrence text intact through editing, preview and save', async () => {
+    const original = 'DTSTART:20260101T000000Z\nRRULE:FREQ=DAILY;COUNT=2';
+    const updated = original.replace('COUNT=2', 'COUNT=3');
+    const spy = renderScheduledDeployment([{ kind: 'rrule', rrule: original, timezone: 'UTC' }]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const rule = screen.getByLabelText('RRULE');
+    expect(rule).toHaveValue(original);
+    fireEvent.change(rule, { target: { value: updated } });
+    await screen.findByText('No runs in the preview window.');
+    const request = (path: string) => spy.mock.calls.find(([url, init]) =>
+      String(url).endsWith(path) && init?.method === 'POST');
+    const schedule = { kind: 'rrule', rrule: updated, timezone: 'UTC' };
+    expect(JSON.parse(String(request('/schedules/preview')?.[1]?.body)).schedules).toEqual([schedule]);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(request('/deployments')).toBeDefined());
+    expect(JSON.parse(String(request('/deployments')?.[1]?.body))).toMatchObject({ schedule, schedules: [schedule] });
+    spy.mockRestore();
+  });
+
+  it('requires explicit schedule removal and rejects fractional or oversized intervals without rounding', async () => {
+    const spy = renderScheduledDeployment([
+      { kind: 'cron', expression: '0 * * * *', timezone: 'UTC' },
+      { kind: 'interval', seconds: 60, anchor_time: null },
+    ]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const save = screen.getByRole('button', { name: 'Save' });
+    const interval = screen.getByLabelText('Interval (seconds)');
+    for (const value of ['0', '0.7', '1.1', '9223372036855', '1e3', '0xff']) {
+      fireEvent.change(interval, { target: { value } });
+      expect(save).toBeDisabled();
+      expect(screen.getByText(/Schedule 2 requires whole seconds/)).toBeInTheDocument();
+    }
+    fireEvent.change(interval, { target: { value: '9223372036854' } });
+    expect(save).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Cron expression'), { target: { value: '   ' } });
+    expect(save).toBeDisabled();
+    expect(screen.getByText('Fill in schedule 1 or remove it.')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove schedule' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove schedule' }));
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    const submitted = () => spy.mock.calls.find(([url, init]) =>
+      String(url).endsWith('/deployments') && init?.method === 'POST');
+    await waitFor(() => expect(submitted()).toBeDefined());
+    expect(JSON.parse(String(submitted()?.[1]?.body))).toMatchObject({ schedule: null, schedules: [] });
+    spy.mockRestore();
+  });
+
   it('SwitchToggle blocks clicks while loading and DeploymentsView modal uses Active (!paused) semantics', async () => {
     const onToggle = vi.fn();
     const sentDeployments: Array<Record<string, unknown>> = [];
