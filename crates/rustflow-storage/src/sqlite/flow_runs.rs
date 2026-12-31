@@ -504,6 +504,27 @@ impl FlowRunRepo for SqliteStorage {
         rows.iter().map(row_to_flow_run).collect()
     }
 
+    async fn deployment_at_capacity(
+        &self,
+        deployment_id: DeploymentId,
+        limit: i64,
+    ) -> Result<bool> {
+        if limit <= 0 {
+            return Ok(true);
+        }
+        // Stop at the cap and avoid fetching or decoding the parameters of active runs.
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM flow_runs
+             WHERE deployment_id = ?1 AND state_type IN ('pending', 'running')
+             LIMIT 1 OFFSET ?2)",
+        )
+        .bind(encode_uuid(deployment_id.into_uuid()))
+        .bind(limit - 1)
+        .fetch_one(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)
+    }
+
     async fn list_due_scheduled_runs_by_deployment(
         &self,
         deployment_id: DeploymentId,

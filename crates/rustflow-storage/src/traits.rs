@@ -182,6 +182,26 @@ pub trait FlowRunRepo: Send + Sync {
         deployment_id: DeploymentId,
     ) -> Result<Vec<FlowRun>>;
 
+    /// Returns whether at least `limit` runs are pending or running. Cancelling
+    /// runs still occupy worker slots, but do not drive new collision decisions.
+    async fn deployment_at_capacity(
+        &self,
+        deployment_id: DeploymentId,
+        limit: i64,
+    ) -> Result<bool> {
+        let active = self.list_active_runs_by_deployment(deployment_id).await?;
+        Ok(active
+            .iter()
+            .filter(|run| {
+                matches!(
+                    run.state_type,
+                    rustflow_core::StateType::Pending | rustflow_core::StateType::Running
+                )
+            })
+            .count() as i64
+            >= limit)
+    }
+
     /// Lists due `Scheduled` flow runs belonging to a deployment whose `scheduled_start_time`
     /// is null or `<= cutoff`, ordered oldest first.
     async fn list_due_scheduled_runs_by_deployment(

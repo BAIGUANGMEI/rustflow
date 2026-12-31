@@ -52,27 +52,24 @@ pub async fn plan_deployment_run(
     let Some(limit) = dep.concurrency_limit else {
         return Ok(plan);
     };
-    if dep.collision_strategy == CollisionStrategy::Enqueue {
-        return Ok(plan);
-    }
-    let active: Vec<_> = runs
-        .list_active_runs_by_deployment(dep.id)
-        .await?
-        .into_iter()
-        .filter(|r| matches!(r.state_type, StateType::Pending | StateType::Running))
-        .collect();
-    if (active.len() as i64) < limit {
-        return Ok(plan);
-    }
     match dep.collision_strategy {
         CollisionStrategy::Enqueue => {}
         CollisionStrategy::CancelNew => {
+            if !runs.deployment_at_capacity(dep.id, limit).await? {
+                return Ok(plan);
+            }
             plan.initial_state = RunState::cancelled().with_message(
                 "deployment concurrency limit reached (collision_strategy=cancel_new)",
             );
             plan.initial_state.scheduled_time = scheduled_at;
         }
         CollisionStrategy::CancelOld => {
+            let active: Vec<_> = runs
+                .list_active_runs_by_deployment(dep.id)
+                .await?
+                .into_iter()
+                .filter(|r| matches!(r.state_type, StateType::Pending | StateType::Running))
+                .collect();
             let count = active
                 .len()
                 .saturating_sub(limit.saturating_sub(1).max(0) as usize);

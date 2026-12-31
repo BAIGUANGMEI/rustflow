@@ -12,13 +12,16 @@ use std::sync::Arc;
 use chrono::Duration;
 use rustflow_core::{
     AcquireLeaseOutcome, AcquireLeaseRequest, ActionSpec, ApplyFlowRunState, ApplyTaskRunState,
-    AutomationBucket, AutomationId, CreateFlowRun, CreateTaskRun, Event, EventFilter, EventId,
-    FlowId, FlowRunFilter, FlowRunId, LogEntry, Pagination, RegisterWorker, RunKind, RunState,
-    RustflowError, Schedule, StateType, TaskRunId, TriggerSpec, UpsertAutomation,
-    UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool,
-    UpsertWorkQueue, WorkPoolId, now_utc,
+    AutomationBucket, AutomationId, CollisionStrategy, CreateFlowRun, CreateTaskRun, Event,
+    EventFilter, EventId, FlowId, FlowRunFilter, FlowRunId, LogEntry, Pagination, RegisterWorker,
+    RunKind, RunState, RustflowError, Schedule, StateType, TaskRunId, TriggerSpec,
+    UpsertAutomation, UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertVariable,
+    UpsertWorkPool, UpsertWorkQueue, WorkPoolId, now_utc,
 };
-use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend, WorkClaim};
+use rustflow_storage::{
+    PostgresStorage, ScheduledTrigger, SqliteStorage, StorageBackend, WorkClaim,
+    plan_deployment_run,
+};
 use serde_json::json;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Executor, PgPool};
@@ -50,6 +53,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_resilience_recovery_queries(backend.clone()).await;
     conformance_worker_capacity_across_streams(backend.clone()).await;
     conformance_deployment_claim(backend.clone()).await;
+    conformance_deployment_collisions(backend.clone()).await;
     conformance_automation_dedup_and_saturated_queue_claiming(backend.clone()).await;
     conformance_atomic_reactive_trigger_and_event_dedup(backend).await;
 }
@@ -723,6 +727,63 @@ async fn conformance_lease_renewal_and_expiration_reaping(backend: Arc<dyn Stora
         .await
         .expect("acquire freed slot");
     assert!(matches!(replacement, AcquireLeaseOutcome::Acquired(_)));
+}
+
+async fn conformance_deployment_collisions(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("core", "collisions"))
+        .await
+        .unwrap();
+    let mut dep = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            concurrency_limit: Some(2),
+            collision_strategy: CollisionStrategy::CancelNew,
+            ..UpsertDeployment::new(flow.id, "collisions")
+        })
+        .await
+        .unwrap();
+    let runs = backend.flow_runs();
+    assert!(!runs.deployment_at_capacity(dep.id, 1).await.unwrap());
+
+    let ts = dep.created_at;
+    let scheduled = ScheduledTrigger {
+        scheduled_at: ts,
+        created_at: Some(ts),
+    };
+    for (name, mut state) in [
+        ("completed", RunState::completed()),
+        ("cancelling", RunState::cancelling()),
+        ("scheduled", RunState::scheduled(Some(ts))),
+        ("pending", RunState::pending()),
+        ("running", RunState::running()),
+    ] {
+        state.scheduled_time = Some(ts - Duration::seconds(1));
+        let mut cmd = CreateFlowRun::new(flow.id, name, state);
+        cmd.deployment_id = Some(dep.id);
+        runs.create_flow_run(cmd).await.unwrap();
+    }
+    for (cap, expected) in [(1, true), (2, true), (3, false), (i64::MAX, false)] {
+        assert_eq!(
+            runs.deployment_at_capacity(dep.id, cap).await.unwrap(),
+            expected
+        );
+        dep.concurrency_limit = Some(cap);
+        for origin in [None, Some(scheduled)] {
+            let plan = plan_deployment_run(runs, &dep, origin).await.unwrap();
+            assert!(plan.superseded.is_empty());
+            if expected {
+                assert_eq!(plan.initial_state.state_type, StateType::Cancelled);
+                assert_eq!(
+                    plan.initial_state.scheduled_time,
+                    origin.map(|s| s.scheduled_at)
+                );
+            } else {
+                assert_eq!(plan.initial_state.state_type, StateType::Scheduled);
+            }
+        }
+    }
 }
 
 async fn conformance_deployment_claim(backend: Arc<dyn StorageBackend>) {
