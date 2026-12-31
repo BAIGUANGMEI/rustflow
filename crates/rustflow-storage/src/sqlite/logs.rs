@@ -46,26 +46,29 @@ impl LogRepo for SqliteStorage {
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
         let mut inserted = HashSet::with_capacity(entries.len());
 
-        for entry in entries {
-            let result = sqlx::query(
-                r#"
-                INSERT INTO logs (id, flow_run_id, task_run_id, level, message, logger_name, timestamp)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                ON CONFLICT (id) DO NOTHING
-                "#,
-            )
-            .bind(encode_uuid(entry.id))
-            .bind(entry.flow_run_id.map(|id| encode_uuid(id.into_uuid())))
-            .bind(entry.task_run_id.map(|id| encode_uuid(id.into_uuid())))
-            .bind(&entry.level)
-            .bind(&entry.message)
-            .bind(&entry.logger_name)
-            .bind(encode_ts(entry.timestamp))
-            .execute(&mut *tx)
-            .await
-            .map_err(map_sqlx_err)?;
-            if result.rows_affected() == 1 {
-                inserted.insert(entry.id);
+        // 128 rows x 7 parameters fits even a 999-variable SQLite build.
+        // Keep every chunk in the same transaction for all-or-nothing writes.
+        for chunk in entries.chunks(128) {
+            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "INSERT INTO logs (id, flow_run_id, task_run_id, level, message, logger_name, timestamp) ",
+            );
+            query.push_values(chunk, |mut row, entry| {
+                row.push_bind(encode_uuid(entry.id))
+                    .push_bind(entry.flow_run_id.map(|id| encode_uuid(id.into_uuid())))
+                    .push_bind(entry.task_run_id.map(|id| encode_uuid(id.into_uuid())))
+                    .push_bind(&entry.level)
+                    .push_bind(&entry.message)
+                    .push_bind(&entry.logger_name)
+                    .push_bind(encode_ts(entry.timestamp));
+            });
+            query.push(" ON CONFLICT (id) DO NOTHING RETURNING id");
+            let ids = query
+                .build_query_scalar::<String>()
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_err)?;
+            for id in ids {
+                inserted.insert(decode_uuid(&id, "logs.id")?);
             }
         }
 
