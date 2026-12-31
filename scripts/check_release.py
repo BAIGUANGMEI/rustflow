@@ -76,13 +76,17 @@ def check_assets(folder: Path, version: str) -> None:
     actual = {p.name for p in folder.iterdir()}
     require(actual == expected, f"missing or unexpected release files: {sorted(actual ^ expected)}")
     for name in sorted(names):
-        asset = folder / name
-        require(asset.stat().st_size > 0, f"empty asset: {name}")
-        with asset.open("rb") as src:
-            digest = hashlib.file_digest(src, "sha256").hexdigest()
-        fields = (folder / (name + ".sha256")).read_text(encoding="ascii").split()
-        require(fields == [digest, name], f"incorrect checksum or filename for {name}")
-        print(f"Verified {name}")
+        check_digest(folder / name)
+
+
+def check_digest(asset: Path) -> None:
+    name = asset.name
+    require(asset.stat().st_size > 0, f"empty asset: {name}")
+    with asset.open("rb") as src:
+        digest = hashlib.file_digest(src, "sha256").hexdigest()
+    fields = asset.with_name(name + ".sha256").read_text(encoding="ascii").split()
+    require(fields == [digest, name], f"incorrect checksum or filename for {name}")
+    print(f"Verified {name}")
 
 
 def main() -> None:

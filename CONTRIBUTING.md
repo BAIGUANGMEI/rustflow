@@ -50,7 +50,9 @@ cargo test -p rustflow-worker --test docker_driver -- --ignored --nocapture
 1. Update the workspace version, Python SDK manifests, workbench version and both Cargo lockfiles plus the npm lockfile. Refresh the installation examples and both languages of the changelog. Keep benchmark results labeled with the versions actually measured.
 2. Run `python scripts/check_release.py --tag vX.Y.Z --notes target/release-notes.md` with the intended tag. Review the generated notes and the diff. Run the checks above and the Web UI, website and Python SDK tests from CI.
 3. Push the complete batch of commits to `main`. After CI passes, create an annotated `vX.Y.Z` tag at that exact revision and push only that tag.
-4. The Release workflow checks the tag against the manifests, checks all three CLI archives and Python wheels with their SHA-256 files, and publishes the corresponding section of `CHANGELOG.md`. To repeat those checks locally, put only the downloaded release files in one directory and pass it to `scripts/check_release.py` with `--artifacts`.
+4. The Release workflow runs a flow with a retry against the packaged CLI and Python wheel on each platform. The same checks run on manual dry runs. Only a tag push publishes the matching section of `CHANGELOG.md` after the versions and all six checksums pass.
+
+To verify a downloaded release, put the six packages and their six SHA-256 files in a single directory. Run `python scripts/check_release.py --tag vX.Y.Z --artifacts <directory>` from the matching checkout. On a supported platform, run `python scripts/smoke_release.py --artifacts <directory>` with Python 3.11+ and pip. The smoke test installs the wheel offline into a temporary directory and starts the binary on loopback with a fresh SQLite database.
 
 ## License
 

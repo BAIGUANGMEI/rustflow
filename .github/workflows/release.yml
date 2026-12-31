@@ -212,11 +212,41 @@ jobs:
           name: python-wheel-${{ matrix.target }}
           path: crates/rustflow-sdk-python/dist/*
 
+  test-packages:
+    name: CLI and SDK end-to-end (${{ matrix.target }})
+    needs: [build-cli, build-cli-linux, build-python-wheel, build-python-wheel-linux]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-${{ matrix.target }}"
+          path: artifacts
+          merge-multiple: true
+      - name: Run a retrying flow against the packaged server
+        run: python scripts/smoke_release.py --artifacts artifacts
+
   publish-release:
     name: Publish GitHub Release
     permissions:
       contents: write
-    needs: [build-cli, build-cli-linux, build-python-wheel, build-python-wheel-linux]
+    needs: test-packages
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
