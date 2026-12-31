@@ -136,7 +136,7 @@ Built-in types: `secret-credential`, `postgres-connector`, `aws-credentials`, `s
 ## gRPC Services (`rustflow.v1`, Single-Port `h2c`)
 
 - **`OrchestrationService`**: `UpsertFlow`, `CreateFlowRun`, `GetFlowRun`, `ListFlowRuns`, `CreateTaskRun`, `ProposeFlowRunState`, `ProposeTaskRunState`, `AcquireConcurrencyLease`, `RenewConcurrencyLease`, `ReleaseConcurrencyLease`, `StreamLogs` (client stream), `SubscribeSignals` (server stream).
-- **`WorkerService`**: `RegisterWorker`, `Heartbeat`, `StreamWork` (server stream), `PollWork`, `ReportInfraEvent`.
+- **`WorkerService`**: `RegisterWorker`, `Heartbeat`, `StreamWork` (server stream), `PollWork`, `PollDeploymentWork`, `ReportInfraEvent`.
 - **`EventService`**: `IngestEvents`, `SubscribeEvents` (server stream).
 
 ```bash

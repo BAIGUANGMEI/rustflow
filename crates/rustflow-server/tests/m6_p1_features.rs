@@ -302,6 +302,108 @@ async fn work_queues_priority_pause_and_cap_enforced_over_http_and_grpc() {
 }
 
 #[tokio::test]
+async fn deployment_poll_requires_scope_and_a_live_session() {
+    let srv = M6TestServer::start().await;
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("scope", "process"))
+        .await
+        .unwrap();
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("scope", "test"))
+        .await
+        .unwrap();
+    let dep = srv
+        .storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            work_pool_id: Some(pool.id),
+            entrypoint: Some("main.py:sample".into()),
+            ..UpsertDeployment::new(flow.id, "target")
+        })
+        .await
+        .unwrap();
+    for (name, deployment_id) in [
+        ("unbound", None),
+        ("one", Some(dep.id)),
+        ("two", Some(dep.id)),
+    ] {
+        let mut run = CreateFlowRun::new(flow.id, name, RunState::scheduled(Some(now_utc())));
+        run.deployment_id = deployment_id;
+        run.work_pool_id = Some(pool.id);
+        srv.storage.flow_runs().create_flow_run(run).await.unwrap();
+    }
+
+    let mut client = WorkerServiceClient::connect(srv.url()).await.unwrap();
+    let register = v1::RegisterWorkerRequest {
+        work_pool_name: pool.name,
+        worker_name: "serve".into(),
+        metadata_json: "{}".into(),
+    };
+    let worker = client
+        .register_worker(register.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    let req = v1::PollDeploymentWorkRequest {
+        worker_id: worker.worker_id,
+        session_id: worker.session_id,
+        work_pool_id: worker.work_pool_id,
+        deployment_id: dep.id.to_string(),
+        limit: 4,
+        max_concurrent: 1,
+    };
+    for invalid in [
+        v1::PollDeploymentWorkRequest {
+            deployment_id: String::new(),
+            ..req.clone()
+        },
+        v1::PollDeploymentWorkRequest {
+            session_id: String::new(),
+            ..req.clone()
+        },
+        v1::PollDeploymentWorkRequest {
+            worker_id: String::new(),
+            ..req.clone()
+        },
+        v1::PollDeploymentWorkRequest {
+            limit: 0,
+            ..req.clone()
+        },
+        v1::PollDeploymentWorkRequest {
+            max_concurrent: 0,
+            ..req.clone()
+        },
+    ] {
+        let err = client.poll_deployment_work(invalid).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    }
+    let first = client
+        .poll_deployment_work(req.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(first.assignments.len(), 1);
+    let assignment = &first.assignments[0];
+    assert_eq!(assignment.entrypoint.as_deref(), Some("main.py:sample"));
+    assert_eq!(assignment.flow_run.as_ref().unwrap().name, "one");
+    let blocked = client
+        .poll_deployment_work(req.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(blocked.assignments.is_empty());
+    client.register_worker(register).await.unwrap();
+    let err = client.poll_deployment_work(req).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Aborted);
+    drop(client);
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn only_active_schedules_need_complete_default_parameters() {
     let srv = M6TestServer::start().await;
     let flow = srv

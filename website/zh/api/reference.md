@@ -136,7 +136,7 @@
 ## gRPC 服务 (`rustflow.v1`，单端口 `h2c`)
 
 - **`OrchestrationService`**：`UpsertFlow`、`CreateFlowRun`、`GetFlowRun`、`ListFlowRuns`、`CreateTaskRun`、`ProposeFlowRunState`、`ProposeTaskRunState`、`AcquireConcurrencyLease`、`RenewConcurrencyLease`、`ReleaseConcurrencyLease`、`StreamLogs`、`SubscribeSignals`。
-- **`WorkerService`**：`RegisterWorker`、`Heartbeat`、`StreamWork`、`PollWork`、`ReportInfraEvent`。
+- **`WorkerService`**：`RegisterWorker`、`Heartbeat`、`StreamWork`、`PollWork`、`PollDeploymentWork`、`ReportInfraEvent`。
 - **`EventService`**：`IngestEvents`、`SubscribeEvents`。
 
 ```bash

@@ -12,7 +12,7 @@ use rustflow_events::EventIngestor;
 use rustflow_proto::convert::datetime_to_proto;
 use rustflow_proto::v1;
 use rustflow_proto::v1::worker_service_server::WorkerService;
-use rustflow_storage::StorageBackend;
+use rustflow_storage::{StorageBackend, WorkClaim};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -28,7 +28,7 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
 const STREAM_PULL_FALLBACK_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_WORK_CLAIM_LIMIT: u32 = 1_000;
 
-/// Tonic handler implementing all 5 RPCs of `rustflow.v1.WorkerService`.
+/// Tonic handler implementing `rustflow.v1.WorkerService`.
 #[derive(Clone, Debug)]
 pub struct WorkerGrpcService {
     storage: Arc<dyn StorageBackend>,
@@ -91,6 +91,37 @@ impl WorkerGrpcService {
             ));
         }
         Ok(run)
+    }
+
+    async fn poll_claim(&self, claim: WorkClaim) -> Result<Response<v1::PollWorkResponse>, Status> {
+        let pool = self
+            .storage
+            .work_pools()
+            .get_work_pool(claim.work_pool_id)
+            .await
+            .map_err(map_err_to_status)?;
+        if pool.paused {
+            return Ok(Response::new(v1::PollWorkResponse {
+                assignments: Vec::new(),
+            }));
+        }
+        let template_json =
+            serde_json::to_string(&pool.base_job_template).unwrap_or_else(|_| "{}".to_string());
+
+        let runs = self
+            .storage
+            .flow_runs()
+            .claim_work(claim, now_utc())
+            .await
+            .map_err(map_err_to_status)?;
+
+        let mut assignments = Vec::with_capacity(runs.len());
+        for run in runs {
+            assignments
+                .push(build_work_assignment(self.storage.as_ref(), run, &template_json).await);
+        }
+
+        Ok(Response::new(v1::PollWorkResponse { assignments }))
     }
 
     async fn emit_event(
@@ -249,40 +280,36 @@ impl WorkerService for WorkerGrpcService {
         let pool_id = parse_id(&req.work_pool_id, "work_pool_id")?;
         let worker_id: Option<WorkerId> = parse_opt_id(&req.worker_id, "worker_id")?;
         let session_id: Option<Uuid> = parse_opt_id(&req.session_id, "session_id")?;
-        let pool = self
-            .storage
-            .work_pools()
-            .get_work_pool(pool_id)
-            .await
-            .map_err(map_err_to_status)?;
-        if pool.paused {
-            return Ok(Response::new(v1::PollWorkResponse {
-                assignments: Vec::new(),
-            }));
+        self.poll_claim(WorkClaim {
+            work_pool_id: pool_id,
+            deployment_id: None,
+            worker_id,
+            session_id,
+            limit: req.limit.clamp(1, MAX_WORK_CLAIM_LIMIT),
+            max_active: None,
+        })
+        .await
+    }
+
+    async fn poll_deployment_work(
+        &self,
+        request: Request<v1::PollDeploymentWorkRequest>,
+    ) -> Result<Response<v1::PollWorkResponse>, Status> {
+        let req = request.into_inner();
+        if req.limit == 0 || req.max_concurrent == 0 {
+            return Err(Status::invalid_argument(
+                "limit and max_concurrent must be positive",
+            ));
         }
-        let template_json =
-            serde_json::to_string(&pool.base_job_template).unwrap_or_else(|_| "{}".to_string());
-
-        let runs = self
-            .storage
-            .flow_runs()
-            .claim_pending_flow_runs_for_worker_session(
-                pool_id,
-                worker_id,
-                session_id,
-                req.limit.clamp(1, MAX_WORK_CLAIM_LIMIT),
-                now_utc(),
-            )
-            .await
-            .map_err(map_err_to_status)?;
-
-        let mut assignments = Vec::with_capacity(runs.len());
-        for run in runs {
-            assignments
-                .push(build_work_assignment(self.storage.as_ref(), run, &template_json).await);
-        }
-
-        Ok(Response::new(v1::PollWorkResponse { assignments }))
+        self.poll_claim(WorkClaim {
+            work_pool_id: parse_id(&req.work_pool_id, "work_pool_id")?,
+            deployment_id: Some(parse_id(&req.deployment_id, "deployment_id")?),
+            worker_id: Some(parse_id(&req.worker_id, "worker_id")?),
+            session_id: Some(parse_id(&req.session_id, "session_id")?),
+            limit: req.limit.min(MAX_WORK_CLAIM_LIMIT),
+            max_active: Some(req.max_concurrent.min(MAX_WORK_CLAIM_LIMIT)),
+        })
+        .await
     }
 
     async fn stream_work(

@@ -10,6 +10,9 @@ service WorkerService {
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc StreamWork(StreamWorkRequest) returns (stream WorkAssignment);
   rpc PollWork(PollWorkRequest) returns (PollWorkResponse);
+  // A separate method ensures older servers cannot ignore a deployment filter
+  // and accidentally assign unrelated runs to a single-flow worker.
+  rpc PollDeploymentWork(PollDeploymentWorkRequest) returns (PollWorkResponse);
   rpc ReportInfraEvent(ReportInfraEventRequest) returns (ReportInfraEventResponse);
 }
 
@@ -50,6 +53,15 @@ message PollWorkRequest {
   string work_pool_id = 2;
   uint32 limit = 3;
   string session_id = 4;
+}
+
+message PollDeploymentWorkRequest {
+  string worker_id = 1;
+  string work_pool_id = 2;
+  uint32 limit = 3;
+  string session_id = 4;
+  string deployment_id = 5;
+  uint32 max_concurrent = 6;
 }
 
 message WorkAssignment {

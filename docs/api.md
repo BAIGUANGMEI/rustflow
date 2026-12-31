@@ -261,6 +261,7 @@ All SDK and Worker hot paths use Tonic gRPC on the same port (`http://127.0.0.1:
 | `Heartbeat` | Unary | Update worker status and heartbeat timestamp |
 | `StreamWork` | Server stream | Push-based work assignment stream |
 | `PollWork` | Unary | Pull-based fallback work claim |
+| `PollDeploymentWork` | Unary | Claim only the specified deployment with a registered worker, current session, positive batch limit and worker capacity |
 | `ReportInfraEvent` | Unary | Report worker/infrastructure lifecycle events |
 
 ### `EventService` ([`events.proto`](../proto/rustflow/v1/events.proto))
