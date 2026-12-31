@@ -18,6 +18,7 @@ import type {
   FlowRunDetailResponse,
   FlowRunsQueryParams,
   LogEntry,
+  MisfirePolicy,
   PullStep,
   Role,
   Schedule,
@@ -182,6 +183,9 @@ export interface UpsertDeploymentPayload {
   parameter_schema: Record<string, unknown>;
   concurrency_limit: number | null;
   collision_strategy: CollisionStrategy;
+  misfire_policy?: MisfirePolicy;
+  catchup_window_secs?: number | null;
+  late_run_expiration_secs?: number | null;
   entrypoint: string | null;
   working_dir: string | null;
   pull_steps: PullStep[];

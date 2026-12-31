@@ -10,7 +10,14 @@ import {
 } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
-import type { CollisionStrategy, Deployment, PullStep, Schedule, WorkQueue } from '../types/api';
+import type {
+  CollisionStrategy,
+  Deployment,
+  MisfirePolicy,
+  PullStep,
+  Schedule,
+  WorkQueue,
+} from '../types/api';
 import { EmptyState, IdChip, Modal, Select, SwitchToggle } from '../components/ui/Primitives';
 import { SchemaParamForm } from '../components/forms/SchemaParamForm';
 import { PullStepsBuilder } from '../components/forms/PullStepsBuilder';
@@ -95,6 +102,9 @@ export function DeploymentsView() {
   const [dQueueId, setDQueueId] = useState('');
   const [dCap, setDCap] = useState('');
   const [dCollision, setDCollision] = useState<CollisionStrategy>('enqueue');
+  const [dMisfirePolicy, setDMisfirePolicy] = useState<MisfirePolicy>('catch_up_latest');
+  const [dCatchupWindow, setDCatchupWindow] = useState('');
+  const [dLateExpiration, setDLateExpiration] = useState('');
   const [dEntrypoint, setDEntrypoint] = useState('');
   const [dWorkingDir, setDWorkingDir] = useState('');
   const [dSchedules, setDSchedules] = useState<ScheduleDraft[]>([]);
@@ -133,6 +143,9 @@ export function DeploymentsView() {
     setDQueueId(dep?.work_queue_id ?? '');
     setDCap(dep?.concurrency_limit != null ? String(dep.concurrency_limit) : '');
     setDCollision(dep?.collision_strategy ?? 'enqueue');
+    setDMisfirePolicy(dep?.misfire_policy ?? 'catch_up_latest');
+    setDCatchupWindow(dep?.catchup_window_secs != null ? String(dep.catchup_window_secs) : '');
+    setDLateExpiration(dep?.late_run_expiration_secs != null ? String(dep.late_run_expiration_secs) : '');
     setDEntrypoint(dep?.entrypoint ?? '');
     setDWorkingDir(dep?.working_dir ?? '');
     setDSchedules(toScheduleDrafts(dep));
@@ -185,6 +198,9 @@ export function DeploymentsView() {
         parameter_schema: editingDep?.parameter_schema ?? {},
         concurrency_limit: dCap.trim() === '' ? null : Number(dCap),
         collision_strategy: dCollision,
+        misfire_policy: dMisfirePolicy,
+        catchup_window_secs: dCatchupWindow.trim() === '' ? null : Math.max(0, Math.round(Number(dCatchupWindow))),
+        late_run_expiration_secs: dLateExpiration.trim() === '' ? null : Math.max(0, Math.round(Number(dLateExpiration))),
         entrypoint: dEntrypoint.trim() || null,
         working_dir: dWorkingDir.trim() || null,
         pull_steps: dPullSteps,
@@ -213,6 +229,9 @@ export function DeploymentsView() {
         parameter_schema: dep.parameter_schema ?? {},
         concurrency_limit: dep.concurrency_limit,
         collision_strategy: dep.collision_strategy,
+        misfire_policy: dep.misfire_policy ?? 'catch_up_latest',
+        catchup_window_secs: dep.catchup_window_secs ?? null,
+        late_run_expiration_secs: dep.late_run_expiration_secs ?? null,
         entrypoint: dep.entrypoint,
         working_dir: dep.working_dir,
         pull_steps: dep.pull_steps ?? [],
@@ -394,7 +413,18 @@ export function DeploymentsView() {
                         </div>
                       </td>
                       <td className="font-mono-code text-[11px] text-[var(--text-muted)]">
-                        {dep.concurrency_limit != null ? `${dep.concurrency_limit} · ${dep.collision_strategy}` : t('label.unlimited')}
+                        <div>
+                          {dep.concurrency_limit != null
+                            ? `${dep.concurrency_limit} · ${dep.collision_strategy}`
+                            : t('label.unlimited')}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                            {dep.misfire_policy ?? 'catch_up_latest'}
+                            {dep.catchup_window_secs != null ? ` · ${dep.catchup_window_secs}s` : ''}
+                            {dep.late_run_expiration_secs != null ? ` · exp ${dep.late_run_expiration_secs}s` : ''}
+                          </span>
+                        </div>
                       </td>
                       <td>
                         <SwitchToggle
@@ -654,6 +684,44 @@ export function DeploymentsView() {
                 value={dWorkingDir}
                 placeholder="/opt/flows"
                 onChange={(e) => setDWorkingDir(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.misfirePolicy')}</label>
+              <Select
+                ariaLabel={t('dep.misfirePolicy')}
+                className="w-full"
+                value={dMisfirePolicy}
+                onValueChange={(val) => setDMisfirePolicy(val as MisfirePolicy)}
+                options={[
+                  { value: 'catch_up_latest', label: t('dep.misfireCatchUpLatest') },
+                  { value: 'catch_up_all', label: t('dep.misfireCatchUpAll') },
+                  { value: 'skip', label: t('dep.misfireSkip') },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.catchupWindow')}</label>
+              <input
+                type="number"
+                min={0}
+                aria-label={t('dep.catchupWindow')}
+                className="rf-input font-mono-code"
+                value={dCatchupWindow}
+                placeholder={t('dep.serverDefault')}
+                onChange={(e) => setDCatchupWindow(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.lateExpiration')}</label>
+              <input
+                type="number"
+                min={0}
+                aria-label={t('dep.lateExpiration')}
+                className="rf-input font-mono-code"
+                value={dLateExpiration}
+                placeholder={t('dep.serverDefault')}
+                onChange={(e) => setDLateExpiration(e.target.value)}
               />
             </div>
           </div>

@@ -124,6 +124,7 @@ export function OverviewView() {
     return (
       acc +
       workers.filter((w) => {
+        if (w.status !== 'online') return false;
         const hb = Date.parse(w.last_heartbeat_at);
         return !Number.isNaN(hb) && now - hb < 120_000;
       }).length
@@ -457,8 +458,16 @@ export function OverviewView() {
               ) : (
                 pools.slice(0, 5).map((p, idx) => {
                   const workers = workerQueries[idx]?.data?.workers ?? [];
+                  const now = Date.now();
                   const live = workers.filter(
-                    (w) => Date.now() - Date.parse(w.last_heartbeat_at) < 120_000
+                    (w) =>
+                      w.status === 'online' &&
+                      now - Date.parse(w.last_heartbeat_at) < 120_000
+                  ).length;
+                  const draining = workers.filter(
+                    (w) =>
+                      w.status === 'draining' &&
+                      now - Date.parse(w.last_heartbeat_at) < 120_000
                   ).length;
                   return (
                     <div key={p.id} className="flex items-center justify-between px-4 py-2.5">
@@ -468,15 +477,22 @@ export function OverviewView() {
                           {p.pool_type}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 text-[11px]">
+                      <div className="flex items-center gap-1.5 text-[11px]">
                         {p.paused ? (
                           <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-semibold text-[var(--warn)]">
                             {t('label.paused')}
                           </span>
                         ) : (
-                          <span className="rounded-full bg-[var(--ok-soft)] px-2 py-0.5 font-mono-code font-semibold text-[var(--ok)]">
-                            {live}/{workers.length} {t('label.online')}
-                          </span>
+                          <>
+                            {draining > 0 && (
+                              <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-mono-code font-semibold text-[var(--warn)]">
+                                {draining} {t('label.draining')}
+                              </span>
+                            )}
+                            <span className="rounded-full bg-[var(--ok-soft)] px-2 py-0.5 font-mono-code font-semibold text-[var(--ok)]">
+                              {live}/{workers.length} {t('label.online')}
+                            </span>
+                          </>
                         )}
                       </div>
                     </div>

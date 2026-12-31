@@ -15,6 +15,7 @@ import { formatIsoShort } from '../lib/format';
 import { TIMEZONE_STORAGE_KEY } from '../lib/timezone';
 import { FlowRunsView } from '../views/FlowRunsView';
 import { DeploymentsView } from '../views/DeploymentsView';
+import { WorkPoolsView } from '../views/WorkPoolsView';
 import { VariablesView } from '../views/VariablesView';
 import { BlocksView } from '../views/BlocksView';
 import { AccessView } from '../views/AccessView';
@@ -958,6 +959,144 @@ describe('WebUI interactive components', () => {
     expect(container.querySelectorAll('tr[data-phase-section]')).toHaveLength(0);
 
     localStorage.clear();
+    fetchSpy.mockRestore();
+  });
+
+  it('DeploymentsView submits misfire_policy, catchup_window_secs, and late_run_expiration_secs', async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const dep = {
+      id: 'dep-res',
+      flow_id: 'f-1',
+      work_pool_id: null,
+      work_queue_id: null,
+      name: 'resilient-job',
+      schedule: null,
+      schedules: [],
+      parameters: {},
+      parameter_schema: {},
+      concurrency_limit: null,
+      collision_strategy: 'enqueue',
+      misfire_policy: 'catch_up_latest',
+      catchup_window_secs: 300,
+      late_run_expiration_secs: null,
+      entrypoint: null,
+      working_dir: null,
+      pull_steps: [],
+      paused: false,
+      version: 1,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) return pendingSseResponse(init?.signal);
+      if (url.includes('/api/v1/events?')) {
+        return new Response(JSON.stringify({ events: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/deployments') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        sentBodies.push(body);
+        return new Response(JSON.stringify({ deployment: { ...dep, ...body } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/deployments')) {
+        return new Response(JSON.stringify({ deployments: [dep] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/flows')) {
+        return new Response(JSON.stringify({ flows: [{ id: 'f-1', namespace: 'core', name: 'job', labels: {}, created_at: '', updated_at: '' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/work-pools')) {
+        return new Response(JSON.stringify({ work_pools: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/blocks')) {
+        return new Response(JSON.stringify({ blocks: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+
+    withProviders(<DeploymentsView />);
+    await screen.findByText('resilient-job');
+    expect(screen.getByText(/catch_up_latest · 300s/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    await screen.findByRole('dialog');
+
+    await selectRadixOption(screen.getByLabelText('Misfire Policy'), 'Catch up all');
+    fireEvent.change(screen.getByLabelText('Catch-up Window (s)'), { target: { value: '900' } });
+    fireEvent.change(screen.getByLabelText('Late Expiration (s)'), { target: { value: '1800' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(sentBodies[0].misfire_policy).toBe('catch_up_all');
+    expect(sentBodies[0].catchup_window_secs).toBe(900);
+    expect(sentBodies[0].late_run_expiration_secs).toBe(1800);
+    fetchSpy.mockRestore();
+  });
+
+  it('WorkPoolsView renders draining and offline worker statuses accurately even with recent heartbeats', async () => {
+    const freshIso = new Date().toISOString();
+    const fetchSpy = mockJsonFetch({
+      '/api/v1/work-pools/p-1/queues': { work_queues: [] },
+      '/api/v1/work-pools/p-1/workers': {
+        workers: [
+          {
+            id: 'w-online',
+            work_pool_id: 'p-1',
+            name: 'worker-online',
+            status: 'online',
+            metadata: {},
+            last_heartbeat_at: freshIso,
+            created_at: freshIso,
+            updated_at: freshIso,
+          },
+          {
+            id: 'w-draining',
+            work_pool_id: 'p-1',
+            name: 'worker-draining',
+            status: 'draining',
+            metadata: {},
+            last_heartbeat_at: freshIso,
+            created_at: freshIso,
+            updated_at: freshIso,
+          },
+          {
+            id: 'w-offline',
+            work_pool_id: 'p-1',
+            name: 'worker-offline',
+            status: 'offline',
+            metadata: {},
+            last_heartbeat_at: freshIso,
+            created_at: freshIso,
+            updated_at: freshIso,
+          },
+        ],
+      },
+      '/api/v1/work-pools': {
+        work_pools: [
+          {
+            id: 'p-1',
+            name: 'main-pool',
+            pool_type: 'process',
+            base_job_template: {},
+            paused: false,
+            created_at: freshIso,
+            updated_at: freshIso,
+          },
+        ],
+      },
+    });
+
+    withProviders(<WorkPoolsView />);
+    await screen.findByText('worker-online');
+    expect(screen.getByText('worker-draining')).toBeInTheDocument();
+    expect(screen.getByText('worker-offline')).toBeInTheDocument();
+    expect(screen.getByText('draining')).toBeInTheDocument();
+    expect(screen.getByText('offline')).toBeInTheDocument();
     fetchSpy.mockRestore();
   });
 });

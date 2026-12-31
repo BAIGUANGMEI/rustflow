@@ -302,22 +302,39 @@ export function WorkPoolsView() {
                     <div className="flex flex-col gap-1.5">
                       {workers.map((w) => {
                         const fresh = Date.now() - Date.parse(w.last_heartbeat_at) < 120_000;
+                        const isOffline = w.status === 'offline' || !fresh;
+                        const isDraining = !isOffline && w.status === 'draining';
+                        const dotClass = isOffline
+                          ? 'bg-[var(--text-muted)]'
+                          : isDraining
+                            ? 'bg-[var(--warn)] rf-pulse'
+                            : 'bg-[var(--ok)] rf-pulse';
                         return (
                           <div
                             key={w.id}
                             className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2"
                           >
                             <div className="flex min-w-0 items-center gap-2">
-                              <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${fresh ? 'bg-[var(--ok)] rf-pulse' : 'bg-[var(--text-muted)]'}`}
-                              />
+                              <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
                               <span className="truncate font-mono-code text-[12px] text-[var(--text)]">
                                 {w.name}
                               </span>
                             </div>
-                            <span className="shrink-0 font-mono-code text-[10.5px] text-[var(--text-muted)]">
-                              {formatRelTime(w.last_heartbeat_at, lang)}
-                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {isDraining && (
+                                <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--warn)]">
+                                  {t('label.draining')}
+                                </span>
+                              )}
+                              {isOffline && (
+                                <span className="rounded-full bg-[var(--neutral-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
+                                  {t('label.offline')}
+                                </span>
+                              )}
+                              <span className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                                {formatRelTime(w.last_heartbeat_at, lang)}
+                              </span>
+                            </div>
                           </div>
                         );
                       })}

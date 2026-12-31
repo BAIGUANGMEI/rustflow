@@ -13,6 +13,8 @@ export type StateType =
 
 export type CollisionStrategy = 'enqueue' | 'cancel_new' | 'cancel_old';
 
+export type MisfirePolicy = 'skip' | 'catch_up_latest' | 'catch_up_all';
+
 export type Role = 'viewer' | 'operator' | 'admin';
 
 export type ArtifactKind = 'markdown' | 'table' | 'link' | 'progress' | 'json';
@@ -71,6 +73,9 @@ export interface Deployment {
   parameter_schema: Record<string, unknown>;
   concurrency_limit: number | null;
   collision_strategy: CollisionStrategy;
+  misfire_policy?: MisfirePolicy;
+  catchup_window_secs?: number | null;
+  late_run_expiration_secs?: number | null;
   entrypoint: string | null;
   working_dir: string | null;
   pull_steps: PullStep[];
@@ -129,6 +134,7 @@ export interface FlowRun {
   deployment_id: string | null;
   work_pool_id: string | null;
   work_queue_id: string | null;
+  worker_id?: string | null;
   parent_task_run_id: string | null;
   root_flow_run_id: string | null;
   name: string;
