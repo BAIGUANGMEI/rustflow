@@ -2,6 +2,16 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.3.2] - 2026-12-31
+
+### Faster embedded workbench
+- The server precompresses the workbench and API explorer at build time. Clients supporting gzip download smaller responses. Browsers can revalidate unchanged entry files with ETags and reuse cached scripts with content hashes.
+- The overview loads without the other eleven views or the run inspector. The task graph and Markdown renderer load only when needed. Cargo builds still work without Node, a CDN or a separate static server.
+- An open tab that loses access to a script after an upgrade can recover with a manual reload. A failed view leaves navigation available. Release checks exercise compressed assets and conditional requests in each packaged CLI.
+
+### Upgrade
+- No database migration, SDK or worker changes since v0.3.1. Update the server and refresh the workbench. Forward `/`, `/docs` and all of `/assets/*` to the same release. Preserve `Vary: Accept-Encoding`, `ETag` and `If-None-Match`. Only the hashed scripts may be cached as immutable.
+
 ## [0.3.1] - 2026-12-31
 
 ### Accurate workbench counts
