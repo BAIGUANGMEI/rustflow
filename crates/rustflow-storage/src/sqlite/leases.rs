@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use rustflow_core::{
     AcquireLeaseOutcome, AcquireLeaseRequest, ConcurrencyLease, ConcurrencyLimit,
     ConcurrencyLimitId, LeaseId, Pagination, ReapLeasesSummary, Result, RustflowError,
@@ -12,19 +12,8 @@ use sqlx::sqlite::SqliteRow;
 
 use super::SqliteStorage;
 use super::codec::{decode_ts, decode_uuid, encode_ts, encode_uuid, map_sqlx_err};
+use crate::lease_policy::{decayed_slots, initial_expiry, validate_renewal};
 use crate::traits::LeaseRepo;
-
-fn decayed_slots(
-    decay_slots: f64,
-    rate: f64,
-    last_decay_at: Option<DateTime<Utc>>,
-    updated_at: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> f64 {
-    let anchor = last_decay_at.unwrap_or(updated_at);
-    let elapsed_secs = (now - anchor).num_microseconds().unwrap_or(0).max(0) as f64 / 1_000_000.0;
-    (decay_slots - elapsed_secs * rate).max(0.0)
-}
 
 fn row_to_limit(row: &SqliteRow) -> Result<ConcurrencyLimit> {
     let slot_decay_per_second: f64 = row.get("slot_decay_per_second");
@@ -227,20 +216,7 @@ impl LeaseRepo for SqliteStorage {
         req: AcquireLeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<AcquireLeaseOutcome> {
-        if req.slots <= 0 {
-            return Err(RustflowError::InvalidInput(
-                "lease slots must be > 0".to_string(),
-            ));
-        }
-        if req.ttl_ms <= 0 || req.ttl_ms > rustflow_core::MAX_LEASE_TTL_MS {
-            return Err(RustflowError::InvalidInput(format!(
-                "lease ttl_ms must be within 1..={}",
-                rustflow_core::MAX_LEASE_TTL_MS
-            )));
-        }
-        let expires_at_dt = Duration::try_milliseconds(req.ttl_ms)
-            .and_then(|d| now.checked_add_signed(d))
-            .ok_or_else(|| RustflowError::InvalidInput("lease ttl_ms out of range".to_string()))?;
+        let expires_at_dt = initial_expiry(&req, now)?;
 
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
 
@@ -356,61 +332,43 @@ impl LeaseRepo for SqliteStorage {
         new_expires_at: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<ConcurrencyLease> {
-        let ttl_ms = (new_expires_at - now).num_milliseconds();
-        if new_expires_at <= now || ttl_ms > rustflow_core::MAX_LEASE_TTL_MS {
-            return Err(RustflowError::InvalidInput(format!(
-                "renewed lease expiry must be within 1..={}ms from now",
-                rustflow_core::MAX_LEASE_TTL_MS
-            )));
-        }
-        let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
-        let lease_id_str = encode_uuid(lease_id.into_uuid());
-        let now_us = encode_ts(now);
-        let new_expires_us = encode_ts(new_expires_at);
-
-        let existing = sqlx::query("SELECT expires_at FROM concurrency_leases WHERE id = ?1")
-            .bind(&lease_id_str)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_sqlx_err)?;
-
-        let Some(existing) = existing else {
-            return Err(RustflowError::NotFound {
-                entity: "concurrency_lease",
-                id: lease_id.to_string(),
-            });
-        };
-
-        let current_expires_us: i64 = existing.get("expires_at");
-        if current_expires_us <= now_us {
-            return Err(RustflowError::Conflict(format!(
-                "concurrency lease {lease_id} has already expired"
-            )));
-        }
-
+        validate_renewal(new_expires_at, now)?;
+        let id = encode_uuid(lease_id.into_uuid());
+        // Compare and extend atomically. A successful heartbeat needs one query.
         let updated = sqlx::query(
             r#"
             UPDATE concurrency_leases
-            SET expires_at = ?1
+            SET expires_at = MAX(expires_at, ?1)
             WHERE id = ?2 AND expires_at > ?3
             RETURNING id, limit_id, holder_id, slots, acquired_at, expires_at
             "#,
         )
-        .bind(new_expires_us)
-        .bind(&lease_id_str)
-        .bind(now_us)
-        .fetch_optional(&mut *tx)
+        .bind(encode_ts(new_expires_at))
+        .bind(&id)
+        .bind(encode_ts(now))
+        .fetch_optional(self.write_pool())
         .await
         .map_err(map_sqlx_err)?;
+        if let Some(row) = updated {
+            return row_to_lease(&row);
+        }
 
-        let Some(updated) = updated else {
-            return Err(RustflowError::Conflict(format!(
-                "concurrency lease {lease_id} expired during renewal"
-            )));
-        };
-
-        tx.commit().await.map_err(map_sqlx_err)?;
-        row_to_lease(&updated)
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM concurrency_leases WHERE id = ?1)")
+                .bind(id)
+                .fetch_one(self.write_pool())
+                .await
+                .map_err(map_sqlx_err)?;
+        if exists {
+            Err(RustflowError::Conflict(format!(
+                "concurrency lease {lease_id} has already expired"
+            )))
+        } else {
+            Err(RustflowError::NotFound {
+                entity: "concurrency_lease",
+                id: lease_id.to_string(),
+            })
+        }
     }
 
     async fn release_lease(&self, lease_id: LeaseId) -> Result<bool> {

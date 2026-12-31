@@ -6,6 +6,7 @@
 //! - PostgreSQL: row-level locking and `SELECT ... FOR UPDATE SKIP LOCKED`.
 
 pub mod factory;
+mod lease_policy;
 mod migrations;
 pub mod postgres;
 pub mod query;

@@ -654,6 +654,29 @@ async fn conformance_lease_renewal_and_expiration_reaping(backend: Arc<dyn Stora
         .expect("renew live lease");
     assert_eq!(renewed.expires_at, t0 + Duration::seconds(120));
 
+    // A slower request from an earlier heartbeat must not undo an extension.
+    let delayed = backend
+        .leases()
+        .renew_lease(
+            long_lease.id,
+            t0 + Duration::seconds(20),
+            t0 + Duration::seconds(1),
+        )
+        .await
+        .expect("late renewal of live lease");
+    assert_eq!(delayed.expires_at, renewed.expires_at);
+
+    for ttl in [
+        Duration::microseconds(999),
+        Duration::milliseconds(rustflow_core::MAX_LEASE_TTL_MS) + Duration::microseconds(1),
+    ] {
+        let invalid = backend
+            .leases()
+            .renew_lease(long_lease.id, t0 + ttl, t0)
+            .await;
+        assert!(matches!(invalid, Err(RustflowError::InvalidInput(_))));
+    }
+
     let t_later = t0 + Duration::seconds(30);
     let expired_renew = backend
         .leases()
@@ -668,6 +691,11 @@ async fn conformance_lease_renewal_and_expiration_reaping(backend: Arc<dyn Stora
         .expect("reap expired leases");
     assert_eq!(summary.reaped_leases, 1);
     assert_eq!(summary.released_slots, 1);
+    let missing = backend
+        .leases()
+        .renew_lease(short_lease.id, t_later + Duration::seconds(60), t_later)
+        .await;
+    assert!(matches!(missing, Err(RustflowError::NotFound { .. })));
 
     let limit = backend
         .leases()

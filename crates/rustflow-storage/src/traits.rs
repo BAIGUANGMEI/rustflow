@@ -409,7 +409,8 @@ pub trait LeaseRepo: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<AcquireLeaseOutcome>;
 
-    /// Extends a live lease's expiry. Returns `NotFound` if absent or `Conflict` if expired.
+    /// Extends a live lease without shortening it on a delayed or duplicate renewal.
+    /// Returns `NotFound` if absent or `Conflict` if expired.
     async fn renew_lease(
         &self,
         lease_id: LeaseId,
