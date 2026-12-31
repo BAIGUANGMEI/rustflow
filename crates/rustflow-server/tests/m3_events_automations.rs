@@ -57,7 +57,7 @@ impl M3TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local addr");
         let shutdown = CancellationToken::new();
-        let state = ServerState::new(storage.clone());
+        let state = ServerState::new(storage.clone()).with_allow_private_webhooks(true);
         let task_shutdown = shutdown.clone();
         let task = tokio::spawn(async move {
             rustflow_server::serve(listener, state, task_shutdown)
@@ -509,7 +509,9 @@ async fn m3_proactive_bucket_crash_recovery() {
         .expect("persist pending bucket");
 
     let broker = Arc::new(rustflow_messaging::InMemoryBroker::new(32));
-    let executor = Arc::new(DefaultActionExecutor::new(storage.clone()));
+    let executor = Arc::new(
+        DefaultActionExecutor::new(storage.clone()).with_allow_private_networks(true),
+    );
     let engine = AutomationEngine::new(storage, broker, executor);
     let shutdown = CancellationToken::new();
     let handle = tokio::spawn(engine.run(shutdown.child_token()));

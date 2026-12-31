@@ -962,7 +962,8 @@ async fn run() -> Result<()> {
                     .with_api_keys(cfg.server.api_keys.clone())
                     .with_scoped_keys(cfg.server.scoped_keys.clone())
                     .with_basic_auth(cfg.server.basic_auth.clone())
-                    .with_secret_key(cfg.server.secret_key.clone());
+                    .with_secret_key(cfg.server.secret_key.clone())
+                    .with_allow_private_webhooks(cfg.server.allow_private_webhooks);
 
                 let shutdown = CancellationToken::new();
                 let signal_token = shutdown.clone();

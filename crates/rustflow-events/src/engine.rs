@@ -5,13 +5,16 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Duration as ChronoDuration;
+use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::StreamExt;
 use rustflow_core::{
-    ActionSpec, Automation, AutomationBucket, AutomationId, Event, Result, TriggerSpec, now_utc,
+    ActionSpec, Automation, AutomationBucket, AutomationId, Event, MAX_TRIGGER_WITHIN_MS, Result,
+    RustflowError, TriggerSpec, now_utc,
 };
 use rustflow_messaging::EventBroker;
 use rustflow_storage::StorageBackend;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tokio_util::time::DelayQueue;
 use tokio_util::time::delay_queue::Key;
@@ -19,6 +22,20 @@ use tokio_util::time::delay_queue::Key;
 use crate::actions::{ActionContext, ActionExecutor};
 
 const PROACTIVE_PREFIX: &str = "proactive:";
+const MAX_CONCURRENT_ACTIONS: usize = 32;
+
+fn compute_window_end(
+    now: chrono::DateTime<Utc>,
+    within_ms: u64,
+) -> Result<(chrono::DateTime<Utc>, Duration)> {
+    let bounded_ms = within_ms.min(MAX_TRIGGER_WITHIN_MS);
+    let chrono_dur = ChronoDuration::try_milliseconds(i64::try_from(bounded_ms).unwrap_or(i64::MAX))
+        .ok_or_else(|| RustflowError::InvalidInput("trigger within_ms out of range".to_string()))?;
+    let end = now.checked_add_signed(chrono_dur).ok_or_else(|| {
+        RustflowError::InvalidInput("trigger window_end timestamp out of range".to_string())
+    })?;
+    Ok((end, Duration::from_millis(bounded_ms)))
+}
 
 /// Long-running automation engine consuming events from [`EventBroker`] and persisting
 /// trigger buckets in [`StorageBackend`] so proactive timers survive restarts.
@@ -81,6 +98,8 @@ impl AutomationEngine {
     pub async fn run(self, shutdown: CancellationToken) -> Result<()> {
         let mut delay_queue: DelayQueue<(AutomationId, String)> = DelayQueue::new();
         let mut active_keys: HashMap<(AutomationId, String), Key> = HashMap::new();
+        let mut action_tasks: JoinSet<()> = JoinSet::new();
+        let action_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_ACTIONS));
 
         // Subscribe BEFORE recovering timers or processing events so nothing is missed.
         let mut stream = self.broker.subscribe().await?;
@@ -94,10 +113,11 @@ impl AutomationEngine {
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => break,
+                Some(_) = action_tasks.join_next(), if !action_tasks.is_empty() => {}
                 maybe_event = stream.next() => {
                     match maybe_event {
                         Some(event) => {
-                            if let Err(err) = self.handle_event(&event, &mut delay_queue, &mut active_keys).await {
+                            if let Err(err) = self.handle_event(&event, &mut delay_queue, &mut active_keys, &mut action_tasks, &action_sem).await {
                                 tracing::warn!(event_id = %event.id, event_name = %event.name, error = %err, "automation evaluation failed");
                             }
                         }
@@ -109,13 +129,14 @@ impl AutomationEngine {
                 }
                 Some(expired) = delay_queue.next(), if !delay_queue.is_empty() => {
                     let target = expired.into_inner();
-                    if let Err(err) = self.handle_proactive_expiry(target, &mut active_keys).await {
+                    if let Err(err) = self.handle_proactive_expiry(target, &mut active_keys, &mut action_tasks, &action_sem).await {
                         tracing::warn!(error = %err, "proactive automation expiry handler failed");
                     }
                 }
             }
         }
 
+        while action_tasks.join_next().await.is_some() {}
         Ok(())
     }
 
@@ -152,6 +173,8 @@ impl AutomationEngine {
         event: &Event,
         delay_queue: &mut DelayQueue<(AutomationId, String)>,
         active_keys: &mut HashMap<(AutomationId, String), Key>,
+        action_tasks: &mut JoinSet<()>,
+        action_sem: &Arc<Semaphore>,
     ) -> Result<()> {
         let automations = self
             .storage
@@ -193,15 +216,21 @@ impl AutomationEngine {
                     {
                         continue;
                     }
-                    self.evaluate_reactive(
-                        &auto,
-                        event,
-                        &actions,
-                        threshold,
-                        within_ms,
-                        group_by_resource,
-                    )
-                    .await?;
+                    if let Err(err) = self
+                        .evaluate_reactive(
+                            &auto,
+                            event,
+                            actions,
+                            threshold,
+                            within_ms,
+                            group_by_resource,
+                            action_tasks,
+                            action_sem,
+                        )
+                        .await
+                    {
+                        tracing::warn!(automation_id = %auto.id, error = %err, "reactive automation evaluation failed");
+                    }
                 }
                 TriggerSpec::Proactive {
                     after_event_prefix,
@@ -212,16 +241,20 @@ impl AutomationEngine {
                     if !matches_resource(resource_kind.as_deref(), None, event) {
                         continue;
                     }
-                    self.evaluate_proactive_event(
-                        &auto,
-                        event,
-                        &after_event_prefix,
-                        &expect_event_prefix,
-                        within_ms,
-                        delay_queue,
-                        active_keys,
-                    )
-                    .await?;
+                    if let Err(err) = self
+                        .evaluate_proactive_event(
+                            &auto,
+                            event,
+                            &after_event_prefix,
+                            &expect_event_prefix,
+                            within_ms,
+                            delay_queue,
+                            active_keys,
+                        )
+                        .await
+                    {
+                        tracing::warn!(automation_id = %auto.id, error = %err, "proactive automation evaluation failed");
+                    }
                 }
             }
         }
@@ -229,14 +262,17 @@ impl AutomationEngine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn evaluate_reactive(
         &self,
         auto: &Automation,
         event: &Event,
-        actions: &[ActionSpec],
+        actions: Vec<ActionSpec>,
         threshold: i64,
         within_ms: u64,
         group_by_resource: bool,
+        action_tasks: &mut JoinSet<()>,
+        action_sem: &Arc<Semaphore>,
     ) -> Result<()> {
         let bucket_key = if group_by_resource {
             format!("reactive:{}", event.resource_id)
@@ -244,13 +280,12 @@ impl AutomationEngine {
             "reactive:global".to_string()
         };
         let now = now_utc();
-        let window_duration =
-            ChronoDuration::milliseconds(i64::try_from(within_ms).unwrap_or(i64::MAX));
+        let (window_end, _) = compute_window_end(now, within_ms)?;
 
         let saved = self
             .storage
             .automations()
-            .increment_or_reset_reactive_bucket(auto.id, &bucket_key, now, now + window_duration)
+            .increment_or_reset_reactive_bucket(auto.id, &bucket_key, now, window_end)
             .await?;
         if saved.count >= threshold {
             let won = self
@@ -272,7 +307,7 @@ impl AutomationEngine {
                     event: Some(event.clone()),
                     triggered_at: now,
                 };
-                self.fire_actions(actions, &ctx).await;
+                self.spawn_actions(actions, ctx, action_tasks, action_sem);
             }
         }
 
@@ -310,18 +345,17 @@ impl AutomationEngine {
                 delay_queue.remove(&old_key);
             }
             let now = now_utc();
-            let window_duration =
-                ChronoDuration::milliseconds(i64::try_from(within_ms).unwrap_or(i64::MAX));
+            let (window_end, queue_dur) = compute_window_end(now, within_ms)?;
             let bucket = AutomationBucket {
                 automation_id: auto.id,
                 bucket_key,
                 count: 1,
                 window_start: now,
-                window_end: now + window_duration,
+                window_end,
                 triggered_at: None,
             };
             self.storage.automations().upsert_bucket(&bucket).await?;
-            let dq_key = delay_queue.insert(map_key.clone(), Duration::from_millis(within_ms));
+            let dq_key = delay_queue.insert(map_key.clone(), queue_dur);
             active_keys.insert(map_key, dq_key);
         }
 
@@ -332,6 +366,8 @@ impl AutomationEngine {
         &self,
         (automation_id, bucket_key): (AutomationId, String),
         active_keys: &mut HashMap<(AutomationId, String), Key>,
+        action_tasks: &mut JoinSet<()>,
+        action_sem: &Arc<Semaphore>,
     ) -> Result<()> {
         active_keys.remove(&(automation_id, bucket_key.clone()));
 
@@ -345,11 +381,25 @@ impl AutomationEngine {
             Ok(_) | Err(_) => return Ok(()),
         };
 
+        let resource_kind = match serde_json::from_value::<TriggerSpec>(auto.trigger_spec.clone()) {
+            Ok(TriggerSpec::Proactive { resource_kind, .. }) => {
+                resource_kind.unwrap_or_else(|| "unknown".to_string())
+            }
+            Ok(TriggerSpec::Reactive { .. }) | Err(_) => {
+                let _ = self
+                    .storage
+                    .automations()
+                    .delete_bucket(automation_id, &bucket_key)
+                    .await;
+                return Ok(());
+            }
+        };
+
         let now = now_utc();
         let won = self
             .storage
             .automations()
-            .mark_bucket_triggered(automation_id, &bucket_key, now)
+            .mark_bucket_triggered_if_due(automation_id, &bucket_key, now)
             .await?;
         if !won {
             return Ok(());
@@ -357,13 +407,6 @@ impl AutomationEngine {
 
         let actions: Vec<ActionSpec> =
             serde_json::from_value(auto.actions_spec.clone()).unwrap_or_default();
-        let resource_kind = serde_json::from_value::<TriggerSpec>(auto.trigger_spec.clone())
-            .ok()
-            .and_then(|t| match t {
-                TriggerSpec::Proactive { resource_kind, .. } => resource_kind,
-                TriggerSpec::Reactive { .. } => None,
-            })
-            .unwrap_or_else(|| "unknown".to_string());
         let resource_id = bucket_key
             .strip_prefix(PROACTIVE_PREFIX)
             .unwrap_or(&bucket_key)
@@ -379,24 +422,39 @@ impl AutomationEngine {
             event: None,
             triggered_at: now,
         };
-        self.fire_actions(&actions, &ctx).await;
+        self.spawn_actions(actions, ctx, action_tasks, action_sem);
         Ok(())
     }
 
-    async fn fire_actions(&self, actions: &[ActionSpec], ctx: &ActionContext) {
-        if let Some(ref hook) = self.on_triggered {
-            hook();
-        }
-        for action in actions {
-            if let Err(err) = self.executor.execute(action, ctx).await {
-                tracing::warn!(
-                    automation = %ctx.automation_name,
-                    trigger = %ctx.trigger_kind,
-                    error = %err,
-                    "automation action execution failed"
-                );
+    fn spawn_actions(
+        &self,
+        actions: Vec<ActionSpec>,
+        ctx: ActionContext,
+        action_tasks: &mut JoinSet<()>,
+        action_sem: &Arc<Semaphore>,
+    ) {
+        let executor = self.executor.clone();
+        let on_triggered = self.on_triggered.clone();
+        let sem = action_sem.clone();
+        action_tasks.spawn(async move {
+            let _permit = match sem.acquire_owned().await {
+                Ok(p) => p,
+                Err(_) => return,
+            };
+            if let Some(ref hook) = on_triggered {
+                hook();
             }
-        }
+            for action in &actions {
+                if let Err(err) = executor.execute(action, &ctx).await {
+                    tracing::warn!(
+                        automation = %ctx.automation_name,
+                        trigger = %ctx.trigger_kind,
+                        error = %err,
+                        "automation action execution failed"
+                    );
+                }
+            }
+        });
     }
 }
 
@@ -614,5 +672,206 @@ mod tests {
 
         shutdown.cancel();
         handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn proactive_skips_extended_window_and_retyped_automation() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let broker = Arc::new(InMemoryBroker::new(16));
+        let recorder = Arc::new(RecordingExecutor::default());
+        let engine = AutomationEngine::new(storage.clone(), broker, recorder.clone());
+        let mut active_keys = HashMap::new();
+        let mut tasks = JoinSet::new();
+        let sem = Arc::new(Semaphore::new(4));
+
+        // 1. Extended window_end in DB prevents premature firing.
+        let auto1 = storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "extended-sla".to_string(),
+                enabled: true,
+                trigger: TriggerSpec::Proactive {
+                    after_event_prefix: "a.".to_string(),
+                    expect_event_prefix: "b.".to_string(),
+                    resource_kind: Some("flow_run".to_string()),
+                    within_ms: 5_000,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "warn".to_string(),
+                    message: "should-not-fire".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+        let now = now_utc();
+        storage
+            .automations()
+            .upsert_bucket(&AutomationBucket {
+                automation_id: auto1.id,
+                bucket_key: "proactive:r1".to_string(),
+                count: 1,
+                window_start: now,
+                window_end: now + ChronoDuration::seconds(30),
+                triggered_at: None,
+            })
+            .await
+            .unwrap();
+        engine
+            .handle_proactive_expiry(
+                (auto1.id, "proactive:r1".to_string()),
+                &mut active_keys,
+                &mut tasks,
+                &sem,
+            )
+            .await
+            .unwrap();
+
+        // 2. Retyped proactive -> reactive automation must not fire old proactive bucket.
+        let auto2 = storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "retyped-auto".to_string(),
+                enabled: true,
+                trigger: TriggerSpec::Reactive {
+                    event_name_prefix: "x.".to_string(),
+                    resource_kind: None,
+                    resource_id: None,
+                    threshold: 1,
+                    within_ms: 5_000,
+                    group_by_resource: false,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "warn".to_string(),
+                    message: "should-not-fire".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+        storage
+            .automations()
+            .upsert_bucket(&AutomationBucket {
+                automation_id: auto2.id,
+                bucket_key: "proactive:r2".to_string(),
+                count: 1,
+                window_start: now - ChronoDuration::seconds(10),
+                window_end: now - ChronoDuration::seconds(1),
+                triggered_at: None,
+            })
+            .await
+            .unwrap();
+        engine
+            .handle_proactive_expiry(
+                (auto2.id, "proactive:r2".to_string()),
+                &mut active_keys,
+                &mut tasks,
+                &sem,
+            )
+            .await
+            .unwrap();
+
+        while tasks.join_next().await.is_some() {}
+        assert!(recorder.calls.lock().unwrap().is_empty());
+        assert!(
+            storage
+                .automations()
+                .get_bucket(auto2.id, "proactive:r2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_action_does_not_block_proactive_disarm() {
+        #[derive(Debug, Default)]
+        struct SlowExecutor {
+            calls: Mutex<Vec<String>>,
+        }
+
+        #[async_trait]
+        impl ActionExecutor for SlowExecutor {
+            async fn execute(&self, _action: &ActionSpec, ctx: &ActionContext) -> Result<()> {
+                if ctx.automation_name == "slow-reactive" {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(ctx.automation_name.clone());
+                Ok(())
+            }
+        }
+
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let broker = Arc::new(InMemoryBroker::new(64));
+        let exec = Arc::new(SlowExecutor::default());
+
+        storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "slow-reactive".to_string(),
+                enabled: true,
+                trigger: TriggerSpec::Reactive {
+                    event_name_prefix: "job.started".to_string(),
+                    resource_kind: None,
+                    resource_id: None,
+                    threshold: 1,
+                    within_ms: 5_000,
+                    group_by_resource: true,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "info".to_string(),
+                    message: "slow".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+        storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "fast-sla".to_string(),
+                enabled: true,
+                trigger: TriggerSpec::Proactive {
+                    after_event_prefix: "job.started".to_string(),
+                    expect_event_prefix: "job.finished".to_string(),
+                    resource_kind: None,
+                    within_ms: 150,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "error".to_string(),
+                    message: "false-positive".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+
+        let shutdown = CancellationToken::new();
+        let engine = AutomationEngine::new(storage, broker.clone(), exec.clone());
+        let handle = tokio::spawn(engine.run(shutdown.child_token()));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        broker
+            .publish(mk_event("job.started", "j1", "job"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        broker
+            .publish(mk_event("job.finished", "j1", "job"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+
+        shutdown.cancel();
+        handle.await.unwrap().unwrap();
+        let calls = exec.calls.lock().unwrap().clone();
+        assert_eq!(calls, vec!["slow-reactive".to_string()]);
+    }
+
+    #[test]
+    fn compute_window_end_clamps_extreme_within_ms() {
+        let now = now_utc();
+        let (end, dur) = compute_window_end(now, u64::MAX).expect("clamped");
+        assert!(end > now);
+        assert_eq!(dur, Duration::from_millis(MAX_TRIGGER_WITHIN_MS));
     }
 }

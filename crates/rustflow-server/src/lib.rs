@@ -64,6 +64,7 @@ pub struct ServerState {
     pub scoped_keys: Vec<ScopedApiKeyConfig>,
     pub basic_auth: Vec<BasicUserConfig>,
     pub secret_key: Option<String>,
+    pub allow_private_webhooks: bool,
     pub scheduler_config: SchedulerConfig,
     pub reaper_config: ReaperConfig,
 }
@@ -94,6 +95,7 @@ impl ServerState {
             scoped_keys: Vec::new(),
             basic_auth: Vec::new(),
             secret_key: None,
+            allow_private_webhooks: false,
             scheduler_config: SchedulerConfig::default(),
             reaper_config: ReaperConfig::default(),
         }
@@ -155,6 +157,12 @@ impl ServerState {
     #[must_use]
     pub fn with_secret_key(mut self, secret_key: Option<String>) -> Self {
         self.secret_key = secret_key;
+        self
+    }
+
+    #[must_use]
+    pub fn with_allow_private_webhooks(mut self, allow: bool) -> Self {
+        self.allow_private_webhooks = allow;
         self
     }
 
@@ -277,6 +285,7 @@ fn spawn_background_services(
     let action_work_hub = state.work_hub.clone();
     let executor = Arc::new(
         DefaultActionExecutor::new(state.storage.clone())
+            .with_allow_private_networks(state.allow_private_webhooks)
             .with_work_notifier(Arc::new(move |pool_id| {
                 action_work_hub.notify_pool(pool_id)
             }))

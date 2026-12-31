@@ -1,21 +1,24 @@
 //! Action execution primitives triggered by reactive and proactive automations.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use http::header::{CONTENT_TYPE, HOST};
+use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, TRANSFER_ENCODING};
 use http::{HeaderName, HeaderValue, Method, Request, Uri};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use rustflow_core::{
-    ActionSpec, ApplyFlowRunState, AutomationId, CreateFlowRun, Event, FlowRunId, Result, RunState,
-    RustflowError, WorkPoolId, now_utc,
+    ActionSpec, ApplyFlowRunState, AutomationId, CollisionStrategy, CreateFlowRun, Event,
+    FlowRunId, Result, RunState, RustflowError, StateType, WorkPoolId, merge_parameters, now_utc,
+    validate_parameters,
 };
 use rustflow_storage::StorageBackend;
 use rustls::pki_types::ServerName;
@@ -26,6 +29,93 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn is_disallowed_ipv4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 2)
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+        || o[0] >= 240
+}
+
+fn is_disallowed_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_disallowed_ipv4(mapped);
+            }
+            let s = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+        }
+    }
+}
+
+fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn parse_tls_server_name(host: &str) -> Result<ServerName<'static>> {
+    let bare = strip_ipv6_brackets(host);
+    ServerName::try_from(bare.to_string()).map_err(|err| {
+        RustflowError::InvalidInput(format!("invalid TLS server name `{host}`: {err}"))
+    })
+}
+
+fn build_webhook_request(
+    host_header: &str,
+    path_and_query: &str,
+    headers: &HashMap<String, String>,
+    body_bytes: Vec<u8>,
+) -> Result<Request<Full<Bytes>>> {
+    let builder = Request::builder()
+        .method(Method::POST)
+        .uri(path_and_query)
+        .header(HOST, host_header)
+        .header(CONTENT_TYPE, "application/json");
+
+    let mut parsed_headers = Vec::with_capacity(headers.len());
+    for (k, v) in headers {
+        let name = HeaderName::from_str(k).map_err(|err| {
+            RustflowError::InvalidInput(format!("invalid webhook header name `{k}`: {err}"))
+        })?;
+        if name == HOST || name == CONTENT_LENGTH || name == TRANSFER_ENCODING {
+            return Err(RustflowError::InvalidInput(format!(
+                "forbidden webhook header `{k}`"
+            )));
+        }
+        let val = HeaderValue::from_str(v).map_err(|err| {
+            RustflowError::InvalidInput(format!("invalid webhook header value for `{k}`: {err}"))
+        })?;
+        parsed_headers.push((name, val));
+    }
+
+    let mut req = builder.body(Full::new(Bytes::from(body_bytes))).map_err(|err| {
+        RustflowError::Internal(format!("failed to build webhook request: {err}"))
+    })?;
+    for (name, val) in parsed_headers {
+        if name == CONTENT_TYPE {
+            req.headers_mut().insert(name, val);
+        } else {
+            req.headers_mut().append(name, val);
+        }
+    }
+    Ok(req)
+}
 
 /// Context passed to an [`ActionExecutor`] when an automation fires.
 #[derive(Clone, Debug, Serialize)]
@@ -68,6 +158,7 @@ pub struct DefaultActionExecutor {
     work_notifier: Option<Arc<dyn Fn(WorkPoolId) + Send + Sync>>,
     cancel_handler: Option<Arc<dyn Fn(FlowRunId, String) + Send + Sync>>,
     tls_config: Option<Arc<ClientConfig>>,
+    allow_private_networks: bool,
 }
 
 impl fmt::Debug for DefaultActionExecutor {
@@ -77,6 +168,7 @@ impl fmt::Debug for DefaultActionExecutor {
             .field("has_work_notifier", &self.work_notifier.is_some())
             .field("has_cancel_handler", &self.cancel_handler.is_some())
             .field("has_custom_tls", &self.tls_config.is_some())
+            .field("allow_private_networks", &self.allow_private_networks)
             .finish()
     }
 }
@@ -89,6 +181,7 @@ impl DefaultActionExecutor {
             work_notifier: None,
             cancel_handler: None,
             tls_config: None,
+            allow_private_networks: false,
         }
     }
 
@@ -113,11 +206,19 @@ impl DefaultActionExecutor {
         self
     }
 
+    /// Permits outbound webhooks to target loopback, private, and link-local IP addresses.
+    #[must_use]
+    pub fn with_allow_private_networks(mut self, allow: bool) -> Self {
+        self.allow_private_networks = allow;
+        self
+    }
+
     async fn send_webhook(
         url: &str,
-        headers: &std::collections::HashMap<String, String>,
+        headers: &HashMap<String, String>,
         ctx: &ActionContext,
         tls_config: Option<&Arc<ClientConfig>>,
+        allow_private_networks: bool,
     ) -> Result<()> {
         let uri = Uri::from_str(url).map_err(|err| {
             RustflowError::InvalidInput(format!("invalid webhook URL `{url}`: {err}"))
@@ -136,17 +237,26 @@ impl DefaultActionExecutor {
         let host = uri.host().ok_or_else(|| {
             RustflowError::InvalidInput(format!("webhook URL missing host: `{url}`"))
         })?;
+        let bare_host = strip_ipv6_brackets(host);
         let default_port = if is_https { 443 } else { 80 };
         let port = uri.port_u16().unwrap_or(default_port);
-        let addr = format!("{host}:{port}");
         let host_header = if uri.port_u16().is_some() {
-            addr.clone()
+            format!("{host}:{port}")
         } else {
             host.to_string()
         };
         let path_and_query = uri
             .path_and_query()
             .map_or("/", http::uri::PathAndQuery::as_str);
+
+        if let Ok(ip) = bare_host.parse::<IpAddr>()
+            && !allow_private_networks
+            && is_disallowed_ip(ip)
+        {
+            return Err(RustflowError::InvalidInput(format!(
+                "webhook target IP {ip} is blocked by SSRF policy"
+            )));
+        }
 
         let body_bytes = serde_json::to_vec(&json!({
             "automation_id": ctx.automation_id,
@@ -160,33 +270,35 @@ impl DefaultActionExecutor {
         }))
         .map_err(|err| RustflowError::Serialization(err.to_string()))?;
 
-        let mut builder = Request::builder()
-            .method(Method::POST)
-            .uri(path_and_query)
-            .header(HOST, host_header)
-            .header(CONTENT_TYPE, "application/json");
-
-        for (k, v) in headers {
-            let name = HeaderName::from_str(k).map_err(|err| {
-                RustflowError::InvalidInput(format!("invalid webhook header name `{k}`: {err}"))
-            })?;
-            let val = HeaderValue::from_str(v).map_err(|err| {
-                RustflowError::InvalidInput(format!(
-                    "invalid webhook header value for `{k}`: {err}"
-                ))
-            })?;
-            builder = builder.header(name, val);
-        }
-
-        let req = builder
-            .body(Full::new(Bytes::from(body_bytes)))
-            .map_err(|err| {
-                RustflowError::Internal(format!("failed to build webhook request: {err}"))
-            })?;
+        let req = build_webhook_request(&host_header, path_and_query, headers, body_bytes)?;
 
         let send_fut = async {
-            let stream = TcpStream::connect(&addr).await.map_err(|err| {
-                RustflowError::Internal(format!("webhook connect to {addr} failed: {err}"))
+            let resolved_addrs: Vec<SocketAddr> = tokio::net::lookup_host((bare_host, port))
+                .await
+                .map_err(|err| {
+                    RustflowError::Internal(format!(
+                        "webhook DNS lookup for `{bare_host}` failed: {err}"
+                    ))
+                })?
+                .collect();
+            if resolved_addrs.is_empty() {
+                return Err(RustflowError::Internal(format!(
+                    "webhook host `{bare_host}` resolved to no addresses"
+                )));
+            }
+            if !allow_private_networks {
+                for sa in &resolved_addrs {
+                    if is_disallowed_ip(sa.ip()) {
+                        return Err(RustflowError::InvalidInput(format!(
+                            "webhook target IP {} is blocked by SSRF policy",
+                            sa.ip()
+                        )));
+                    }
+                }
+            }
+            let target_addr = resolved_addrs[0];
+            let stream = TcpStream::connect(target_addr).await.map_err(|err| {
+                RustflowError::Internal(format!("webhook connect to {target_addr} failed: {err}"))
             })?;
 
             let status = if is_https {
@@ -198,9 +310,7 @@ impl DefaultActionExecutor {
                         &owned_cfg
                     }
                 };
-                let server_name = ServerName::try_from(host.to_string()).map_err(|err| {
-                    RustflowError::InvalidInput(format!("invalid TLS server name `{host}`: {err}"))
-                })?;
+                let server_name = parse_tls_server_name(host)?;
                 let tls_stream = TlsConnector::from(cfg_ref.clone())
                     .connect(server_name, stream)
                     .await
@@ -270,7 +380,7 @@ impl ActionExecutor for DefaultActionExecutor {
                     .deployments()
                     .get_deployment(*deployment_id)
                     .await?;
-                let merged_params = rustflow_core::merge_parameters(
+                let merged_params = merge_parameters(
                     &dep.parameters,
                     (!parameters.is_null()
                         && !parameters
@@ -278,6 +388,61 @@ impl ActionExecutor for DefaultActionExecutor {
                             .is_some_and(serde_json::Map::is_empty))
                     .then_some(parameters),
                 );
+                validate_parameters(&dep.parameter_schema, &merged_params)?;
+
+                let mut initial_state = RunState::scheduled(Some(now_utc()));
+                if let Some(limit) = dep.concurrency_limit {
+                    let active = self
+                        .storage
+                        .flow_runs()
+                        .list_active_runs_by_deployment(dep.id)
+                        .await?;
+                    if active.len() as i64 >= limit {
+                        match dep.collision_strategy {
+                            CollisionStrategy::Enqueue => {}
+                            CollisionStrategy::CancelNew => {
+                                initial_state = RunState::cancelled().with_message(
+                                    "deployment concurrency limit reached (collision_strategy=cancel_new)",
+                                );
+                            }
+                            CollisionStrategy::CancelOld => {
+                                let to_cancel = (active.len() as i64 + 1 - limit).max(0) as usize;
+                                for old_run in active.into_iter().take(to_cancel) {
+                                    let reason = format!(
+                                        "superseded by automation `{}` (collision_strategy=cancel_old)",
+                                        ctx.automation_name
+                                    );
+                                    let target_state = if old_run.state_type == StateType::Running {
+                                        RunState::cancelling().with_message(&reason)
+                                    } else {
+                                        RunState::cancelled().with_message(&reason)
+                                    };
+                                    match self
+                                        .storage
+                                        .flow_runs()
+                                        .apply_flow_run_state(ApplyFlowRunState {
+                                            flow_run_id: old_run.id,
+                                            expected_version: old_run.version,
+                                            state: target_state,
+                                            reason: Some(reason.clone()),
+                                        })
+                                        .await
+                                    {
+                                        Ok(_) => {
+                                            if let Some(ref handler) = self.cancel_handler {
+                                                handler(old_run.id, reason);
+                                            }
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let prefix = name_prefix.as_deref().unwrap_or(&ctx.automation_name);
                 let run_name = format!("{prefix}-{}", dep.name);
                 let cmd = CreateFlowRun {
@@ -288,12 +453,13 @@ impl ActionExecutor for DefaultActionExecutor {
                     parent_task_run_id: None,
                     root_flow_run_id: None,
                     name: run_name,
-                    initial_state: RunState::scheduled(Some(now_utc())),
+                    initial_state,
                     parameters: merged_params,
                     idempotency_key: None,
                 };
                 let run = self.storage.flow_runs().create_flow_run(cmd).await?;
-                if let Some(pool_id) = run.work_pool_id
+                if run.state_type == StateType::Scheduled
+                    && let Some(pool_id) = run.work_pool_id
                     && let Some(ref notifier) = self.work_notifier
                 {
                     notifier(pool_id);
@@ -339,7 +505,14 @@ impl ActionExecutor for DefaultActionExecutor {
                 Ok(())
             }
             ActionSpec::Webhook { url, headers } => {
-                Self::send_webhook(url, headers, ctx, self.tls_config.as_ref()).await
+                Self::send_webhook(
+                    url,
+                    headers,
+                    ctx,
+                    self.tls_config.as_ref(),
+                    self.allow_private_networks,
+                )
+                .await
             }
             ActionSpec::LogAlert { level, message } => {
                 match level.to_ascii_lowercase().as_str() {
@@ -404,9 +577,47 @@ mod tests {
             &HashMap::new(),
             &ctx,
             None,
+            false,
         )
         .await;
         assert!(matches!(err, Err(RustflowError::InvalidInput(_))));
+    }
+
+    #[tokio::test]
+    async fn webhook_blocks_private_and_metadata_ips_by_default() {
+        let ctx = sample_context();
+        for url in [
+            "http://127.0.0.1:8080/hook",
+            "http://[::1]:8080/hook",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.1/internal",
+        ] {
+            let err = DefaultActionExecutor::send_webhook(url, &HashMap::new(), &ctx, None, false)
+                .await;
+            assert!(
+                matches!(err, Err(RustflowError::InvalidInput(_))),
+                "expected SSRF block for {url}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn webhook_ipv6_sni_and_header_sanitization() {
+        assert!(parse_tls_server_name("[2001:db8::1]").is_ok());
+        assert!(parse_tls_server_name("[::1]").is_ok());
+
+        let bad = HashMap::from([("Host".to_string(), "evil.example".to_string())]);
+        assert!(matches!(
+            build_webhook_request("example.com", "/hook", &bad, Vec::new()),
+            Err(RustflowError::InvalidInput(_))
+        ));
+
+        let custom_ct = HashMap::from([("Content-Type".to_string(), "text/plain".to_string())]);
+        let req = build_webhook_request("example.com", "/hook", &custom_ct, Vec::new())
+            .expect("custom content-type allowed");
+        let ct_values: Vec<_> = req.headers().get_all(CONTENT_TYPE).iter().collect();
+        assert_eq!(ct_values.len(), 1);
+        assert_eq!(ct_values[0], "text/plain");
     }
 
     #[tokio::test]
@@ -437,13 +648,115 @@ mod tests {
         let headers = HashMap::from([("x-sig".to_string(), "abc123".to_string())]);
         let url = format!("http://{addr}/hook");
 
-        DefaultActionExecutor::send_webhook(&url, &headers, &ctx, None)
+        DefaultActionExecutor::send_webhook(&url, &headers, &ctx, None, true)
             .await
             .expect("200 webhook succeeds");
 
-        let err = DefaultActionExecutor::send_webhook(&url, &headers, &ctx, None).await;
+        let err = DefaultActionExecutor::send_webhook(&url, &headers, &ctx, None, true).await;
         assert!(matches!(err, Err(RustflowError::Internal(_))));
 
         server_task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn trigger_deployment_validates_schema_and_enforces_cancel_new() {
+        use rustflow_core::{UpsertDeployment, UpsertFlow, UpsertWorkPool};
+        use rustflow_storage::SqliteStorage;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("evt", "guarded-flow"))
+            .await
+            .unwrap();
+        let pool = storage
+            .work_pools()
+            .upsert_work_pool(UpsertWorkPool::new("evt-pool", "process"))
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                work_pool_id: Some(pool.id),
+                name: "guarded-dep".to_string(),
+                parameter_schema: json!({
+                    "type": "object",
+                    "required": ["env"],
+                    "properties": { "env": { "type": "string" } }
+                }),
+                concurrency_limit: Some(1),
+                collision_strategy: CollisionStrategy::CancelNew,
+                ..UpsertDeployment::new(flow.id, "guarded-dep")
+            })
+            .await
+            .unwrap();
+
+        let notify_count = Arc::new(AtomicUsize::new(0));
+        let notify_clone = notify_count.clone();
+        let exec = DefaultActionExecutor::new(storage.clone()).with_work_notifier(Arc::new(
+            move |_| {
+                notify_clone.fetch_add(1, Ordering::SeqCst);
+            },
+        ));
+        let ctx = sample_context();
+
+        // Missing required param rejected.
+        let err = exec
+            .execute(
+                &ActionSpec::TriggerDeployment {
+                    deployment_id: dep.id,
+                    parameters: json!({}),
+                    name_prefix: None,
+                },
+                &ctx,
+            )
+            .await;
+        assert!(matches!(err, Err(RustflowError::InvalidInput(_))));
+
+        // Create an active run so CancelNew kicks in.
+        storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: Some(dep.id),
+                work_pool_id: Some(pool.id),
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "active-1".to_string(),
+                initial_state: RunState::running(),
+                parameters: json!({ "env": "prod" }),
+                idempotency_key: None,
+            })
+            .await
+            .unwrap();
+
+        exec.execute(
+            &ActionSpec::TriggerDeployment {
+                deployment_id: dep.id,
+                parameters: json!({ "env": "prod" }),
+                name_prefix: Some("auto".to_string()),
+            },
+            &ctx,
+        )
+        .await
+        .expect("cancel_new creates cancelled run");
+
+        assert_eq!(notify_count.load(Ordering::SeqCst), 0);
+        let runs = storage
+            .flow_runs()
+            .list_flow_runs(
+                &rustflow_core::FlowRunFilter {
+                    deployment_id: Some(dep.id),
+                    ..Default::default()
+                },
+                rustflow_core::Pagination::new(10, 0),
+            )
+            .await
+            .unwrap();
+        let created = runs.iter().find(|r| r.name == "auto-guarded-dep").unwrap();
+        assert_eq!(created.state_type, StateType::Cancelled);
     }
 }
