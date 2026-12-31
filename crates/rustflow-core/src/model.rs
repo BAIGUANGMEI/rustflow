@@ -338,6 +338,10 @@ pub enum PullStep {
         credentials_block: Option<String>,
         #[serde(default)]
         directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_files: Option<u64>,
     },
     HttpArchive {
         url: String,
@@ -345,10 +349,48 @@ pub enum PullStep {
         credentials_block: Option<String>,
         #[serde(default)]
         directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_files: Option<u64>,
     },
     SetWorkingDirectory {
         directory: String,
     },
+}
+
+impl PullStep {
+    /// Maximum downloaded bytes per HTTP or S3 step, across all S3 pages.
+    pub const MAX_BYTES: u64 = 100 * 1024 * 1024;
+    /// Maximum archive entries or S3 files per step.
+    pub const MAX_FILES: u64 = 10_000;
+
+    fn validate_limits(&self, index: usize) -> Result<()> {
+        let (max_bytes, max_files) = match self {
+            Self::S3Pull {
+                max_bytes,
+                max_files,
+                ..
+            }
+            | Self::HttpArchive {
+                max_bytes,
+                max_files,
+                ..
+            } => (max_bytes, max_files),
+            Self::GitClone { .. } | Self::SetWorkingDirectory { .. } => return Ok(()),
+        };
+        for (field, value, limit) in [
+            ("max_bytes", max_bytes, Self::MAX_BYTES),
+            ("max_files", max_files, Self::MAX_FILES),
+        ] {
+            if value.is_some_and(|n| !(1..=limit).contains(&n)) {
+                return Err(RustflowError::InvalidInput(format!(
+                    "pull_steps[{index}].{field} must be within 1..={limit}"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Deployment binding a flow to a work pool, parameters, and schedule(s).
@@ -491,6 +533,9 @@ impl UpsertDeployment {
                     "deployment {field} must be within 0..={MAX_SCHEDULE_WINDOW_SECS}"
                 )));
             }
+        }
+        for (index, step) in self.pull_steps.iter().enumerate() {
+            step.validate_limits(index)?;
         }
         // Only scheduled runs must be executable without caller-supplied overrides.
         // Paused deployments can be saved as drafts until their next activation.
@@ -1214,6 +1259,36 @@ mod tests {
             input["kind"] = json!(kind);
             let schedule: Schedule = serde_json::from_value(input).unwrap();
             assert_eq!(serde_json::to_value(schedule).unwrap(), public);
+        }
+    }
+
+    #[test]
+    fn pull_limits_round_trip_without_changing_legacy_steps() {
+        for mut input in [
+            json!({"kind":"s3_pull","bucket":"data"}),
+            json!({"kind":"http_archive","url":"https://example.org/source.zip"}),
+        ] {
+            let legacy: PullStep = serde_json::from_value(input.clone()).unwrap();
+            let value = serde_json::to_value(legacy).unwrap();
+            assert!(value.get("max_bytes").is_none() && value.get("max_files").is_none());
+            for (field, ceiling) in [
+                ("max_bytes", PullStep::MAX_BYTES),
+                ("max_files", PullStep::MAX_FILES),
+            ] {
+                for n in [0, 1, ceiling, ceiling + 1] {
+                    input[field] = json!(n);
+                    let step: PullStep = serde_json::from_value(input.clone()).unwrap();
+                    assert_eq!(serde_json::to_value(&step).unwrap()[field], n);
+                    let mut cmd = UpsertDeployment::new(FlowId::new(), "test");
+                    cmd.pull_steps.push(step);
+                    assert_eq!(cmd.validate().is_ok(), (1..=ceiling).contains(&n));
+                }
+                for invalid in [json!(-1), json!(true), json!(0.5), json!("10")] {
+                    input[field] = invalid;
+                    assert!(serde_json::from_value::<PullStep>(input.clone()).is_err());
+                }
+                input[field] = serde_json::Value::Null;
+            }
         }
     }
 

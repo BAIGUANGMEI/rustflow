@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use rustflow_core::{RunKind, StateType};
+use rustflow_core::{PullStep, RunKind, StateType};
 use serde_json::{Value, json};
 
 /// Returns the cached OpenAPI 3.1.0 specification document served at `GET /openapi.json`.
@@ -2094,6 +2094,14 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
             ]
         }),
     );
+    let pull_bytes = json!({
+        "type": ["integer", "null"], "minimum": 1, "maximum": PullStep::MAX_BYTES,
+        "description": "Maximum downloaded bytes for this step, summed across all S3 pages. Defaults to 100 MiB."
+    });
+    let pull_files = json!({
+        "type": ["integer", "null"], "minimum": 1, "maximum": PullStep::MAX_FILES,
+        "description": "Maximum archive entries (including directories) or S3 files for this step. Defaults to 10,000."
+    });
     map.insert(
         "PullStep".to_string(),
         json!({
@@ -2115,6 +2123,8 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                     "required": ["kind"],
                     "properties": {
                         "kind": { "type": "string", "const": "s3_pull" },
+                        "max_bytes": pull_bytes,
+                        "max_files": pull_files,
                         "bucket": { "type": ["string", "null"] },
                         "prefix": { "type": "string", "default": "" },
                         "s3_bucket_block": { "type": ["string", "null"] },
@@ -2127,6 +2137,8 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                     "required": ["kind", "url"],
                     "properties": {
                         "kind": { "type": "string", "const": "http_archive" },
+                        "max_bytes": pull_bytes,
+                        "max_files": pull_files,
                         "url": { "type": "string" },
                         "credentials_block": { "type": ["string", "null"] },
                         "directory": { "type": ["string", "null"] }
@@ -2669,6 +2681,30 @@ mod tests {
                 paths[post_path]["post"]["requestBody"].is_object(),
                 "POST {post_path} missing requestBody"
             );
+        }
+    }
+
+    #[test]
+    fn openapi_pull_limits_match_the_deployment_contract() {
+        let variants = openapi_document()["components"]["schemas"]["PullStep"]["oneOf"]
+            .as_array()
+            .unwrap();
+        for step in variants {
+            let fields = &step["properties"];
+            let download = matches!(
+                fields["kind"]["const"].as_str(),
+                Some("s3_pull" | "http_archive")
+            );
+            for (key, limit) in [
+                ("max_bytes", PullStep::MAX_BYTES),
+                ("max_files", PullStep::MAX_FILES),
+            ] {
+                assert_eq!(fields.get(key).is_some(), download);
+                if download {
+                    assert_eq!(fields[key]["minimum"], 1);
+                    assert_eq!(fields[key]["maximum"], limit);
+                }
+            }
         }
     }
 

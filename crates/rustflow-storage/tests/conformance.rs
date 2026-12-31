@@ -1544,6 +1544,22 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
                 rustflow_core::PullStep::SetWorkingDirectory {
                     directory: "flows".to_string(),
                 },
+                rustflow_core::PullStep::HttpArchive {
+                    url: "https://example.org/src.zip".into(),
+                    directory: None,
+                    credentials_block: None,
+                    max_bytes: Some(4096),
+                    max_files: Some(12),
+                },
+                rustflow_core::PullStep::S3Pull {
+                    bucket: Some("assets".into()),
+                    prefix: "config".into(),
+                    directory: None,
+                    s3_bucket_block: None,
+                    credentials_block: None,
+                    max_bytes: Some(512),
+                    max_files: Some(3),
+                },
             ],
             paused: false,
             ..UpsertDeployment::new(flow.id, "hourly")
@@ -1554,7 +1570,13 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
     assert_eq!(dep1.schedule, Some(cron_schedule));
     assert_eq!(dep1.entrypoint.as_deref(), Some("flows/etl.py:hourly_etl"));
     assert_eq!(dep1.working_dir.as_deref(), Some("/srv/pipelines"));
-    assert_eq!(dep1.pull_steps.len(), 2);
+    assert_eq!(dep1.pull_steps.len(), 4);
+    let stored = backend.deployments().get_deployment(dep1.id).await.unwrap();
+    let steps = serde_json::to_value(&stored.pull_steps).unwrap();
+    assert_eq!(steps[2]["max_bytes"], 4096);
+    assert_eq!(steps[2]["max_files"], 12);
+    assert_eq!(steps[3]["max_bytes"], 512);
+    assert_eq!(steps[3]["max_files"], 3);
     assert_eq!(
         dep1.parameter_schema["properties"]["mode"]["type"],
         "string"
