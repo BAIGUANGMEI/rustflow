@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use rustflow_core::{Event, EventFilter, EventId, Pagination, Result};
-use sea_query::{Expr, ExprTrait, LikeExpr, Order, Query, SqliteQueryBuilder};
+use sea_query::{Expr, ExprTrait, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row};
@@ -9,7 +9,7 @@ use super::SqliteStorage;
 use super::codec::{
     decode_json, decode_ts, decode_uuid, encode_json, encode_ts, encode_uuid, map_sqlx_err,
 };
-use crate::query::{EventsCol, escape_like_prefix};
+use crate::query::EventsCol;
 use crate::traits::EventRepo;
 
 fn row_to_event(row: &SqliteRow) -> Result<Event> {
@@ -79,10 +79,10 @@ impl EventRepo for SqliteStorage {
         if let Some(ref prefix) = filter.name_prefix
             && !prefix.is_empty()
         {
-            stmt.and_where(
-                Expr::col(EventsCol::Name)
-                    .like(LikeExpr::new(escape_like_prefix(prefix)).escape('\\')),
-            );
+            stmt.and_where(Expr::cust_with_values(
+                "SUBSTR(name, 1, length(?)) = ?",
+                [prefix.as_str(), prefix.as_str()],
+            ));
         }
         if let Some(ref kind) = filter.resource_kind {
             stmt.and_where(Expr::col(EventsCol::ResourceKind).eq(kind.as_str()));

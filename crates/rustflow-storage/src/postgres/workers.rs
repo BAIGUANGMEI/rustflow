@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
-    RegisterWorker, Result, RustflowError, WorkPoolId, Worker, WorkerId, truncate_micros,
+    RegisterWorker, Result, RustflowError, WorkPoolId, Worker, WorkerId, now_utc, truncate_micros,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -100,10 +100,11 @@ impl WorkerRepo for PostgresStorage {
 
     async fn mark_stale_workers_offline(&self, cutoff: DateTime<Utc>) -> Result<u64> {
         let cutoff_ts = truncate_micros(cutoff);
+        let now_ts = truncate_micros(now_utc());
         let res = sqlx::query(
             "UPDATE workers SET status = 'offline', updated_at = $1 WHERE status != 'offline' AND last_heartbeat_at <= $2",
         )
-        .bind(cutoff_ts)
+        .bind(now_ts)
         .bind(cutoff_ts)
         .execute(self.pool())
         .await

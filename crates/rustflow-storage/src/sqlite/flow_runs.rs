@@ -223,6 +223,25 @@ impl FlowRunRepo for SqliteStorage {
         }
     }
 
+    async fn get_flow_run_by_idempotency_key(&self, key: &str) -> Result<Option<FlowRun>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
+                idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
+            FROM flow_runs
+            WHERE idempotency_key = ?1
+            "#,
+        )
+        .bind(key)
+        .fetch_optional(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_flow_run).transpose()
+    }
+
     async fn list_flow_runs(
         &self,
         filter: &FlowRunFilter,
@@ -464,6 +483,8 @@ impl FlowRunRepo for SqliteStorage {
         limit: u32,
         now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>> {
+        const MAX_CLAIM_LIMIT: u32 = 1_000;
+        let limit = Ord::min(limit, MAX_CLAIM_LIMIT);
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -487,7 +508,22 @@ impl FlowRunRepo for SqliteStorage {
         }
 
         let dep_rows = sqlx::query(
-            "SELECT id, concurrency_limit FROM deployments WHERE work_pool_id = ?1 AND concurrency_limit IS NOT NULL",
+            r#"
+            SELECT id, concurrency_limit
+            FROM deployments
+            WHERE concurrency_limit IS NOT NULL
+              AND (
+                work_pool_id = ?1
+                OR id IN (
+                    SELECT DISTINCT deployment_id
+                    FROM flow_runs
+                    WHERE work_pool_id = ?1
+                      AND state_type = 'scheduled'
+                      AND deployment_id IS NOT NULL
+                )
+              )
+            ORDER BY id ASC
+            "#,
         )
         .bind(&pool_id_str)
         .fetch_all(&mut *tx)
@@ -501,26 +537,59 @@ impl FlowRunRepo for SqliteStorage {
         }
 
         let mut queue_active: HashMap<String, i64> = HashMap::new();
-        let mut dep_active: HashMap<String, i64> = HashMap::new();
-        if !queue_limits.is_empty() || !dep_limits.is_empty() {
+        if !queue_limits.is_empty() {
             let active_rows = sqlx::query(
-                "SELECT work_queue_id, deployment_id FROM flow_runs WHERE work_pool_id = ?1 AND state_type IN ('pending', 'running')",
+                "SELECT work_queue_id FROM flow_runs WHERE work_pool_id = ?1 AND state_type IN ('pending', 'running') AND work_queue_id IS NOT NULL",
             )
             .bind(&pool_id_str)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
             for row in active_rows {
-                if let Some(qid) = row.get::<Option<String>, _>("work_queue_id") {
-                    *queue_active.entry(qid).or_insert(0) += 1;
-                }
-                if let Some(did) = row.get::<Option<String>, _>("deployment_id") {
-                    *dep_active.entry(did).or_insert(0) += 1;
-                }
+                let qid: String = row.get("work_queue_id");
+                *queue_active.entry(qid).or_insert(0) += 1;
             }
         }
 
-        let page_size = std::cmp::max(i64::from(limit) * 16, 128);
+        let mut dep_active: HashMap<String, i64> = HashMap::new();
+        if !dep_limits.is_empty() {
+            let active_dep_rows = sqlx::query(
+                r#"
+                SELECT deployment_id
+                FROM flow_runs
+                WHERE state_type IN ('pending', 'running')
+                  AND deployment_id IN (
+                    SELECT id
+                    FROM deployments
+                    WHERE concurrency_limit IS NOT NULL
+                      AND (
+                        work_pool_id = ?1
+                        OR id IN (
+                            SELECT DISTINCT deployment_id
+                            FROM flow_runs
+                            WHERE work_pool_id = ?1
+                              AND state_type = 'scheduled'
+                              AND deployment_id IS NOT NULL
+                        )
+                      )
+                  )
+                "#,
+            )
+            .bind(&pool_id_str)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+            for row in active_dep_rows {
+                let did: String = row.get("deployment_id");
+                *dep_active.entry(did).or_insert(0) += 1;
+            }
+        }
+
+        let page_size = if queue_limits.is_empty() && dep_limits.is_empty() {
+            i64::from(limit)
+        } else {
+            (i64::from(limit) * 4).clamp(16, 256)
+        };
         let mut offset = 0i64;
         let mut claimed = Vec::with_capacity(limit as usize);
 

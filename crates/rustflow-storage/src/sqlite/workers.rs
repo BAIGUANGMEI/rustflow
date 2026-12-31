@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use rustflow_core::{RegisterWorker, Result, RustflowError, WorkPoolId, Worker, WorkerId};
+use rustflow_core::{RegisterWorker, Result, RustflowError, WorkPoolId, Worker, WorkerId, now_utc};
 use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 
@@ -107,10 +107,11 @@ impl WorkerRepo for SqliteStorage {
 
     async fn mark_stale_workers_offline(&self, cutoff: DateTime<Utc>) -> Result<u64> {
         let cutoff_us = encode_ts(cutoff);
+        let now_us = encode_ts(now_utc());
         let res = sqlx::query(
             "UPDATE workers SET status = 'offline', updated_at = ?1 WHERE status != 'offline' AND last_heartbeat_at <= ?2",
         )
-        .bind(cutoff_us)
+        .bind(now_us)
         .bind(cutoff_us)
         .execute(self.write_pool())
         .await

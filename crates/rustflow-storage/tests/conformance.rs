@@ -42,6 +42,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_variables_and_atomic_reactive_bucket(backend.clone()).await;
     conformance_work_queues_decay_and_deployment_limits(backend.clone()).await;
     conformance_audit_lease_fixes(backend.clone()).await;
+    conformance_audit_storage_hardening(backend.clone()).await;
     conformance_artifacts_dag_logs_blocks_governance(backend).await;
 }
 
@@ -2031,6 +2032,246 @@ async fn conformance_audit_lease_fixes(backend: Arc<dyn StorageBackend>) {
             .expect("skew acq 3 exhausted"),
         AcquireLeaseOutcome::Exhausted { max_slots: 2, .. }
     ));
+}
+
+async fn conformance_audit_storage_hardening(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("audit", "hardening-flow"))
+        .await
+        .expect("upsert flow");
+    let pool_a = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("audit-pool-a", "process"))
+        .await
+        .expect("upsert pool a");
+    let pool_b = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("audit-pool-b", "process"))
+        .await
+        .expect("upsert pool b");
+    let empty_pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("audit-pool-empty", "process"))
+        .await
+        .expect("upsert empty pool");
+
+    // 1. u32::MAX claim limit on empty pool must not OOM or panic.
+    let empty_claimed = backend
+        .flow_runs()
+        .claim_pending_flow_runs(empty_pool.id, u32::MAX, now_utc())
+        .await
+        .expect("claim with u32::MAX limit");
+    assert!(empty_claimed.is_empty());
+
+    // 2. Deployment with work_pool_id = None & concurrency_limit = 1 must still cap claims,
+    //    and active runs on pool_a must block claims on pool_b for the same deployment.
+    let dep = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: None,
+            name: "audit-cross-pool-cap".to_string(),
+            concurrency_limit: Some(1),
+            ..UpsertDeployment::new(flow.id, "audit-cross-pool-cap")
+        })
+        .await
+        .expect("upsert unpooled capped dep");
+    let now = now_utc();
+    let r1 = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: Some(dep.id),
+            work_pool_id: Some(pool_a.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "cap-run-1".to_string(),
+            initial_state: RunState::scheduled(Some(now - Duration::seconds(2))),
+            parameters: json!({}),
+            idempotency_key: Some("audit-idem-key-1".to_string()),
+        })
+        .await
+        .expect("create r1");
+    let _r2 = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: Some(dep.id),
+            work_pool_id: Some(pool_a.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "cap-run-2".to_string(),
+            initial_state: RunState::scheduled(Some(now - Duration::seconds(1))),
+            parameters: json!({}),
+            idempotency_key: None,
+        })
+        .await
+        .expect("create r2");
+    let _r3 = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: Some(dep.id),
+            work_pool_id: Some(pool_b.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "cap-run-3-pool-b".to_string(),
+            initial_state: RunState::scheduled(Some(now - Duration::seconds(1))),
+            parameters: json!({}),
+            idempotency_key: None,
+        })
+        .await
+        .expect("create r3");
+
+    let claimed_a = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool_a.id, 5, now)
+        .await
+        .expect("claim pool a");
+    assert_eq!(claimed_a.len(), 1);
+    assert_eq!(claimed_a[0].id, r1.id);
+
+    let claimed_b = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool_b.id, 5, now)
+        .await
+        .expect("claim pool b blocked by pool a");
+    assert!(claimed_b.is_empty());
+
+    // 3. Direct lookup by idempotency key.
+    let by_key = backend
+        .flow_runs()
+        .get_flow_run_by_idempotency_key("audit-idem-key-1")
+        .await
+        .expect("lookup idempotency key");
+    assert_eq!(by_key.as_ref().map(|r| r.id), Some(r1.id));
+    assert!(
+        backend
+            .flow_runs()
+            .get_flow_run_by_idempotency_key("audit-idem-missing")
+            .await
+            .expect("lookup missing key")
+            .is_none()
+    );
+
+    // 4. Case-sensitive event prefix filtering across SQLite and PostgreSQL.
+    backend
+        .events()
+        .insert_events_batch(&[
+            Event {
+                id: EventId::new(),
+                name: "Order.Created".to_string(),
+                resource_id: "o1".to_string(),
+                resource_kind: "order".to_string(),
+                payload: json!({}),
+                occurred_at: now,
+                received_at: now,
+            },
+            Event {
+                id: EventId::new(),
+                name: "order.created".to_string(),
+                resource_id: "o2".to_string(),
+                resource_kind: "order".to_string(),
+                payload: json!({}),
+                occurred_at: now,
+                received_at: now,
+            },
+        ])
+        .await
+        .expect("insert case-sensitive events");
+    let matched_events = backend
+        .events()
+        .list_events(
+            &EventFilter {
+                name_prefix: Some("Order.".to_string()),
+                ..EventFilter::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .expect("list case-sensitive events");
+    assert_eq!(matched_events.len(), 1);
+    assert_eq!(matched_events[0].name, "Order.Created");
+
+    // 5. mark_bucket_triggered_if_due refuses unfired buckets whose window_end is still in the future.
+    let auto = backend
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "audit-due-check".to_string(),
+            enabled: true,
+            trigger: TriggerSpec::Proactive {
+                after_event_prefix: "a.".to_string(),
+                expect_event_prefix: "b.".to_string(),
+                resource_kind: None,
+                within_ms: 5_000,
+            },
+            actions: vec![ActionSpec::LogAlert {
+                level: "warn".to_string(),
+                message: "due".to_string(),
+            }],
+        })
+        .await
+        .expect("upsert auto");
+    backend
+        .automations()
+        .upsert_bucket(&AutomationBucket {
+            automation_id: auto.id,
+            bucket_key: "proactive:due-1".to_string(),
+            count: 1,
+            window_start: now,
+            window_end: now + Duration::seconds(10),
+            triggered_at: None,
+        })
+        .await
+        .expect("upsert bucket");
+    assert!(
+        !backend
+            .automations()
+            .mark_bucket_triggered_if_due(auto.id, "proactive:due-1", now)
+            .await
+            .expect("not due yet")
+    );
+    assert!(
+        backend
+            .automations()
+            .mark_bucket_triggered_if_due(auto.id, "proactive:due-1", now + Duration::seconds(10))
+            .await
+            .expect("now due")
+    );
+
+    // 6. mark_stale_workers_offline updates updated_at to current time (> cutoff).
+    let stale_hb = now - Duration::seconds(120);
+    let cutoff = now - Duration::seconds(60);
+    let stale_worker = backend
+        .workers()
+        .register_worker(RegisterWorker::new(empty_pool.id, "stale-ts-worker"), stale_hb)
+        .await
+        .expect("register stale worker");
+    let count = backend
+        .workers()
+        .mark_stale_workers_offline(cutoff)
+        .await
+        .expect("mark stale offline");
+    assert_eq!(count, 1);
+    let listed = backend
+        .workers()
+        .list_workers_by_pool(empty_pool.id)
+        .await
+        .expect("list empty pool workers");
+    let found = listed
+        .iter()
+        .find(|w| w.id == stale_worker.id)
+        .expect("stale worker listed");
+    assert_eq!(found.status, "offline");
+    assert!(
+        found.updated_at > cutoff,
+        "expected updated_at ({}) > cutoff ({cutoff})",
+        found.updated_at
+    );
 }
 
 async fn conformance_artifacts_dag_logs_blocks_governance(backend: Arc<dyn StorageBackend>) {

@@ -233,6 +233,25 @@ impl FlowRunRepo for PostgresStorage {
         }
     }
 
+    async fn get_flow_run_by_idempotency_key(&self, key: &str) -> Result<Option<FlowRun>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
+                idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
+            FROM flow_runs
+            WHERE idempotency_key = $1
+            "#,
+        )
+        .bind(key)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        row.as_ref().map(row_to_flow_run).transpose()
+    }
+
     async fn list_flow_runs(
         &self,
         filter: &FlowRunFilter,
@@ -464,6 +483,8 @@ impl FlowRunRepo for PostgresStorage {
         limit: u32,
         now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>> {
+        const MAX_CLAIM_LIMIT: u32 = 1_000;
+        let limit = Ord::min(limit, MAX_CLAIM_LIMIT);
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -490,7 +511,23 @@ impl FlowRunRepo for PostgresStorage {
         }
 
         let dep_rows = sqlx::query(
-            "SELECT id, concurrency_limit FROM deployments WHERE work_pool_id = $1 AND concurrency_limit IS NOT NULL ORDER BY id ASC FOR UPDATE",
+            r#"
+            SELECT id, concurrency_limit
+            FROM deployments
+            WHERE concurrency_limit IS NOT NULL
+              AND (
+                work_pool_id = $1
+                OR id IN (
+                    SELECT DISTINCT deployment_id
+                    FROM flow_runs
+                    WHERE work_pool_id = $1
+                      AND state_type = 'scheduled'
+                      AND deployment_id IS NOT NULL
+                )
+              )
+            ORDER BY id ASC
+            FOR UPDATE
+            "#,
         )
         .bind(pool_uuid)
         .fetch_all(&mut *tx)
@@ -504,30 +541,61 @@ impl FlowRunRepo for PostgresStorage {
         }
 
         let mut queue_active: HashMap<Uuid, i64> = HashMap::new();
-        let mut dep_active: HashMap<Uuid, i64> = HashMap::new();
-        if !queue_limits.is_empty() || !dep_limits.is_empty() {
+        if !queue_limits.is_empty() {
             let active_rows = sqlx::query(
-                "SELECT work_queue_id, deployment_id FROM flow_runs WHERE work_pool_id = $1 AND state_type IN ('pending', 'running')",
+                "SELECT work_queue_id FROM flow_runs WHERE work_pool_id = $1 AND state_type IN ('pending', 'running') AND work_queue_id IS NOT NULL",
             )
             .bind(pool_uuid)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_pg_err)?;
             for row in active_rows {
-                if let Some(qid) = row.get::<Option<Uuid>, _>("work_queue_id") {
-                    *queue_active.entry(qid).or_insert(0) += 1;
-                }
-                if let Some(did) = row.get::<Option<Uuid>, _>("deployment_id") {
-                    *dep_active.entry(did).or_insert(0) += 1;
-                }
+                let qid: Uuid = row.get("work_queue_id");
+                *queue_active.entry(qid).or_insert(0) += 1;
             }
         }
 
-        let page_size = std::cmp::max(i64::from(limit) * 16, 128);
-        let mut offset = 0i64;
+        let mut dep_active: HashMap<Uuid, i64> = HashMap::new();
+        if !dep_limits.is_empty() {
+            let dep_ids: Vec<Uuid> = dep_limits.keys().copied().collect();
+            let active_dep_rows = sqlx::query(
+                "SELECT deployment_id FROM flow_runs WHERE state_type IN ('pending', 'running') AND deployment_id = ANY($1)",
+            )
+            .bind(&dep_ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_pg_err)?;
+            for row in active_dep_rows {
+                let did: Uuid = row.get("deployment_id");
+                *dep_active.entry(did).or_insert(0) += 1;
+            }
+        }
+
+        let page_size = if queue_limits.is_empty() && dep_limits.is_empty() {
+            i64::from(limit)
+        } else {
+            (i64::from(limit) * 4).clamp(16, 256)
+        };
         let mut claimed = Vec::with_capacity(limit as usize);
 
         while claimed.len() < limit as usize {
+            let saturated_queues: Vec<Uuid> = queue_limits
+                .iter()
+                .filter(|(q, cap)| *queue_active.get(*q).unwrap_or(&0) >= **cap)
+                .map(|(q, _)| *q)
+                .collect();
+            let saturated_deps: Vec<Uuid> = dep_limits
+                .iter()
+                .filter(|(d, cap)| *dep_active.get(*d).unwrap_or(&0) >= **cap)
+                .map(|(d, _)| *d)
+                .collect();
+            let remaining = (limit as usize - claimed.len()) as i64;
+            let fetch_limit = if queue_limits.is_empty() && dep_limits.is_empty() {
+                remaining
+            } else {
+                page_size
+            };
+
             let candidate_rows = sqlx::query(
                 r#"
                 SELECT fr.id, fr.work_queue_id, fr.deployment_id
@@ -537,15 +605,18 @@ impl FlowRunRepo for PostgresStorage {
                   AND fr.state_type = 'scheduled'
                   AND (fr.scheduled_start_time IS NULL OR fr.scheduled_start_time <= $2)
                   AND (q.id IS NULL OR q.paused = FALSE)
+                  AND (fr.work_queue_id IS NULL OR NOT (fr.work_queue_id = ANY($4)))
+                  AND (fr.deployment_id IS NULL OR NOT (fr.deployment_id = ANY($5)))
                 ORDER BY COALESCE(q.priority, 1000) ASC, COALESCE(fr.scheduled_start_time, fr.created_at) ASC, fr.id ASC
-                LIMIT $3 OFFSET $4
+                LIMIT $3
                 FOR UPDATE OF fr SKIP LOCKED
                 "#,
             )
             .bind(pool_uuid)
             .bind(cutoff_ts)
-            .bind(page_size)
-            .bind(offset)
+            .bind(fetch_limit)
+            .bind(&saturated_queues)
+            .bind(&saturated_deps)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_pg_err)?;
@@ -554,7 +625,8 @@ impl FlowRunRepo for PostgresStorage {
                 break;
             }
             let fetched = candidate_rows.len();
-            let mut skipped_in_page = 0i64;
+            let mut claimed_in_page = 0usize;
+            let mut skipped_in_page = 0usize;
 
             for candidate in candidate_rows {
                 if claimed.len() >= limit as usize {
@@ -619,13 +691,13 @@ impl FlowRunRepo for PostgresStorage {
                 if let Some(d) = did {
                     *dep_active.entry(d).or_insert(0) += 1;
                 }
+                claimed_in_page += 1;
                 claimed.push(row_to_flow_run(&updated)?);
             }
 
-            if fetched < page_size as usize {
+            if fetched < fetch_limit as usize || (claimed_in_page == 0 && skipped_in_page == 0) {
                 break;
             }
-            offset += skipped_in_page;
         }
 
         tx.commit().await.map_err(map_pg_err)?;

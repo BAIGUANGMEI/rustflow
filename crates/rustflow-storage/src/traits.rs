@@ -138,6 +138,9 @@ pub trait FlowRunRepo: Send + Sync {
     /// Retrieves a flow run by its primary identifier.
     async fn get_flow_run(&self, id: FlowRunId) -> Result<FlowRun>;
 
+    /// Retrieves a flow run by its unique `idempotency_key`, if present.
+    async fn get_flow_run_by_idempotency_key(&self, key: &str) -> Result<Option<FlowRun>>;
+
     /// Lists flow runs matching dynamic filter criteria using parameterized `sea-query` SQL.
     async fn list_flow_runs(
         &self,
@@ -342,6 +345,14 @@ pub trait AutomationRepo: Send + Sync {
         automation_id: AutomationId,
         bucket_key: &str,
         triggered_at: DateTime<Utc>,
+    ) -> Result<bool>;
+
+    /// Atomically marks an unfired bucket as triggered only when `window_end <= now`.
+    async fn mark_bucket_triggered_if_due(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        now: DateTime<Utc>,
     ) -> Result<bool>;
 
     /// Deletes a bucket keyed by `(automation_id, bucket_key)`.

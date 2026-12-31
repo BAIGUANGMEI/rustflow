@@ -9,7 +9,6 @@ use sqlx::sqlite::SqliteRow;
 
 use super::SqliteStorage;
 use super::codec::{decode_json, decode_ts, decode_uuid, encode_ts, encode_uuid, map_sqlx_err};
-use crate::query::escape_like_prefix;
 use crate::traits::AutomationRepo;
 
 fn row_to_automation(row: &SqliteRow) -> Result<Automation> {
@@ -197,6 +196,26 @@ impl AutomationRepo for SqliteStorage {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn mark_bucket_triggered_if_due(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let now_us = encode_ts(now);
+        let res = sqlx::query(
+            "UPDATE automation_buckets SET triggered_at = ?1 WHERE automation_id = ?2 AND bucket_key = ?3 AND triggered_at IS NULL AND window_end <= ?1",
+        )
+        .bind(now_us)
+        .bind(encode_uuid(automation_id.into_uuid()))
+        .bind(bucket_key)
+        .execute(self.write_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn delete_bucket(&self, automation_id: AutomationId, bucket_key: &str) -> Result<bool> {
         let res = sqlx::query(
             "DELETE FROM automation_buckets WHERE automation_id = ?1 AND bucket_key = ?2",
@@ -211,11 +230,10 @@ impl AutomationRepo for SqliteStorage {
     }
 
     async fn list_pending_buckets(&self, key_prefix: &str) -> Result<Vec<AutomationBucket>> {
-        let pattern = escape_like_prefix(key_prefix);
         let rows = sqlx::query(
-            "SELECT automation_id, bucket_key, count, window_start, window_end, triggered_at FROM automation_buckets WHERE triggered_at IS NULL AND bucket_key LIKE ?1 ESCAPE '\\' ORDER BY window_end ASC",
+            "SELECT automation_id, bucket_key, count, window_start, window_end, triggered_at FROM automation_buckets WHERE triggered_at IS NULL AND SUBSTR(bucket_key, 1, length(?1)) = ?1 ORDER BY window_end ASC",
         )
-        .bind(pattern)
+        .bind(key_prefix)
         .fetch_all(self.read_pool())
         .await
         .map_err(map_sqlx_err)?;

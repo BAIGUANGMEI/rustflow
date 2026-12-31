@@ -185,6 +185,26 @@ impl AutomationRepo for PostgresStorage {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn mark_bucket_triggered_if_due(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let now_ts = truncate_micros(now);
+        let res = sqlx::query(
+            "UPDATE automation_buckets SET triggered_at = $1 WHERE automation_id = $2 AND bucket_key = $3 AND triggered_at IS NULL AND window_end <= $1",
+        )
+        .bind(now_ts)
+        .bind(automation_id.into_uuid())
+        .bind(bucket_key)
+        .execute(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn delete_bucket(&self, automation_id: AutomationId, bucket_key: &str) -> Result<bool> {
         let res = sqlx::query(
             "DELETE FROM automation_buckets WHERE automation_id = $1 AND bucket_key = $2",
