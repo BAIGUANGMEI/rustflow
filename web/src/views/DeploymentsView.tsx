@@ -4,7 +4,7 @@ import { CalendarClock, History, Layers, Pencil, Play, Plus, Trash2 } from 'luci
 import { api } from '../lib/api';
 import {
   effectiveSchedules,
-  formatIsoShort,
+  formatIsoWithOffset,
   formatPullStepBadge,
   formatScheduleLabel,
 } from '../lib/format';
@@ -62,7 +62,7 @@ function toSchedules(drafts: ScheduleDraft[]): Schedule[] {
 export function DeploymentsView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { navigate, openRunDrawer, toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
+  const { navigate, openRunDrawer, toast, resolvedTimeZone } = useWorkbench();
 
   const flowsQ = useQuery({ queryKey: ['flows'], queryFn: () => api.listFlows(200), placeholderData: keepPreviousData });
   const depsQ = useQuery({
@@ -186,7 +186,39 @@ export function DeploymentsView() {
   const saveDepMut = useMutation({
     mutationFn: async () => {
       const parameters = JSON.parse(dParamsRaw || '{}') as Record<string, unknown>;
+      for (const s of dSchedules) {
+        if (s.kind === 'interval' && s.value.trim() !== '') {
+          const secs = Number(s.value);
+          if (!Number.isInteger(secs) || secs < 1) {
+            throw new Error('Interval seconds must be an integer >= 1');
+          }
+        }
+      }
       const schedules = toSchedules(dSchedules);
+      let concurrencyLimit: number | null = null;
+      if (dCap.trim() !== '') {
+        const parsed = Number(dCap);
+        if (!Number.isInteger(parsed) || parsed < 1) {
+          throw new Error('Concurrency limit must be an integer >= 1');
+        }
+        concurrencyLimit = parsed;
+      }
+      let catchupWindowSecs: number | null = null;
+      if (dCatchupWindow.trim() !== '') {
+        const parsed = Number(dCatchupWindow);
+        if (!Number.isInteger(parsed) || parsed < 0) {
+          throw new Error('Catch-up window must be a non-negative integer');
+        }
+        catchupWindowSecs = parsed;
+      }
+      let lateRunExpirationSecs: number | null = null;
+      if (dLateExpiration.trim() !== '') {
+        const parsed = Number(dLateExpiration);
+        if (!Number.isInteger(parsed) || parsed < 0) {
+          throw new Error('Late run expiration must be a non-negative integer');
+        }
+        lateRunExpirationSecs = parsed;
+      }
       return api.upsertDeployment({
         flow_id: dFlowId,
         work_pool_id: dPoolId || null,
@@ -196,11 +228,11 @@ export function DeploymentsView() {
         schedules,
         parameters,
         parameter_schema: editingDep?.parameter_schema ?? {},
-        concurrency_limit: dCap.trim() === '' ? null : Number(dCap),
+        concurrency_limit: concurrencyLimit,
         collision_strategy: dCollision,
         misfire_policy: dMisfirePolicy,
-        catchup_window_secs: dCatchupWindow.trim() === '' ? null : Math.max(0, Math.round(Number(dCatchupWindow))),
-        late_run_expiration_secs: dLateExpiration.trim() === '' ? null : Math.max(0, Math.round(Number(dLateExpiration))),
+        catchup_window_secs: catchupWindowSecs,
+        late_run_expiration_secs: lateRunExpirationSecs,
         entrypoint: dEntrypoint.trim() || null,
         working_dir: dWorkingDir.trim() || null,
         pull_steps: dPullSteps,
@@ -422,7 +454,11 @@ export function DeploymentsView() {
                           <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                             {dep.misfire_policy ?? 'catch_up_latest'}
                             {dep.catchup_window_secs != null ? ` · ${dep.catchup_window_secs}s` : ''}
-                            {dep.late_run_expiration_secs != null ? ` · exp ${dep.late_run_expiration_secs}s` : ''}
+                            {dep.late_run_expiration_secs != null
+                              ? dep.late_run_expiration_secs === 0
+                                ? ' · exp off'
+                                : ` · exp ${dep.late_run_expiration_secs}s`
+                              : ''}
                           </span>
                         </div>
                       </td>
@@ -546,9 +582,9 @@ export function DeploymentsView() {
                       </td>
                       <td
                         className="font-mono-code text-[11px] text-[var(--text-muted)]"
-                        title={`${formatIsoShort(f.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                        title={formatIsoWithOffset(f.updated_at, resolvedTimeZone)}
                       >
-                        {formatIsoShort(f.updated_at, resolvedTimeZone)}
+                        {formatIsoWithOffset(f.updated_at, resolvedTimeZone)}
                       </td>
                       <td>
                         <button
@@ -598,6 +634,7 @@ export function DeploymentsView() {
                 ariaLabel={t('dep.flow')}
                 className="w-full"
                 placeholder="Select flow…"
+                disabled={Boolean(editingDep)}
                 value={dFlowId}
                 onValueChange={setDFlowId}
                 options={flows.map((f) => ({
@@ -608,7 +645,13 @@ export function DeploymentsView() {
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
-              <input className="rf-input font-mono-code" value={dName} onChange={(e) => setDName(e.target.value)} />
+              <input
+                aria-label={t('label.name')}
+                className="rf-input font-mono-code disabled:opacity-60"
+                disabled={Boolean(editingDep)}
+                value={dName}
+                onChange={(e) => setDName(e.target.value)}
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.workPool')}</label>
@@ -647,7 +690,8 @@ export function DeploymentsView() {
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.concurrencyLimit')}</label>
               <input
                 type="number"
-                min={0}
+                min={1}
+                step={1}
                 className="rf-input font-mono-code"
                 value={dCap}
                 placeholder={t('label.unlimited')}
@@ -816,7 +860,7 @@ export function DeploymentsView() {
                       key={ts}
                       className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--info)]"
                     >
-                      {formatIsoShort(ts, resolvedTimeZone)} {timeZoneOffset}
+                      {formatIsoWithOffset(ts, resolvedTimeZone)}
                     </span>
                   ))}
                 </div>

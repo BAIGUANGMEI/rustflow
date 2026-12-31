@@ -338,3 +338,98 @@ async fn m10_events_stream_accepts_basic_auth_and_rejects_unauthenticated() {
 
     srv.stop().await;
 }
+
+#[tokio::test]
+async fn m10_flow_runs_phase_and_state_types_filters() {
+    use rustflow_core::{CreateFlowRun, RunState};
+
+    let srv = M10TestServer::start(Vec::new()).await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m10", "phase-filter"))
+        .await
+        .expect("flow");
+
+    for (name, state) in [
+        ("run-running", RunState::running()),
+        ("run-cancelling", RunState::cancelling()),
+        ("run-scheduled", RunState::scheduled(None)),
+        ("run-pending", RunState::pending()),
+        (
+            "run-paused",
+            RunState::new(rustflow_core::StateType::Paused),
+        ),
+        ("run-completed", RunState::completed()),
+        ("run-failed", RunState::failed("boom")),
+    ] {
+        srv.storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: None,
+                work_pool_id: None,
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: name.to_string(),
+                initial_state: state,
+                parameters: json!({}),
+                idempotency_key: None,
+                skip_late_expiration: false,
+            })
+            .await
+            .expect("create flow run");
+    }
+
+    let get_names = |path: String| {
+        let srv = &srv;
+        async move {
+            let (st, _, raw) = srv.http_raw(Method::GET, &path, None, None).await;
+            assert_eq!(st, StatusCode::OK, "path={path} raw={raw}");
+            let v: Value = serde_json::from_str(&raw).expect("json");
+            let mut names: Vec<String> = v["flow_runs"]
+                .as_array()
+                .expect("flow_runs array")
+                .iter()
+                .map(|r| r["name"].as_str().unwrap().to_string())
+                .collect();
+            names.sort();
+            names
+        }
+    };
+
+    assert_eq!(
+        get_names("/api/v1/flow-runs?phase=active".to_string()).await,
+        vec!["run-cancelling", "run-running"]
+    );
+    assert_eq!(
+        get_names("/api/v1/flow-runs?phase=upcoming".to_string()).await,
+        vec!["run-paused", "run-pending", "run-scheduled"]
+    );
+    assert_eq!(
+        get_names("/api/v1/flow-runs?phase=past".to_string()).await,
+        vec!["run-completed", "run-failed"]
+    );
+    assert_eq!(
+        get_names("/api/v1/flow-runs?state_types=running,failed".to_string()).await,
+        vec!["run-failed", "run-running"]
+    );
+    // Intersection of phase=upcoming and state_type=scheduled yields only scheduled.
+    assert_eq!(
+        get_names("/api/v1/flow-runs?phase=upcoming&state_type=scheduled".to_string()).await,
+        vec!["run-scheduled"]
+    );
+    // Disjoint intersection yields empty list.
+    assert!(
+        get_names("/api/v1/flow-runs?phase=past&state_type=running".to_string())
+            .await
+            .is_empty()
+    );
+    let (bad_st, _, _) = srv
+        .http_raw(Method::GET, "/api/v1/flow-runs?phase=invalid", None, None)
+        .await;
+    assert_eq!(bad_st, StatusCode::BAD_REQUEST);
+
+    srv.stop().await;
+}

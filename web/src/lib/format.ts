@@ -6,7 +6,7 @@ import type {
   StateType,
   TriggerSpec,
 } from '../types/api';
-import { getActiveTimeZone, resolveTimeZone } from './timezone';
+import { getActiveTimeZone, getTimeZoneOffsetLabel, resolveTimeZone } from './timezone';
 
 export type RunPhase = 'active' | 'upcoming' | 'past';
 
@@ -169,9 +169,12 @@ export const TERMINAL_STATES = new Set<StateType>([
 export const RUN_FILTER_STATES: Array<StateType | ''> = [
   '',
   'running',
+  'cancelling',
   'scheduled',
   'pending',
+  'paused',
   'awaiting_retry',
+  'awaiting_concurrency_slot',
   'completed',
   'failed',
   'crashed',
@@ -253,6 +256,16 @@ export function formatIsoShort(iso: string | null | undefined, timeZone?: string
   if (Number.isNaN(d.getTime())) return iso;
   const p = getDateParts(d, timeZone);
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+}
+
+export function formatIsoWithOffset(iso: string | null | undefined, timeZone?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const resolved = resolveTimeZone(timeZone ?? getActiveTimeZone());
+  const p = getDateParts(d, resolved);
+  const offset = getTimeZoneOffsetLabel(resolved, d);
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${offset}`;
 }
 
 export function formatDateShort(iso: string | null | undefined, timeZone?: string): string {

@@ -7,7 +7,7 @@ import {
   formatClock,
   formatDateShort,
   formatDurationMs,
-  formatIsoShort,
+  formatIsoWithOffset,
   formatRelTime,
   formatScheduleLabel,
   runDurationMs,
@@ -112,23 +112,19 @@ export function OverviewView() {
     : '—';
 
   useEffect(() => {
-    if (activeCount === 0) return;
+    setNowTick(Date.now());
+  }, [runsQ.dataUpdatedAt]);
+
+  useEffect(() => {
+    if (activeCount === 0 && upcomingCount === 0) return;
     setNowTick(Date.now());
     const id = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [activeCount]);
+  }, [activeCount, upcomingCount]);
 
   const onlineWorkers = workerQueries.reduce((acc, q) => {
     const workers = q.data?.workers ?? [];
-    const now = Date.now();
-    return (
-      acc +
-      workers.filter((w) => {
-        if (w.status !== 'online') return false;
-        const hb = Date.parse(w.last_heartbeat_at);
-        return !Number.isNaN(hb) && now - hb < 120_000;
-      }).length
-    );
+    return acc + workers.filter((w) => w.status === 'online').length;
   }, 0);
 
   const enabledRules = (autosQ.data?.automations ?? []).filter((a) => a.enabled).length;
@@ -418,7 +414,7 @@ export function OverviewView() {
                     </div>
                     <div
                       className="shrink-0 text-right"
-                      title={`${formatIsoShort(u.scheduled_time, resolvedTimeZone)} ${timeZoneOffset}`}
+                      title={formatIsoWithOffset(u.scheduled_time, resolvedTimeZone)}
                     >
                       <span className="inline-block rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[11px] font-medium text-[var(--info)]">
                         {formatRelTime(u.scheduled_time, lang)}
@@ -458,17 +454,12 @@ export function OverviewView() {
               ) : (
                 pools.slice(0, 5).map((p, idx) => {
                   const workers = workerQueries[idx]?.data?.workers ?? [];
-                  const now = Date.now();
-                  const live = workers.filter(
-                    (w) =>
-                      w.status === 'online' &&
-                      now - Date.parse(w.last_heartbeat_at) < 120_000
-                  ).length;
-                  const draining = workers.filter(
-                    (w) =>
-                      w.status === 'draining' &&
-                      now - Date.parse(w.last_heartbeat_at) < 120_000
-                  ).length;
+                  const live = workers.filter((w) => w.status === 'online').length;
+                  const draining = workers.filter((w) => w.status === 'draining').length;
+                  const onlineBadgeClass =
+                    live > 0
+                      ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
+                      : 'bg-[var(--neutral-soft)] text-[var(--text-muted)]';
                   return (
                     <div key={p.id} className="flex items-center justify-between px-4 py-2.5">
                       <div className="min-w-0">
@@ -489,7 +480,9 @@ export function OverviewView() {
                                 {draining} {t('label.draining')}
                               </span>
                             )}
-                            <span className="rounded-full bg-[var(--ok-soft)] px-2 py-0.5 font-mono-code font-semibold text-[var(--ok)]">
+                            <span
+                              className={`rounded-full px-2 py-0.5 font-mono-code font-semibold ${onlineBadgeClass}`}
+                            >
                               {live}/{workers.length} {t('label.online')}
                             </span>
                           </>
@@ -535,7 +528,7 @@ export function OverviewView() {
                     </span>
                     <span
                       className="shrink-0 font-mono-code text-[10.5px] text-[var(--text-muted)] tnum"
-                      title={`${formatIsoShort(ev.occurred_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                      title={formatIsoWithOffset(ev.occurred_at, resolvedTimeZone)}
                     >
                       {formatClock(ev.occurred_at, resolvedTimeZone)}
                     </span>

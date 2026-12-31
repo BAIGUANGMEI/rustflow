@@ -236,6 +236,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 {resolvedTimeZone} · {timeZoneOffset}
               </span>
             </div>
+            <div className="pt-1.5 md:hidden">
+              <Select
+                id="mobile-display-timezone-select"
+                ariaLabel={t('sidebar.timezone')}
+                size="sm"
+                value={timeZone}
+                onValueChange={setTimeZone}
+                className="w-full"
+                contentClassName="w-[228px]"
+                options={buildTimeZoneOptions(timeZone, lang)}
+              />
+            </div>
           </div>
           <div className="mt-2.5 flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-2">
             <button

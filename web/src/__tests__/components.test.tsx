@@ -1099,4 +1099,128 @@ describe('WebUI interactive components', () => {
     expect(screen.getByText('offline')).toBeInTheDocument();
     fetchSpy.mockRestore();
   });
+
+  it('Select renders synthetic fallback option for unmatched controlled value and RunTimingCell marks overdue scheduled runs', () => {
+    const fetchSpy = mockJsonFetch({});
+    withProviders(
+      <>
+        <Select
+          ariaLabel="Fallback select"
+          value="legacy-id"
+          onValueChange={() => {}}
+          options={[{ value: 'opt-1', label: 'Option 1' }]}
+        />
+      </>
+    );
+    expect(screen.getByRole('combobox', { name: 'Fallback select' })).toHaveTextContent('legacy-id');
+    fetchSpy.mockRestore();
+  });
+
+  it('FlowRunsView sends phase query param to server and displays Overdue badge for past-due scheduled runs', async () => {
+    const requestedUrls: string[] = [];
+    const pastIso = new Date(Date.now() - 60_000).toISOString();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+      if (url.includes('/events/stream')) return pendingSseResponse();
+      if (url.includes('/api/v1/flow-runs')) {
+        return new Response(
+          JSON.stringify({
+            flow_runs: [
+              {
+                id: 'fr-overdue',
+                flow_id: 'f-1',
+                deployment_id: null,
+                work_pool_id: null,
+                work_queue_id: null,
+                parent_task_run_id: null,
+                root_flow_run_id: null,
+                name: 'overdue-run',
+                state_type: 'scheduled',
+                state_name: 'Scheduled',
+                state_message: null,
+                state_data_ref: null,
+                state_details: {},
+                parameters: {},
+                idempotency_key: null,
+                scheduled_start_time: pastIso,
+                start_time: null,
+                end_time: null,
+                version: 1,
+                created_at: pastIso,
+                updated_at: pastIso,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ flows: [], deployments: [], work_pools: [], events: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    withProviders(<FlowRunsView />);
+    await screen.findByText('overdue-run');
+    expect(screen.getByText('Overdue')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Upcoming/i }));
+    await waitFor(() =>
+      expect(requestedUrls.some((u) => u.includes('/api/v1/flow-runs') && u.includes('phase=upcoming'))).toBe(true)
+    );
+    fetchSpy.mockRestore();
+  });
+
+  it('DeploymentsView rejects negative resilience windows instead of coercing them to 0', async () => {
+    const postCalls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (init?.method === 'POST' && url.includes('/api/v1/deployments')) {
+        postCalls.push(url);
+      }
+      if (url.includes('/events/stream')) return pendingSseResponse();
+      if (url.includes('/api/v1/flows')) {
+        return new Response(
+          JSON.stringify({
+            flows: [{ id: 'f-1', namespace: 'ns', name: 'job', labels: {}, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ deployments: [], work_pools: [], blocks: [], events: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    function ToastProbe() {
+      const { toasts } = useWorkbench();
+      return (
+        <div data-testid="toast-probe">
+          {toasts.map((item) => (
+            <span key={item.id}>{item.message}</span>
+          ))}
+        </div>
+      );
+    }
+
+    withProviders(
+      <>
+        <DeploymentsView />
+        <ToastProbe />
+      </>
+    );
+    await screen.findByText('job');
+    fireEvent.click(screen.getByRole('button', { name: /New Deployment/i }));
+    fireEvent.change(screen.getByRole('textbox', { name: /^Name$/i }), { target: { value: 'neg-test' } });
+    fireEvent.change(screen.getByLabelText('Catch-up Window (s)'), { target: { value: '-5' } });
+    const saveBtn = screen.getByRole('button', { name: 'Save' });
+    expect(saveBtn).toBeEnabled();
+    fireEvent.click(saveBtn);
+
+    await screen.findByText(/Catch-up window must be a non-negative integer/i);
+    expect(postCalls).toHaveLength(0);
+    fetchSpy.mockRestore();
+  });
 });

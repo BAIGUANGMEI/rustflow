@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Pause, Play, Search, Trash2, Webhook } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatClock, formatIsoShort } from '../lib/format';
+import { formatClock, formatIsoWithOffset } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { EventRecord } from '../types/api';
@@ -20,7 +20,6 @@ export function EventsView() {
     setWebhookModalOpen,
     openRunDrawer,
     resolvedTimeZone,
-    timeZoneOffset,
   } = useWorkbench();
 
   const [mode, setMode] = useState<'live' | 'history'>('live');
@@ -151,7 +150,7 @@ export function EventsView() {
                     </div>
                     <span
                       className="shrink-0 font-mono-code text-[11px] tnum text-[var(--text-muted)]"
-                      title={`${formatIsoShort(ev.occurred_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                      title={formatIsoWithOffset(ev.occurred_at, resolvedTimeZone)}
                     >
                       {formatClock(ev.occurred_at, resolvedTimeZone)}
                     </span>
@@ -173,7 +172,7 @@ export function EventsView() {
                     {selected.name}
                   </div>
                   <div className="mt-1 font-mono-code text-[11px] text-[var(--text-muted)]">
-                    {formatIsoShort(selected.occurred_at, resolvedTimeZone)} {timeZoneOffset} · {selected.resource_kind}
+                    {formatIsoWithOffset(selected.occurred_at, resolvedTimeZone)} · {selected.resource_kind}
                   </div>
                 </div>
                 {selected.resource_kind === 'flow_run' && selected.resource_id && (

@@ -4,7 +4,7 @@ import { Check, Copy, X } from 'lucide-react';
 import {
   classifyRunPhase,
   formatDateShort,
-  formatIsoShort,
+  formatIsoWithOffset,
   formatRelTime,
   getRunPrimaryTime,
   shortId,
@@ -96,11 +96,16 @@ export function RunTimingCell({
   nowMs?: number;
 }) {
   const { t, lang } = useI18n();
-  const { resolvedTimeZone, timeZoneOffset } = useWorkbench();
+  const { resolvedTimeZone } = useWorkbench();
   const phase = classifyRunPhase(run.state_type);
   const primary = getRunPrimaryTime(run);
 
   if (!primary.iso) return <span className="text-[var(--text-muted)]">—</span>;
+
+  const currentNow = nowMs ?? Date.now();
+  const primaryMs = Date.parse(primary.iso);
+  const isOverdue =
+    run.state_type === 'scheduled' && !Number.isNaN(primaryMs) && primaryMs < currentNow - 1000;
 
   const labelKey =
     primary.kind === 'scheduled'
@@ -112,21 +117,23 @@ export function RunTimingCell({
           : 'time.created';
   const label = t(labelKey);
 
-  const badgeStyle =
-    phase === 'active'
+  const badgeStyle = isOverdue
+    ? { background: 'var(--warn-soft)', color: 'var(--warn)' }
+    : phase === 'active'
       ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
       : phase === 'upcoming'
         ? { background: 'var(--info-soft)', color: 'var(--info)' }
         : { background: 'var(--neutral-soft)', color: 'var(--text-muted)' };
 
-  const relColor =
-    phase === 'active'
+  const relColor = isOverdue
+    ? 'text-[var(--warn)]'
+    : phase === 'active'
       ? 'text-[var(--accent)]'
       : phase === 'upcoming'
         ? 'text-[var(--info)]'
         : 'text-[var(--text-secondary)]';
 
-  const fullTitle = `${label}: ${formatIsoShort(primary.iso, resolvedTimeZone)} ${timeZoneOffset}`;
+  const fullTitle = `${label}: ${formatIsoWithOffset(primary.iso, resolvedTimeZone)}`;
 
   return (
     <div className="min-w-[132px]" title={fullTitle}>
@@ -135,10 +142,10 @@ export function RunTimingCell({
           className="rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide whitespace-nowrap"
           style={badgeStyle}
         >
-          {label}
+          {isOverdue ? t('time.overdue') : label}
         </span>
         <span className={`font-mono-code text-[11.5px] font-medium tnum whitespace-nowrap ${relColor}`}>
-          {formatRelTime(primary.iso, lang, nowMs)}
+          {formatRelTime(primary.iso, lang, currentNow)}
         </span>
       </div>
       <div className="mt-0.5 font-mono-code text-[10.5px] tnum text-[var(--text-muted)] whitespace-nowrap">

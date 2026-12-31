@@ -126,10 +126,23 @@ export function FlowRunsView() {
   });
 
   const runsQ = useQuery({
-    queryKey: ['flow-runs', { stateType, flowId, deploymentId, workPoolId, workQueueId, limit, offset }],
+    queryKey: [
+      'flow-runs',
+      {
+        stateType,
+        phase: phaseFilter !== 'all' && !stateType ? phaseFilter : '',
+        flowId,
+        deploymentId,
+        workPoolId,
+        workQueueId,
+        limit,
+        offset,
+      },
+    ],
     queryFn: () =>
       api.listFlowRuns({
         state_type: stateType || undefined,
+        phase: phaseFilter !== 'all' && !stateType ? phaseFilter : undefined,
         flow_id: flowId || undefined,
         deployment_id: deploymentId || undefined,
         work_pool_id: workPoolId || undefined,
@@ -181,11 +194,19 @@ export function FlowRunsView() {
   const pastCount = groupedByPhase.past.length;
 
   useEffect(() => {
-    if (activeCount === 0) return;
+    setNowTick(Date.now());
+  }, [runsQ.dataUpdatedAt]);
+
+  useEffect(() => {
+    if (activeCount === 0 && upcomingCount === 0) return;
     setNowTick(Date.now());
     const id = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [activeCount]);
+  }, [activeCount, upcomingCount]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [phaseFilter, stateType, flowId, deploymentId, workPoolId, workQueueId, search, offset, limit]);
 
   const runs = useMemo(() => {
     if (phaseFilter === 'all') return searchFilteredRuns;

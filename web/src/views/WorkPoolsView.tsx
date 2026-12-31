@@ -301,9 +301,9 @@ export function WorkPoolsView() {
                   ) : (
                     <div className="flex flex-col gap-1.5">
                       {workers.map((w) => {
-                        const fresh = Date.now() - Date.parse(w.last_heartbeat_at) < 120_000;
-                        const isOffline = w.status === 'offline' || !fresh;
-                        const isDraining = !isOffline && w.status === 'draining';
+                        const isOnline = w.status === 'online';
+                        const isDraining = w.status === 'draining';
+                        const isOffline = !isOnline && !isDraining;
                         const dotClass = isOffline
                           ? 'bg-[var(--text-muted)]'
                           : isDraining

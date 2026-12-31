@@ -16,7 +16,7 @@ import { streamSse } from '../lib/sse';
 import {
   classifyRunPhase,
   formatDurationMs,
-  formatIsoShort,
+  formatIsoWithOffset,
   getRunPrimaryTime,
   runDurationMs,
   shortId,
@@ -45,7 +45,7 @@ type DrawerTab = 'tasks' | 'logs' | 'artifacts' | 'transitions' | 'details';
 export function RunDrawer() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { drawerRunId, closeRunDrawer, openRunDrawer, auth, toast, resolvedTimeZone, timeZoneOffset } =
+  const { drawerRunId, closeRunDrawer, openRunDrawer, auth, toast, resolvedTimeZone } =
     useWorkbench();
 
   const [tab, setTab] = useState<DrawerTab>('tasks');
@@ -259,7 +259,7 @@ export function RunDrawer() {
                     <>
                       <span>·</span>
                       <span className="font-mono-code">
-                        {primaryLabel}: {formatIsoShort(primaryTime.iso, resolvedTimeZone)} {timeZoneOffset}
+                        {primaryLabel}: {formatIsoWithOffset(primaryTime.iso, resolvedTimeZone)}
                       </span>
                     </>
                   )}
@@ -510,8 +510,8 @@ export function RunDrawer() {
                             +{formatDurationMs(delta)}
                           </span>
                         )}
-                        <span title={`${formatIsoShort(tr.occurred_at, resolvedTimeZone)} ${timeZoneOffset}`}>
-                          {formatIsoShort(tr.occurred_at, resolvedTimeZone)} {timeZoneOffset}
+                        <span title={formatIsoWithOffset(tr.occurred_at, resolvedTimeZone)}>
+                          {formatIsoWithOffset(tr.occurred_at, resolvedTimeZone)}
                         </span>
                       </div>
                     </div>
@@ -535,7 +535,7 @@ export function RunDrawer() {
                       </span>
                       <span className="font-mono-code text-[12px] tnum text-[var(--text)]">
                         {item.iso
-                          ? `${formatIsoShort(item.iso, resolvedTimeZone)} ${timeZoneOffset}`
+                          ? formatIsoWithOffset(item.iso, resolvedTimeZone)
                           : '—'}
                       </span>
                     </div>

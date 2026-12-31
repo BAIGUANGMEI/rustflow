@@ -5,9 +5,11 @@ import {
   formatClock,
   formatDateShort,
   formatIsoShort,
+  formatIsoWithOffset,
   formatRelTime,
   formatTimestampOrBuiltin,
   getRunPrimaryTime,
+  RUN_FILTER_STATES,
 } from '../lib/format';
 import {
   buildTimeZoneOptions,
@@ -166,5 +168,17 @@ describe('timezone helpers and formatters', () => {
         created_at: '2025-12-31T00:00:00Z',
       })
     ).toEqual({ kind: 'created', iso: '2025-12-31T00:00:00Z' });
+  });
+
+  it('formatIsoWithOffset uses DST offset at timestamp instant and filter includes all non-obvious states', () => {
+    expect(formatIsoWithOffset('2025-07-15T12:00:00.000Z', 'America/New_York')).toBe(
+      '2025-07-15 08:00:00 UTC-4'
+    );
+    expect(formatIsoWithOffset('2025-12-15T12:00:00.000Z', 'America/New_York')).toBe(
+      '2025-12-15 07:00:00 UTC-5'
+    );
+    expect(RUN_FILTER_STATES).toContain('cancelling');
+    expect(RUN_FILTER_STATES).toContain('paused');
+    expect(RUN_FILTER_STATES).toContain('awaiting_concurrency_slot');
   });
 });

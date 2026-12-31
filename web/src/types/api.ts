@@ -381,6 +381,8 @@ export interface FlowRunsQueryParams {
   work_queue_id?: string;
   root_flow_run_id?: string;
   state_type?: StateType | '';
+  state_types?: StateType[];
+  phase?: 'active' | 'upcoming' | 'past';
   limit?: number;
   offset?: number;
 }

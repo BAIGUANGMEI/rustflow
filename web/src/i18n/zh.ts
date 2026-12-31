@@ -243,6 +243,7 @@ export const zh: Record<TranslationKey, string> = {
   'time.started': '开始',
   'time.ended': '结束',
   'time.created': '创建',
+  'time.overdue': '已逾期',
   'time.runningFor': '已运行',
   'time.scheduledAt': '计划于',
   'runs.empty': '没有匹配当前筛选条件的运行记录。',

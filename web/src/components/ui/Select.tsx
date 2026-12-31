@@ -42,7 +42,11 @@ export function Select({
   className = '',
   contentClassName = '',
 }: SelectProps) {
-  const hasEmptyOption = options.some((opt) => opt.value === '');
+  const effectiveOptions =
+    value !== '' && !options.some((opt) => opt.value === value)
+      ? [{ value, label: value }, ...options]
+      : options;
+  const hasEmptyOption = effectiveOptions.some((opt) => opt.value === '');
   const radixValue = value === '' ? (hasEmptyOption ? EMPTY_SENTINEL : '') : value;
 
   return (
@@ -74,7 +78,7 @@ export function Select({
             <ChevronUp className="h-3.5 w-3.5" />
           </RadixSelect.ScrollUpButton>
           <RadixSelect.Viewport className="p-0.5">
-            {options.map((opt) => {
+            {effectiveOptions.map((opt) => {
               const itemValue = opt.value === '' ? EMPTY_SENTINEL : opt.value;
               return (
                 <RadixSelect.Item

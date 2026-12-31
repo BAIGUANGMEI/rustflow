@@ -241,6 +241,7 @@ export const en = {
   'time.started': 'Started',
   'time.ended': 'Ended',
   'time.created': 'Created',
+  'time.overdue': 'Overdue',
   'time.runningFor': 'Running',
   'time.scheduledAt': 'Scheduled at',
   'runs.empty': 'No flow runs match the current filters.',

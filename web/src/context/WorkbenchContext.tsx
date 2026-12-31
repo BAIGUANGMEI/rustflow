@@ -11,6 +11,8 @@ import {
 import { streamSse } from '../lib/sse';
 import {
   getTimeZoneOffsetLabel,
+  isValidTimeZone,
+  LOCAL_TIMEZONE,
   loadStoredTimeZone,
   resolveTimeZone,
   saveStoredTimeZone,
@@ -200,9 +202,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setTimeZone = useCallback((tz: string) => {
-    setActiveTimeZone(tz);
-    saveStoredTimeZone(tz);
-    setTimeZoneState(tz);
+    const normalized = isValidTimeZone(tz) ? tz : LOCAL_TIMEZONE;
+    setActiveTimeZone(normalized);
+    saveStoredTimeZone(normalized);
+    setTimeZoneState(normalized);
   }, []);
 
   const setAuth = useCallback(
@@ -288,20 +291,32 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = (target?.tagName || '').toLowerCase();
+      const role = target?.getAttribute?.('role') ?? '';
       const typing =
-        tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(target?.isContentEditable);
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        role === 'combobox' ||
+        role === 'listbox' ||
+        role === 'option' ||
+        Boolean(target?.isContentEditable);
+      const popupOpen = Boolean(
+        document.querySelector(
+          '[data-radix-popper-content-wrapper], [role="dialog"], [role="listbox"][data-state="open"]'
+        )
+      );
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen((open) => !open);
         return;
       }
-      if (!typing && e.key === '/') {
+      if (!typing && !popupOpen && e.key === '/') {
         e.preventDefault();
         setCommandPaletteOpen(true);
         return;
       }
-      if (!typing && e.key === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (!typing && !popupOpen && e.key === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         manualRefreshAll();
         return;
       }

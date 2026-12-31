@@ -64,6 +64,8 @@ struct ListFlowRunsQuery {
     work_queue_id: Option<String>,
     root_flow_run_id: Option<String>,
     state_type: Option<String>,
+    state_types: Option<String>,
+    phase: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -566,13 +568,78 @@ async fn list_flow_runs(
         None => None,
     };
 
-    let state_types = match q.state_type {
-        Some(raw) => match StateType::from_str(&raw) {
-            Ok(st) => Some(vec![st]),
+    let mut state_types: Option<Vec<StateType>> = None;
+
+    if let Some(raw_single) = q.state_type.as_deref()
+        && !raw_single.trim().is_empty()
+    {
+        match StateType::from_str(raw_single) {
+            Ok(st) => state_types = Some(vec![st]),
             Err(err) => return error_response(err),
-        },
-        None => None,
-    };
+        }
+    }
+
+    if let Some(raw_multi) = q.state_types.as_deref()
+        && !raw_multi.trim().is_empty()
+    {
+        let mut parsed = Vec::new();
+        for seg in raw_multi.split(',') {
+            let trimmed = seg.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match StateType::from_str(trimmed) {
+                Ok(st) => {
+                    if !parsed.contains(&st) {
+                        parsed.push(st);
+                    }
+                }
+                Err(err) => return error_response(err),
+            }
+        }
+        if !parsed.is_empty() {
+            state_types = Some(match state_types {
+                Some(existing) => existing
+                    .into_iter()
+                    .filter(|s| parsed.contains(s))
+                    .collect(),
+                None => parsed,
+            });
+        }
+    }
+
+    if let Some(raw_phase) = q.phase.as_deref()
+        && !raw_phase.trim().is_empty()
+    {
+        let phase_states: Vec<StateType> = match raw_phase.trim().to_ascii_lowercase().as_str() {
+            "active" => vec![StateType::Running, StateType::Cancelling],
+            "upcoming" => vec![
+                StateType::Scheduled,
+                StateType::Pending,
+                StateType::Paused,
+                StateType::AwaitingRetry,
+                StateType::AwaitingConcurrencySlot,
+            ],
+            "past" => vec![
+                StateType::Completed,
+                StateType::Failed,
+                StateType::Crashed,
+                StateType::Cancelled,
+            ],
+            other => {
+                return error_response(RustflowError::InvalidInput(format!(
+                    "invalid phase `{other}` (expected active, upcoming, or past)"
+                )));
+            }
+        };
+        state_types = Some(match state_types {
+            Some(existing) => existing
+                .into_iter()
+                .filter(|s| phase_states.contains(s))
+                .collect(),
+            None => phase_states,
+        });
+    }
 
     let filter = FlowRunFilter {
         flow_id,

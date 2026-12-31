@@ -216,6 +216,10 @@ export const api = {
     if (params.work_queue_id) qs.set('work_queue_id', params.work_queue_id);
     if (params.root_flow_run_id) qs.set('root_flow_run_id', params.root_flow_run_id);
     if (params.state_type) qs.set('state_type', params.state_type);
+    if (params.state_types && params.state_types.length > 0) {
+      qs.set('state_types', params.state_types.join(','));
+    }
+    if (params.phase) qs.set('phase', params.phase);
     qs.set('limit', String(params.limit ?? 50));
     qs.set('offset', String(params.offset ?? 0));
     return apiRequest<{ flow_runs: FlowRun[] }>(`/api/v1/flow-runs?${qs.toString()}`);
