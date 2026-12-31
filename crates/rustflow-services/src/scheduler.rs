@@ -224,7 +224,7 @@ impl SchedulerService {
         ts: DateTime<Utc>,
         now: DateTime<Utc>,
         pools_to_notify: &mut HashSet<WorkPoolId>,
-        evaluated_due_ids: &mut HashSet<rustflow_core::FlowRunId>,
+        evaluated_due_ids: &mut HashSet<FlowRunId>,
     ) -> Result<bool> {
         let idempotency_key = format!("schedule:{}:{}", dep.id, ts.timestamp_micros());
         let is_due = ts <= now;
@@ -307,6 +307,117 @@ impl SchedulerService {
         Ok(created)
     }
 
+    async fn catch_up_all(
+        &self,
+        dep: &Deployment,
+        schedules: &[rustflow_core::Schedule],
+        catchup_from: DateTime<Utc>,
+        now: DateTime<Utc>,
+        pools_to_notify: &mut HashSet<WorkPoolId>,
+        evaluated_due_ids: &mut HashSet<FlowRunId>,
+    ) -> Result<usize> {
+        let catchup_until = now - Duration::microseconds(1);
+        let mut created_catchup = 0usize;
+        let mut page_from = self
+            .catchup_progress
+            .lock()
+            .await
+            .get(&dep.id)
+            .filter(|p| p.version == dep.version && p.window_from <= catchup_from)
+            .map_or(catchup_from, |p| p.resume_at.max(catchup_from));
+        let mut can_resume = true;
+        for _ in 0..MAX_CATCHUP_PAGES {
+            if page_from > catchup_until || created_catchup >= self.config.max_runs_per_deployment {
+                break;
+            }
+            let mut merged_page = BTreeSet::new();
+            let mut capped_frontier: Option<DateTime<Utc>> = None;
+            for schedule in schedules {
+                match upcoming_occurrences_anchored(
+                    schedule,
+                    page_from,
+                    catchup_until,
+                    MAX_CATCHUP_SCAN,
+                    Some(dep.created_at),
+                ) {
+                    Ok(occ) => {
+                        if occ.len() >= MAX_CATCHUP_SCAN
+                            && let Some(&last) = occ.last()
+                        {
+                            capped_frontier =
+                                Some(capped_frontier.map_or(last, |cur| cur.min(last)));
+                        }
+                        merged_page.extend(occ);
+                    }
+                    Err(err) => {
+                        can_resume = false;
+                        tracing::warn!(
+                            deployment_id = %dep.id,
+                            deployment_name = %dep.name,
+                            error = %err,
+                            "skipping invalid schedule during catch-up evaluation"
+                        );
+                    }
+                }
+            }
+            if merged_page.is_empty() {
+                break;
+            }
+            // Once one schedule reaches its page limit, later slots from
+            // other schedules must wait until the next merged page.
+            let page_ts = merged_page
+                .iter()
+                .take_while(|&&ts| capped_frontier.is_none_or(|frontier| ts <= frontier));
+            let keys: Vec<String> = page_ts
+                .clone()
+                .map(|ts| format!("schedule:{}:{}", dep.id, ts.timestamp_micros()))
+                .collect();
+            let existing_keys = self
+                .storage
+                .flow_runs()
+                .list_existing_idempotency_keys(&keys)
+                .await?;
+
+            for (&ts, key) in page_ts.zip(keys) {
+                if created_catchup >= self.config.max_runs_per_deployment {
+                    break;
+                }
+                if !existing_keys.contains(&key)
+                    && self
+                        .schedule_occurrence(dep, ts, now, pools_to_notify, evaluated_due_ids)
+                        .await?
+                {
+                    created_catchup += 1;
+                }
+                // Never advance past an unprocessed slot when the
+                // creation budget runs out halfway through a page.
+                page_from = ts + Duration::microseconds(1);
+            }
+
+            if capped_frontier.is_none() {
+                break;
+            }
+        }
+        if can_resume && page_from > catchup_from {
+            let mut progress = self.catchup_progress.lock().await;
+            if progress.get(&dep.id).is_none_or(|prev| {
+                prev.version < dep.version
+                    || (prev.version == dep.version
+                        && (prev.window_from > catchup_from || prev.resume_at < page_from))
+            }) {
+                progress.insert(
+                    dep.id,
+                    CatchUpProgress {
+                        version: dep.version,
+                        window_from: catchup_from,
+                        resume_at: page_from,
+                    },
+                );
+            }
+        }
+        Ok(created_catchup)
+    }
+
     async fn tick_deployment(
         &self,
         dep: &Deployment,
@@ -322,7 +433,7 @@ impl SchedulerService {
         // before lookahead, catch-up, or applying any collision side effects.
         validate_parameters(&dep.parameter_schema, &dep.parameters)?;
         let mut runs_created = 0usize;
-        let mut evaluated_due_ids: HashSet<rustflow_core::FlowRunId> = HashSet::new();
+        let mut evaluated_due_ids: HashSet<FlowRunId> = HashSet::new();
 
         // Step 1: Lookahead [now, now + lookahead] always runs first so catch-up never starves it.
         let mut merged_occurrences = BTreeSet::new();
@@ -432,127 +543,16 @@ impl SchedulerService {
                             }
                         }
                         MisfirePolicy::CatchUpAll => {
-                            let mut created_catchup = 0usize;
-                            let mut page_from = self
-                                .catchup_progress
-                                .lock()
-                                .await
-                                .get(&dep.id)
-                                .filter(|p| {
-                                    p.version == dep.version && p.window_from <= catchup_from
-                                })
-                                .map_or(catchup_from, |p| p.resume_at.max(catchup_from));
-                            let mut can_resume = true;
-                            for _ in 0..MAX_CATCHUP_PAGES {
-                                if page_from > catchup_until
-                                    || created_catchup >= self.config.max_runs_per_deployment
-                                {
-                                    break;
-                                }
-                                let mut merged_page = BTreeSet::new();
-                                let mut capped_frontier: Option<DateTime<Utc>> = None;
-                                for schedule in &schedules {
-                                    match upcoming_occurrences_anchored(
-                                        schedule,
-                                        page_from,
-                                        catchup_until,
-                                        MAX_CATCHUP_SCAN,
-                                        Some(dep.created_at),
-                                    ) {
-                                        Ok(occ) => {
-                                            if occ.len() >= MAX_CATCHUP_SCAN
-                                                && let Some(&last) = occ.last()
-                                            {
-                                                capped_frontier = Some(
-                                                    capped_frontier
-                                                        .map_or(last, |cur| cur.min(last)),
-                                                );
-                                            }
-                                            for ts in occ {
-                                                merged_page.insert(ts);
-                                            }
-                                        }
-                                        Err(err) => {
-                                            can_resume = false;
-                                            tracing::warn!(
-                                                deployment_id = %dep.id,
-                                                deployment_name = %dep.name,
-                                                error = %err,
-                                                "skipping invalid schedule during catch-up evaluation"
-                                            );
-                                        }
-                                    }
-                                }
-                                if merged_page.is_empty() {
-                                    break;
-                                }
-                                let page_ts: Vec<DateTime<Utc>> = match capped_frontier {
-                                    Some(frontier) => merged_page
-                                        .into_iter()
-                                        .filter(|ts| *ts <= frontier)
-                                        .collect(),
-                                    None => merged_page.into_iter().collect(),
-                                };
-                                if page_ts.is_empty() {
-                                    break;
-                                }
-                                let keys: Vec<String> = page_ts
-                                    .iter()
-                                    .map(|ts| {
-                                        format!("schedule:{}:{}", dep.id, ts.timestamp_micros())
-                                    })
-                                    .collect();
-                                let existing_keys = self
-                                    .storage
-                                    .flow_runs()
-                                    .list_existing_idempotency_keys(&keys)
-                                    .await?;
-
-                                for (ts, key) in page_ts.into_iter().zip(keys) {
-                                    if created_catchup >= self.config.max_runs_per_deployment {
-                                        break;
-                                    }
-                                    if !existing_keys.contains(&key)
-                                        && self
-                                            .schedule_occurrence(
-                                                dep,
-                                                ts,
-                                                now,
-                                                pools_to_notify,
-                                                &mut evaluated_due_ids,
-                                            )
-                                            .await?
-                                    {
-                                        created_catchup += 1;
-                                        runs_created += 1;
-                                    }
-                                    // Never advance past an unprocessed slot when the
-                                    // creation budget runs out halfway through a page.
-                                    page_from = ts + Duration::microseconds(1);
-                                }
-
-                                if capped_frontier.is_none() {
-                                    break;
-                                }
-                            }
-                            if can_resume && page_from > catchup_from {
-                                let mut progress = self.catchup_progress.lock().await;
-                                if progress.get(&dep.id).is_none_or(|prev| {
-                                    prev.version < dep.version
-                                        || (prev.version == dep.version
-                                            && (prev.window_from > catchup_from
-                                                || prev.resume_at < page_from))
-                                }) {
-                                    progress.insert(
-                                        dep.id,
-                                        CatchUpProgress {
-                                            version: dep.version,
-                                            window_from: catchup_from,
-                                            resume_at: page_from,
-                                        },
-                                    );
-                                }
-                            }
+                            runs_created += self
+                                .catch_up_all(
+                                    dep,
+                                    &schedules,
+                                    catchup_from,
+                                    now,
+                                    pools_to_notify,
+                                    &mut evaluated_due_ids,
+                                )
+                                .await?;
                         }
                     }
                 }
