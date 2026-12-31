@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WorkbenchProvider, useWorkbench } from '../context/WorkbenchContext';
 import { I18nProvider } from '../i18n';
+import { ToastStack } from '../components/ui/Primitives';
 import { api, EMPTY_AUTH, setApiClientAuth, setOnUnauthorized } from '../lib/api';
 import { VariablesView } from '../views/VariablesView';
 import { FlowRunsView } from '../views/FlowRunsView';
@@ -58,6 +59,49 @@ function Switcher({ showRuns }: { showRuns: boolean }) {
     {showRuns ? <FlowRunsView /> : <VariablesView />}
   </>;
 }
+
+it('releases toast timers on dismissal, eviction, workspace changes and unmount', () => {
+  function Notices() {
+    const { toast, setAuth, auth } = useWorkbench();
+    return <>
+      <button onClick={() => toast('one')}>Add one</button>
+      <button onClick={() => toast('two')}>Add two</button>
+      <button onClick={() => { for (let i = 0; i < 8; i++) toast(`item ${i}`); }}>Add many</button>
+      <button onClick={() => setAuth({ ...auth, workspace: 'beta' })}>Switch</button>
+      <ToastStack />
+    </>;
+  }
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const { unmount } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <WorkbenchProvider><Notices /></WorkbenchProvider>
+      </QueryClientProvider>
+    );
+    // Drain zero-delay history and query notifications before counting active timers.
+    act(() => vi.advanceTimersByTime(0));
+    const baseline = vi.getTimerCount();
+    fireEvent.click(screen.getByText('Add one'));
+    act(() => vi.advanceTimersByTime(3000));
+    fireEvent.click(screen.getByText('Add two'));
+    act(() => vi.advanceTimersByTime(400));
+    expect(screen.queryByText('one')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'two' }));
+    expect(vi.getTimerCount()).toBe(baseline);
+    fireEvent.click(screen.getByText('Add many'));
+    expect(screen.getAllByText(/^item /)).toHaveLength(5);
+    expect(vi.getTimerCount()).toBe(baseline + 5);
+    fireEvent.click(screen.getByText('Switch'));
+    act(() => vi.advanceTimersByTime(0));
+    expect(vi.getTimerCount()).toBe(baseline);
+    fireEvent.click(screen.getByText('Add one'));
+    expect(vi.getTimerCount()).toBe(baseline + 1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 function renderWorkspace(showRuns = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

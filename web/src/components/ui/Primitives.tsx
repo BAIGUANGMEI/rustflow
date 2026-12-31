@@ -13,7 +13,7 @@ import {
 } from '../../lib/format';
 import type { FlowRun } from '../../types/api';
 import { useI18n } from '../../i18n';
-import { useWorkbench } from '../../context/WorkbenchContext';
+import { type ToastItem, useWorkbench } from '../../context/WorkbenchContext';
 
 export { Select, type SelectOption, type SelectProps } from './Select';
 
@@ -536,16 +536,34 @@ export function ConfirmModal({
   );
 }
 
+const toastColors = {
+  ok: 'border-[var(--ok)]/40 text-[var(--ok)]',
+  bad: 'border-[var(--bad)]/40 text-[var(--bad)]',
+  warn: 'border-[var(--warn)]/40 text-[var(--warn)]',
+  info: 'border-[var(--info)]/40 text-[var(--info)]',
+};
+
+function ToastNotice({ item, dismiss }: { item: ToastItem; dismiss: (id: number) => void }) {
+  useEffect(() => {
+    const timer = window.setTimeout(() => dismiss(item.id), 3400);
+    return () => window.clearTimeout(timer);
+  }, [item.id, dismiss]);
+
+  return (
+    <button
+      type="button"
+      onClick={() => dismiss(item.id)}
+      className={`pointer-events-auto flex max-w-sm cursor-pointer items-center gap-2 rounded-xl border bg-[var(--surface)] px-3.5 py-2.5 text-left text-[12.5px] font-medium shadow-[var(--shadow-lg)] ${toastColors[item.kind]}`}
+    >
+      <span className="h-2 w-2 shrink-0 rounded-full bg-current" />
+      <span className="text-[var(--text)]">{item.message}</span>
+    </button>
+  );
+}
+
 export function ToastStack() {
   const { toasts, dismissToast } = useWorkbench();
   if (!toasts.length) return null;
-
-  const colors = {
-    ok: 'border-[var(--ok)]/40 text-[var(--ok)]',
-    bad: 'border-[var(--bad)]/40 text-[var(--bad)]',
-    warn: 'border-[var(--warn)]/40 text-[var(--warn)]',
-    info: 'border-[var(--info)]/40 text-[var(--info)]',
-  };
 
   return (
     <div
@@ -555,14 +573,7 @@ export function ToastStack() {
       className="pointer-events-none fixed bottom-4 right-4 z-[80] flex flex-col gap-2"
     >
       {toasts.map((item) => (
-        <div
-          key={item.id}
-          onClick={() => dismissToast(item.id)}
-          className={`pointer-events-auto flex max-w-sm cursor-pointer items-center gap-2 rounded-xl border bg-[var(--surface)] px-3.5 py-2.5 text-[12.5px] font-medium shadow-[var(--shadow-lg)] ${colors[item.kind]}`}
-        >
-          <span className="h-2 w-2 shrink-0 rounded-full bg-current" />
-          <span className="text-[var(--text)]">{item.message}</span>
-        </div>
+        <ToastNotice key={item.id} item={item} dismiss={dismissToast} />
       ))}
     </div>
   );

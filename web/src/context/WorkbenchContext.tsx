@@ -177,9 +177,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const toast = useCallback((message: string, kind: ToastItem['kind'] = 'ok') => {
     const id = toastSeqRef.current++;
     setToasts((prev) => [...prev.slice(-4), { id, message, kind }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3400);
   }, []);
 
   const dismissToast = useCallback((id: number) => {
