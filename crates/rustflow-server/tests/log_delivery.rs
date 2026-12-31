@@ -199,3 +199,81 @@ async fn sdk_log_retries_only_transient_failures_within_the_configured_budget() 
         assert_eq!(server.calls.load(Ordering::SeqCst), expected_calls);
     }
 }
+
+#[tokio::test]
+async fn worker_retries_transient_log_delivery_before_reporting_job_failure() {
+    use rustflow_core::{CreateFlowRun, RunState, StateType, UpsertFlow, UpsertWorkPool};
+    use rustflow_worker::{ProcessDriver, RustflowWorker, WorkerConfig};
+    for (fault, requests, stored) in [
+        (Fault::UnavailableOnce, 2, 1),
+        (Fault::LoseFirstReply, 2, 1),
+        (Fault::InvalidArgument, 1, 0),
+    ] {
+        let mut server = LogServer::start(fault).await;
+        let mut spec = UpsertWorkPool::new("logs", "process");
+        let command = if cfg!(windows) {
+            vec!["cmd", "/D", "/C", "echo final-line & exit /b 7"]
+        } else {
+            vec!["sh", "-c", "echo final-line; exit 7"]
+        };
+        spec.base_job_template = serde_json::json!({ "command":command });
+        let pool = server
+            .storage
+            .work_pools()
+            .upsert_work_pool(spec)
+            .await
+            .unwrap();
+        let flow = server
+            .storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("log-test", "output"))
+            .await
+            .unwrap();
+        let mut run = CreateFlowRun::new(flow.id, "exit-seven", RunState::scheduled(None));
+        run.work_pool_id = Some(pool.id);
+        let run = server
+            .storage
+            .flow_runs()
+            .create_flow_run(run)
+            .await
+            .unwrap();
+        let shutdown = CancellationToken::new();
+        let worker = RustflowWorker::new(
+            WorkerConfig::new(&server.url, "logs", "worker")
+                .with_api_key(None)
+                .with_workspace(None),
+            Arc::new(ProcessDriver),
+        );
+        let handle = AbortOnDropHandle::new(tokio::spawn(worker.run(shutdown.clone())));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while server
+                .storage
+                .flow_runs()
+                .get_flow_run(run.id)
+                .await
+                .unwrap()
+                .state_type
+                != StateType::Crashed
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("worker did not report the process failure");
+        let logs = server
+            .storage
+            .logs()
+            .list_logs_by_flow_run(run.id, Pagination::new(8, 0))
+            .await
+            .unwrap();
+        assert_eq!(server.calls.load(Ordering::SeqCst), requests);
+        assert_eq!(logs.len(), stored);
+        if let Some(entry) = logs.first() {
+            assert_eq!(entry.message.trim(), "final-line");
+            assert_eq!(entry.id, server.live.try_recv().unwrap().id);
+        }
+        assert!(server.live.try_recv().is_err());
+        shutdown.cancel();
+        handle.await.unwrap().unwrap();
+    }
+}

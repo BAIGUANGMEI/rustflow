@@ -699,23 +699,6 @@ async fn execute_assignment(
         let mut flush_tick = tokio::time::interval(Duration::from_millis(100));
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        let flush = |client: &mut OrchestrationServiceClient<Channel>,
-                     items: &mut Vec<v1::LogEntryMessage>,
-                     hdrs: &RequestHeaders| {
-            let drained = std::mem::take(items);
-            let mut c = client.clone();
-            let owned_hdrs = hdrs.clone();
-            async move {
-                if drained.is_empty() {
-                    return;
-                }
-                let req = auth_req(futures_util::stream::iter(drained), &owned_hdrs);
-                if let Err(err) = c.stream_logs(req).await {
-                    tracing::warn!(error = %err, "worker failed to stream child logs");
-                }
-            }
-        };
-
         loop {
             tokio::select! {
                 maybe_line = log_rx.recv() => match maybe_line {
@@ -730,16 +713,16 @@ async fn execute_assignment(
                             timestamp: Some(datetime_to_proto(now_utc())),
                         });
                         if batch.len() >= 32 {
-                            flush(&mut orch_log_client, &mut batch, &log_headers).await;
+                            send_worker_logs(&mut orch_log_client, &mut batch, &log_headers).await;
                         }
                     }
                     None => {
-                        flush(&mut orch_log_client, &mut batch, &log_headers).await;
+                        send_worker_logs(&mut orch_log_client, &mut batch, &log_headers).await;
                         break;
                     }
                 },
                 _ = flush_tick.tick() => {
-                    flush(&mut orch_log_client, &mut batch, &log_headers).await;
+                    send_worker_logs(&mut orch_log_client, &mut batch, &log_headers).await;
                 }
             }
         }
@@ -808,6 +791,40 @@ async fn execute_assignment(
                 &headers,
             )
             .await;
+        }
+    }
+}
+
+async fn send_worker_logs(
+    client: &mut OrchestrationServiceClient<Channel>,
+    batch: &mut Vec<v1::LogEntryMessage>,
+    headers: &RequestHeaders,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    // The server deduplicates by log ID. Keep IDs, timestamps and ordering
+    // unchanged even when the response to a committed batch was lost.
+    let messages = Arc::new(std::mem::take(batch));
+    let mut backoff = [50, 150].into_iter();
+    loop {
+        let records = Arc::clone(&messages);
+        let stream =
+            futures_util::stream::iter((0..records.len()).map(move |i| records[i].clone()));
+        match client.stream_logs(auth_req(stream, headers)).await {
+            Ok(_) => return,
+            Err(err) => {
+                if matches!(
+                    err.code(),
+                    tonic::Code::Unavailable | tonic::Code::DeadlineExceeded
+                ) && let Some(delay) = backoff.next()
+                {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    continue;
+                }
+                tracing::warn!(error = %err, count = messages.len(), "worker failed to stream child logs");
+                return;
+            }
         }
     }
 }
