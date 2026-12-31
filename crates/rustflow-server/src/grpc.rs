@@ -101,8 +101,14 @@ fn parse_json_object(raw: &str, field: &str) -> Result<serde_json::Value, Status
     if raw.trim().is_empty() {
         return Ok(serde_json::Value::Object(serde_json::Map::new()));
     }
-    serde_json::from_str(raw)
-        .map_err(|err| Status::invalid_argument(format!("invalid JSON in {field}: {err}")))
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|err| Status::invalid_argument(format!("invalid JSON in {field}: {err}")))?;
+    if !value.is_object() {
+        return Err(Status::invalid_argument(format!(
+            "{field} must be a JSON object"
+        )));
+    }
+    Ok(value)
 }
 
 fn flow_to_proto(flow: Flow) -> v1::FlowMessage {
@@ -200,13 +206,20 @@ impl OrchestrationService for OrchestrationGrpcService {
         request: Request<v1::UpsertFlowRequest>,
     ) -> Result<Response<v1::FlowMessage>, Status> {
         let req = request.into_inner();
+        let namespace = req.namespace.trim();
+        let name = req.name.trim();
+        if namespace.is_empty() || name.is_empty() {
+            return Err(Status::invalid_argument(
+                "flow namespace and name must not be empty",
+            ));
+        }
         let flows = self.coordinator.storage().flows();
         let flow = if req.labels_json.trim().is_empty() {
-            flows.get_or_create_flow(&req.namespace, &req.name).await
+            flows.get_or_create_flow(namespace, name).await
         } else {
             let labels = parse_json_object(&req.labels_json, "labels_json")?;
             flows
-                .upsert_flow(UpsertFlow::new(req.namespace, req.name).with_labels(labels))
+                .upsert_flow(UpsertFlow::new(namespace, name).with_labels(labels))
                 .await
         }
         .map_err(map_err_to_status)?;

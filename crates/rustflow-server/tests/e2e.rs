@@ -198,6 +198,58 @@ async fn e2e_registration_from_rust_runner_preserves_and_can_clear_metadata() {
 }
 
 #[tokio::test]
+async fn e2e_registration_and_run_inputs_reject_invalid_grpc_shapes() {
+    use v1::orchestration_service_client::OrchestrationServiceClient;
+    let server = TestServer::start().await;
+    let mut grpc = OrchestrationServiceClient::connect(server.grpc_endpoint())
+        .await
+        .unwrap();
+    let register = |ns: &str, name: &str, raw: &str| v1::UpsertFlowRequest {
+        namespace: ns.into(),
+        name: name.into(),
+        labels_json: raw.into(),
+    };
+    for (ns, name) in [(" ", "daily"), ("etl", "\t")] {
+        let err = grpc.upsert_flow(register(ns, name, "")).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    }
+    let flow = grpc
+        .upsert_flow(register(" etl ", " daily ", r#"{"ok":true}"#))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(flow.namespace, "etl");
+    assert_eq!(flow.name, "daily");
+    let run = |raw: &str| v1::CreateFlowRunRequest {
+        flow_id: flow.id.clone(),
+        name: "test".into(),
+        parameters_json: raw.into(),
+        ..Default::default()
+    };
+    for raw in ["[]", "false", "42", "null", r#""value""#, "{"] {
+        let err = grpc
+            .upsert_flow(register("etl", "daily", raw))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert!(err.message().contains("labels_json"));
+        let err = grpc.create_flow_run(run(raw)).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert!(err.message().contains("parameters_json"));
+    }
+    assert_eq!(
+        grpc.upsert_flow(register("etl", "daily", ""))
+            .await
+            .unwrap()
+            .into_inner(),
+        flow
+    );
+    let created = grpc.create_flow_run(run("")).await.unwrap().into_inner();
+    assert_eq!(created.parameters_json, "{}");
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn e2e_retry_budget_survives_transitions_without_an_attempt_override() {
     use rustflow_core::{CreateFlowRun, CreateTaskRun, StateType, UpsertFlow};
 
