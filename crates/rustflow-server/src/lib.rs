@@ -1,5 +1,6 @@
 //! Single-port Axum (HTTP/1.1 + HTTP/2 JSON + SSE + Embedded Web UI) and Tonic (gRPC `h2c`) server for `rustflow`.
 
+mod assets;
 pub mod auth;
 pub mod coordinator;
 pub mod event_grpc;

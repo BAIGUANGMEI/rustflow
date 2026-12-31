@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use http::{Method, Request, StatusCode, header};
+use http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::client::conn::http1;
@@ -67,6 +67,26 @@ impl M10TestServer {
         body: Option<Value>,
         auth_header: Option<&str>,
     ) -> (StatusCode, String, String) {
+        let mut headers = HeaderMap::new();
+        if let Some(auth) = auth_header {
+            headers.insert(header::AUTHORIZATION, auth.parse().unwrap());
+        }
+        let (status, headers, raw) = self.request(method, path, body, headers).await;
+        let ct = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        (status, ct, String::from_utf8_lossy(&raw).into_owned())
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        headers: HeaderMap,
+    ) -> (StatusCode, HeaderMap, Bytes) {
         let stream = TcpStream::connect(self.addr).await.expect("connect");
         let io = TokioIo::new(stream);
         let (mut sender, conn) = http1::handshake(io).await.expect("handshake");
@@ -83,20 +103,12 @@ impl M10TestServer {
         if !bytes.is_empty() {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
         }
-        if let Some(auth) = auth_header {
-            builder = builder.header(header::AUTHORIZATION, auth);
-        }
+        builder.headers_mut().unwrap().extend(headers);
         let req = builder.body(Full::new(Bytes::from(bytes))).expect("req");
         let resp = sender.send_request(req).await.expect("send");
-        let status = resp.status();
-        let ct = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let raw = resp.into_body().collect().await.expect("body").to_bytes();
-        (status, ct, String::from_utf8_lossy(&raw).into_owned())
+        let (parts, body) = resp.into_parts();
+        let raw = body.collect().await.expect("body").to_bytes();
+        (parts.status, parts.headers, raw)
     }
 
     async fn stop(self) {
@@ -617,5 +629,71 @@ async fn m10_flow_runs_phase_and_state_types_filters() {
         .await;
     assert_eq!(bad_st, StatusCode::BAD_REQUEST);
 
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn embedded_assets_negotiate_and_revalidate_without_changing_api_responses() {
+    let srv = M10TestServer::start(Vec::new()).await;
+    let path = "/assets/app.js?version=test";
+    let (status, plain, body) = srv.request(Method::GET, path, None, HeaderMap::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!plain.contains_key(header::CONTENT_ENCODING));
+    assert_eq!(plain[header::CACHE_CONTROL], "no-cache");
+
+    let mut request = HeaderMap::new();
+    request.insert(header::ACCEPT_ENCODING, "gzip".parse().unwrap());
+    request.insert(header::IF_NONE_MATCH, plain[header::ETAG].clone());
+    let (status, gzip, encoded) = srv.request(Method::GET, path, None, request.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(encoded.len() < body.len());
+    assert_eq!(gzip[header::CONTENT_ENCODING], "gzip");
+    assert_ne!(gzip[header::ETAG], plain[header::ETAG]);
+    let (status, head, bytes) = srv.request(Method::HEAD, path, None, request.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(bytes.is_empty());
+    assert_eq!(head[header::CONTENT_LENGTH], encoded.len().to_string());
+
+    let tag = gzip[header::ETAG].to_str().unwrap();
+    for value in ["*", tag, &format!("\"other\", W/{tag}")] {
+        request.insert(header::IF_NONE_MATCH, value.parse().unwrap());
+        let (status, cached, bytes) = srv.request(Method::GET, path, None, request.clone()).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert!(bytes.is_empty());
+        assert_eq!(cached[header::ETAG], tag);
+        assert_eq!(cached[header::VARY], "Accept-Encoding");
+        assert_eq!(cached[header::CACHE_CONTROL], "no-cache");
+    }
+    request.insert(header::IF_MATCH, format!("W/{tag}").parse().unwrap());
+    assert_eq!(
+        srv.request(Method::GET, path, None, request.clone())
+            .await
+            .0,
+        StatusCode::PRECONDITION_FAILED
+    );
+
+    request.clear();
+    request.insert(header::ACCEPT_ENCODING, "*;q=0".parse().unwrap());
+    assert_eq!(
+        srv.request(Method::GET, path, None, request.clone())
+            .await
+            .0,
+        StatusCode::NOT_ACCEPTABLE
+    );
+    request.insert(header::ACCEPT_ENCODING, "gzip".parse().unwrap());
+    let (status, api, _) = srv
+        .request(Method::GET, "/api/v1/stats", None, request)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!api.contains_key(header::CONTENT_ENCODING));
+    assert!(!api.contains_key(header::ETAG));
+    for missing in [
+        "/assets/missing.js",
+        "/assets/docs.html",
+        "/assets/../index.html",
+    ] {
+        let status = srv.http_raw(Method::GET, missing, None, None).await.0;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
     srv.stop().await;
 }

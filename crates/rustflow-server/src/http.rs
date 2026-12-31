@@ -10,7 +10,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -40,10 +40,6 @@ use crate::metrics::MetricsRegistry;
 use crate::secrets::SecretCipher;
 use crate::work_hub::WorkNotifyHub;
 
-const EMBEDDED_UI_HTML: &str = include_str!("ui/index.html");
-const EMBEDDED_UI_CSS: &str = include_str!("ui/app.css");
-const EMBEDDED_UI_JS: &str = include_str!("ui/app.js");
-const EMBEDDED_DOCS_HTML: &str = include_str!("ui/docs.html");
 const SSE_BUFFER: usize = 128;
 const MAX_WEBHOOK_BODY_BYTES: usize = 256 * 1024;
 
@@ -272,11 +268,10 @@ pub(crate) fn error_response(err: RustflowError) -> Response {
 /// with Tonic's `Routes::into_axum_router()` on a single TCP port.
 pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
     let public_routes = Router::new()
-        .route("/", get(index_html))
-        .route("/docs", get(docs_html))
+        .route("/", get(crate::assets::serve))
+        .route("/docs", get(crate::assets::serve))
         .route("/openapi.json", get(openapi_json))
-        .route("/assets/app.css", get(ui_css))
-        .route("/assets/app.js", get(ui_js))
+        .route("/assets/{*path}", get(crate::assets::serve))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(prometheus_metrics))
@@ -400,43 +395,10 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
     public_routes.merge(protected_routes)
 }
 
-async fn index_html() -> Html<&'static str> {
-    Html(EMBEDDED_UI_HTML)
-}
-
-async fn docs_html() -> Html<&'static str> {
-    Html(EMBEDDED_DOCS_HTML)
-}
-
 async fn openapi_json() -> impl IntoResponse {
     (
         StatusCode::OK,
         Json(crate::openapi::openapi_document().clone()),
-    )
-}
-
-async fn ui_css() -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        EMBEDDED_UI_CSS,
-    )
-}
-
-async fn ui_js() -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            ),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        EMBEDDED_UI_JS,
     )
 }
 

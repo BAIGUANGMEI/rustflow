@@ -67,6 +67,7 @@ clap = { version = "4.6", features = ["derive", "env"] }
 
 # gRPC / HTTP / Protobuf
 axum = { version = "0.8", features = ["http1", "http2", "json", "tokio", "query", "tracing"] }
+flate2 = "1"
 http = "1.6"
 http-body-util = "0.1"
 hyper = { version = "1.13", features = ["client", "http1"] }
