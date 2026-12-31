@@ -221,12 +221,23 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setApiClientAuth(next);
       saveStoredAuth(next);
       authPromptedRef.current = false;
+      suppressAutoAuthRef.current = false;
+      setToasts([]);
       setLiveEvents([]);
       setSelectedEventId(null);
+      setCommandPaletteOpen(false);
+      setMetricsModalOpen(false);
+      setWebhookModalOpen(false);
+      setRunsPreset(null);
+      // Preserve a deep link when initially signing in to its workspace.
+      if (drawerRunIdRef.current && (auth.workspace !== next.workspace || auth.mode !== 'none')) {
+        setDrawerRunId(null);
+        window.history.replaceState(null, '', `#${route}`);
+      }
       setAuthVersion((v) => v + 1);
-      queryClient.removeQueries();
+      queryClient.clear();
     },
-    [queryClient]
+    [auth, queryClient, route]
   );
 
   useEffect(() => {
@@ -542,7 +553,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
-  return <WorkbenchContext.Provider value={value}>{children}</WorkbenchContext.Provider>;
+  // Query eviction alone leaves revealed values, form drafts and selected rows
+  // in component state. Give each connection a fresh set of view instances.
+  return <WorkbenchContext.Provider key={authVersion} value={value}>{children}</WorkbenchContext.Provider>;
 }
 
 export function useWorkbench(): WorkbenchContextValue {
