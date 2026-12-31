@@ -1,0 +1,10 @@
+target/
+crates/*/target/
+**/.venv/
+**/node_modules/
+.git/
+*.db*
+web/dist/
+website/
+docs/
+benchmarks/

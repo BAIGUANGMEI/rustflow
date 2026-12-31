@@ -120,6 +120,20 @@ fn build_openapi_spec() -> Value {
             "description": "Filter runs matching a canonical StateType value.",
             "schema": schema_ref("StateType")
         }),
+        json!({
+            "name": "state_types",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated list of StateType values to include.",
+            "schema": { "type": "string" }
+        }),
+        json!({
+            "name": "phase",
+            "in": "query",
+            "required": false,
+            "description": "Filter runs by lifecycle phase matching the Web UI (active, upcoming, or past).",
+            "schema": { "type": "string", "enum": ["active", "upcoming", "past"] }
+        }),
     ];
     flow_runs_params.extend(pagination_params());
 
@@ -163,6 +177,41 @@ fn build_openapi_spec() -> Value {
 
     let logs_params = vec![
         path_id_param("id", "Flow run UUID."),
+        json!({
+            "name": "task_run_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter logs belonging to a specific task run UUID.",
+            "schema": { "type": "string", "format": "uuid" }
+        }),
+        json!({
+            "name": "level",
+            "in": "query",
+            "required": false,
+            "description": "Filter logs by level (e.g. DEBUG, INFO, WARN, ERROR).",
+            "schema": { "type": "string" }
+        }),
+        json!({
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive substring search across log messages.",
+            "schema": { "type": "string" }
+        }),
+        json!({
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Include logs at or after this RFC 3339 timestamp.",
+            "schema": { "type": "string", "format": "date-time" }
+        }),
+        json!({
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "description": "Include logs at or before this RFC 3339 timestamp.",
+            "schema": { "type": "string", "format": "date-time" }
+        }),
         json!({
             "name": "limit",
             "in": "query",
@@ -444,10 +493,11 @@ fn build_paths(
                     json!({
                         "200": json_response("Flow run details", json!({
                             "type": "object",
-                            "required": ["flow_run", "task_runs"],
+                            "required": ["flow_run", "task_runs", "artifacts"],
                             "properties": {
                                 "flow_run": schema_ref("FlowRun"),
-                                "task_runs": { "type": "array", "items": schema_ref("TaskRun") }
+                                "task_runs": { "type": "array", "items": schema_ref("TaskRun") },
+                                "artifacts": { "type": "array", "items": schema_ref("Artifact") }
                             }
                         }))
                     }),
@@ -1899,7 +1949,8 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "id": { "type": "string", "format": "uuid" },
                 "work_pool_id": { "type": "string", "format": "uuid" },
                 "name": { "type": "string" },
-                "status": { "type": "string" },
+                "status": { "type": "string", "enum": ["online", "draining", "offline"] },
+                "session_id": { "type": ["string", "null"], "format": "uuid" },
                 "metadata": { "type": "object", "additionalProperties": true },
                 "last_heartbeat_at": { "type": "string", "format": "date-time" },
                 "created_at": { "type": "string", "format": "date-time" },
@@ -2057,6 +2108,27 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "enabled": { "type": "boolean", "default": true },
                 "trigger": schema_ref("TriggerSpec"),
                 "actions": { "type": "array", "items": schema_ref("ActionSpec") }
+            }
+        }),
+    );
+    map.insert(
+        "Artifact".to_string(),
+        json!({
+            "type": "object",
+            "required": ["id", "kind", "data", "created_at", "updated_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "key": { "type": ["string", "null"] },
+                "kind": {
+                    "type": "string",
+                    "enum": ["markdown", "table", "link", "progress", "json"]
+                },
+                "flow_run_id": { "type": ["string", "null"], "format": "uuid" },
+                "task_run_id": { "type": ["string", "null"], "format": "uuid" },
+                "description": { "type": ["string", "null"] },
+                "data": {},
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
             }
         }),
     );

@@ -80,6 +80,42 @@ jobs:
             rustflow-${{ env.RELEASE_VERSION }}-${{ matrix.target }}.tar.gz*
             rustflow-${{ env.RELEASE_VERSION }}-${{ matrix.target }}.zip*
 
+  build-python-wheel-linux:
+    name: Build Python SDK Wheel (x86_64-unknown-linux-gnu manylinux_2_28)
+    runs-on: ubuntu-latest
+    container:
+      image: quay.io/pypa/manylinux_2_28_x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "crates/rustflow-sdk-python -> target"
+      - name: Install maturin
+        shell: bash
+        run: /opt/python/cp312-cp312/bin/python -m pip install --upgrade pip maturin
+      - name: Build manylinux_2_28 wheel
+        working-directory: crates/rustflow-sdk-python
+        shell: bash
+        run: /opt/python/cp312-cp312/bin/maturin build --release --compatibility manylinux_2_28 --interpreter /opt/python/cp312-cp312/bin/python --out dist
+      - name: Smoke test wheel and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          /opt/python/cp312-cp312/bin/python -m venv .wheel-test
+          .wheel-test/bin/python -m pip install --no-deps crates/rustflow-sdk-python/dist/*.whl
+          .wheel-test/bin/python -c "import rustflow; assert 'flow' in rustflow.__all__; print(rustflow.__file__)"
+          cd crates/rustflow-sdk-python/dist
+          for whl in *.whl; do
+            sha256sum "$whl" > "${whl}.sha256"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheel-x86_64-unknown-linux-gnu
+          path: crates/rustflow-sdk-python/dist/*
+
   build-python-wheel:
     name: Build Python SDK Wheel (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -87,8 +123,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
           - os: windows-latest
@@ -129,10 +163,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m venv .wheel-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $whl = Get-ChildItem -Path crates\rustflow-sdk-python\dist -Filter "*.whl" | Select-Object -First 1
+          if ($null -eq $whl) { throw "No Python wheel found in crates/rustflow-sdk-python/dist" }
           .\.wheel-test\Scripts\python.exe -m pip install --no-deps $whl.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\.wheel-test\Scripts\python.exe -c "import rustflow; assert 'flow' in rustflow.__all__; print(rustflow.__file__)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem -Path crates\rustflow-sdk-python\dist -Filter "*.whl" | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)" | Out-File -Encoding ascii "$($_.FullName).sha256"
@@ -144,8 +184,8 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-cli, build-python-wheel]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-cli, build-python-wheel, build-python-wheel-linux]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

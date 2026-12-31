@@ -40,7 +40,7 @@ let exec = FlowRunner::run(
 | `rustflow db migrate [--config <path>]` | 执行数据库迁移并校验连通性 |
 | `rustflow db status [--config <path>]` | 检查数据库连通性（不执行迁移） |
 | `rustflow server start [--config] [--host] [--port] [--role all\|api\|background]` | 启动单端口 gRPC + HTTP/JSON + Web UI 服务 |
-| `rustflow worker start --pool <name> [--name] [--driver process\|docker\|kubernetes] [--max-concurrent]` | 启动指定驱动的 Worker |
+| `rustflow worker start --pool <name> [--name] [--workspace] [--driver process\|docker\|kubernetes] [--max-concurrent] [--drain-timeout-secs]` | 启动指定驱动的 Worker（省略 `--name` 时自动生成进程唯一名称） |
 | `rustflow version` | 打印版本与已启用的存储后端 |
 
 ### 控制面管理命令

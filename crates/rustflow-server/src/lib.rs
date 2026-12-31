@@ -68,6 +68,7 @@ pub struct ServerState {
     pub allow_private_webhooks: bool,
     pub scheduler_config: SchedulerConfig,
     pub reaper_config: ReaperConfig,
+    pub graceful_shutdown_timeout: std::time::Duration,
 }
 
 impl ServerState {
@@ -99,6 +100,7 @@ impl ServerState {
             allow_private_webhooks: false,
             scheduler_config: SchedulerConfig::default(),
             reaper_config: ReaperConfig::default(),
+            graceful_shutdown_timeout: std::time::Duration::from_secs(30),
         }
     }
 
@@ -176,6 +178,12 @@ impl ServerState {
     #[must_use]
     pub fn with_reaper_config(mut self, config: ReaperConfig) -> Self {
         self.reaper_config = config;
+        self
+    }
+
+    #[must_use]
+    pub fn with_graceful_shutdown_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.graceful_shutdown_timeout = timeout;
         self
     }
 
@@ -385,14 +393,32 @@ fn spawn_cancel_relay(
     })
 }
 
+async fn join_with_timeout(
+    handles: Vec<tokio::task::JoinHandle<()>>,
+    timeout: std::time::Duration,
+) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    for mut handle in handles {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            handle.abort();
+            continue;
+        }
+        if tokio::time::timeout(remaining, &mut handle).await.is_err() {
+            tracing::warn!(
+                "background task did not exit before graceful shutdown timeout; aborting"
+            );
+            handle.abort();
+        }
+    }
+}
+
 /// Runs only the background services (`SchedulerService`, `LeaseReaperService`, `AutomationEngine`)
 /// without binding an HTTP/gRPC listener (used for `--role background`).
 pub async fn run_background_only(state: ServerState, shutdown: CancellationToken) -> Result<()> {
     let handles = spawn_background_services(&state, &shutdown);
     shutdown.cancelled().await;
-    for handle in handles {
-        let _ = handle.await;
-    }
+    join_with_timeout(handles, state.graceful_shutdown_timeout).await;
     Ok(())
 }
 
@@ -403,6 +429,7 @@ pub async fn serve(
     state: ServerState,
     shutdown: CancellationToken,
 ) -> Result<()> {
+    let shutdown_timeout = state.graceful_shutdown_timeout;
     let mut bg_handles = Vec::new();
     if state.role.runs_background() && state.start_background_services {
         bg_handles.extend(spawn_background_services(&state, &shutdown));
@@ -416,14 +443,29 @@ pub async fn serve(
     }
 
     let router = build_router_with_shutdown(state, shutdown.child_token());
-    let serve_result = axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown.cancelled_owned())
-        .await
-        .map_err(|err| RustflowError::Internal(format!("server error: {err}")));
+    let serve_fut = std::future::IntoFuture::into_future(
+        axum::serve(listener, router).with_graceful_shutdown(shutdown.clone().cancelled_owned()),
+    );
+    tokio::pin!(serve_fut);
 
-    for handle in bg_handles {
-        let _ = handle.await;
-    }
+    let serve_result = tokio::select! {
+        res = &mut serve_fut => {
+            res.map_err(|err| RustflowError::Internal(format!("server error: {err}")))
+        }
+        () = shutdown.cancelled() => {
+            match tokio::time::timeout(shutdown_timeout, &mut serve_fut).await {
+                Ok(res) => res.map_err(|err| RustflowError::Internal(format!("server error: {err}"))),
+                Err(_) => {
+                    tracing::warn!(
+                        timeout_secs = shutdown_timeout.as_secs_f64(),
+                        "HTTP/gRPC graceful shutdown timed out; forcing exit"
+                    );
+                    Ok(())
+                }
+            }
+        }
+    };
 
+    join_with_timeout(bg_handles, shutdown_timeout).await;
     serve_result
 }

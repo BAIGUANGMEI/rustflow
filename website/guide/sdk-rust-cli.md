@@ -40,7 +40,7 @@ All management commands support `--api-url` (`RUSTFLOW_API_URL`, falls back to a
 | `rustflow db migrate [--config <path>]` | Run pending migrations and verify connectivity |
 | `rustflow db status [--config <path>]` | Check database connectivity without migrating |
 | `rustflow server start [--config] [--host] [--port] [--role all\|api\|background]` | Start single-port gRPC + HTTP/JSON + Web UI server |
-| `rustflow worker start --pool <name> [--name] [--driver process\|docker\|kubernetes] [--max-concurrent]` | Start worker consuming assignments from a work pool |
+| `rustflow worker start --pool <name> [--name] [--workspace] [--driver process\|docker\|kubernetes] [--max-concurrent] [--drain-timeout-secs]` | Start worker consuming assignments from a work pool (auto-generates unique `--name` if omitted) |
 | `rustflow version` | Print build version and supported backends |
 
 ### Control-Plane Management Subcommands

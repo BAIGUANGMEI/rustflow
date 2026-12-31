@@ -132,5 +132,11 @@ Scrape `GET /metrics` (`text/plain; version=0.0.4`):
   - Configure `interval_secs` (default `5`), `worker_stale_after_secs` (default `60`), `startup_grace_secs` (default `60`), `pending_timeout_secs` (default `120`), `orphan_pending_action` (default `requeue`), `orphan_running_action` (default `crash`), and `max_orphan_requeues` (default `3`).
   - Workers emit `draining` / `offline` heartbeats and are tracked by `session_id`, so restarted or offline worker orphans are safely requeued or marked `Crashed` without interrupting healthy workers during startup grace.
 - **Graceful Shutdown**:
-  - Send `SIGTERM` / `Ctrl+C` to stop accepting new connections, cancel open SSE and gRPC streams via the shared `CancellationToken`, and drain `SchedulerService`, `LeaseReaperService`, and `AutomationEngine`.
+  - Send `SIGTERM` / `Ctrl+C` to stop accepting new connections, cancel open SSE and gRPC streams via the shared `CancellationToken`, and drain `SchedulerService`, `LeaseReaperService`, and `AutomationEngine` (bounded by `server.graceful_shutdown_secs`, default `30`).
   - Workers accept `--drain-timeout-secs` (default `30`, env `RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS`) to let in-flight runs finish before cancelling them.
+  - Omit `--name` on `rustflow worker start` to auto-generate a unique per-process worker name when scaling multiple workers on the same host.
+
+## 6. Workspace Scoping Limitations
+
+- Workspace scoping (`X-Rustflow-Workspace` / `RUSTFLOW_WORKSPACE`) currently isolates **governance endpoints** (`GET/POST/DELETE /api/v1/auth/keys`, `/api/v1/workspaces`, and `/api/v1/audit-logs`) and prevents workspace-scoped admins from escalating to `*` or accessing other workspaces' keys/audit logs.
+- Operational tables (`flows`, `flow_runs`, `deployments`, `work_pools`, `variables`, `blocks`, `artifacts`, `automations`) remain shared within a single server instance. For hard tenant isolation, deploy separate server instances and databases per tenant.

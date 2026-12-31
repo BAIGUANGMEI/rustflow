@@ -708,21 +708,21 @@ enum WorkerCommands {
         #[arg(short, long)]
         pool: String,
 
-        /// Unique worker name within the work pool.
-        #[arg(short, long, default_value = "local-worker")]
-        name: String,
+        /// Unique worker name within the work pool (defaults to a random per-process name).
+        #[arg(short, long)]
+        name: Option<String>,
 
-        /// Control-plane gRPC endpoint URL.
-        #[arg(
-            long,
-            env = "RUSTFLOW_API_URL",
-            default_value = "http://127.0.0.1:4200"
-        )]
-        api_url: String,
+        /// Control-plane gRPC endpoint URL (falls back to active profile, then http://127.0.0.1:4200).
+        #[arg(long, env = "RUSTFLOW_API_URL")]
+        api_url: Option<String>,
 
-        /// Optional API key for Bearer authentication.
+        /// Optional API key for Bearer authentication (falls back to active profile).
         #[arg(long, env = "RUSTFLOW_API_KEY")]
         api_key: Option<String>,
+
+        /// Optional workspace header (`X-Rustflow-Workspace`, falls back to active profile).
+        #[arg(long, env = "RUSTFLOW_WORKSPACE")]
+        workspace: Option<String>,
 
         /// Maximum concurrent job executions.
         #[arg(long, default_value_t = 4)]
@@ -855,7 +855,7 @@ async fn set_deployment_paused_with_client(
         "parameter_schema": dep["parameter_schema"],
         "concurrency_limit": dep["concurrency_limit"],
         "collision_strategy": dep["collision_strategy"],
-        "misfire_policy": dep["misfire_policy"],
+        "misfire_policy": dep["misfire_policy"].as_str().unwrap_or("catch_up_latest"),
         "catchup_window_secs": dep["catchup_window_secs"],
         "late_run_expiration_secs": dep["late_run_expiration_secs"],
         "entrypoint": dep["entrypoint"],
@@ -1041,7 +1041,10 @@ async fn run() -> Result<()> {
                     .with_secret_key(cfg.server.secret_key.clone())
                     .with_allow_private_webhooks(cfg.server.allow_private_webhooks)
                     .with_scheduler_config(sched_cfg)
-                    .with_reaper_config(reaper_cfg);
+                    .with_reaper_config(reaper_cfg)
+                    .with_graceful_shutdown_timeout(std::time::Duration::from_secs(
+                        cfg.server.graceful_shutdown_secs.max(1),
+                    ));
 
                 let shutdown = CancellationToken::new();
                 let signal_token = shutdown.clone();
@@ -1089,6 +1092,7 @@ async fn run() -> Result<()> {
                 name,
                 api_url,
                 api_key,
+                workspace,
                 max_concurrent,
                 driver,
                 default_image,
@@ -1096,6 +1100,21 @@ async fn run() -> Result<()> {
                 drain_timeout_secs,
             } => {
                 init_tracing(&ObservabilityConfig::default());
+                let prof = profiles::active_profile();
+                let resolved_api_url = api_url
+                    .or_else(|| prof.as_ref().map(|p| p.api_url.clone()))
+                    .unwrap_or_else(|| "http://127.0.0.1:4200".to_string());
+                let resolved_api_key =
+                    api_key.or_else(|| prof.as_ref().and_then(|p| p.api_key.clone()));
+                let resolved_workspace =
+                    workspace.or_else(|| prof.as_ref().and_then(|p| p.workspace.clone()));
+                let resolved_name = name.unwrap_or_else(|| {
+                    let short = rustflow_core::WorkerId::new()
+                        .into_uuid()
+                        .simple()
+                        .to_string();
+                    format!("worker-{}", &short[..8])
+                });
                 let infra_driver: Arc<dyn InfraDriver> = match driver.as_str() {
                     "process" => Arc::new(ProcessDriver),
                     "docker" => {
@@ -1138,8 +1157,9 @@ async fn run() -> Result<()> {
                     }
                 };
 
-                let mut worker_cfg = WorkerConfig::new(api_url, pool, name)
-                    .with_api_key(api_key)
+                let mut worker_cfg = WorkerConfig::new(resolved_api_url, pool, resolved_name)
+                    .with_api_key(resolved_api_key)
+                    .with_workspace(resolved_workspace)
                     .with_drain_timeout(std::time::Duration::from_secs(drain_timeout_secs))
                     .with_retry_startup(true);
                 worker_cfg.max_concurrent = max_concurrent.max(1);
@@ -1921,6 +1941,9 @@ mod tests {
                             "parameter_schema": {},
                             "concurrency_limit": null,
                             "collision_strategy": "enqueue",
+                            "misfire_policy": "catch_up_all",
+                            "catchup_window_secs": 900,
+                            "late_run_expiration_secs": 1800,
                             "entrypoint": "flows/job.py:main",
                             "working_dir": "/app",
                             "pull_steps": [{ "kind": "set_working_directory", "directory": "flows" }],
@@ -1952,6 +1975,9 @@ mod tests {
 
         let posted: Value = serde_json::from_str(&captured_post.lock().await).expect("valid json");
         assert_eq!(posted["paused"], json!(true));
+        assert_eq!(posted["misfire_policy"], json!("catch_up_all"));
+        assert_eq!(posted["catchup_window_secs"], json!(900));
+        assert_eq!(posted["late_run_expiration_secs"], json!(1800));
         assert_eq!(posted["entrypoint"], json!("flows/job.py:main"));
         assert_eq!(posted["working_dir"], json!("/app"));
         assert_eq!(

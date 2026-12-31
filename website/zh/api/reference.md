@@ -10,7 +10,7 @@
 
 当配置任意静态凭据（`server.api_keys`、`server.scoped_keys`、`server.basic_auth`）或存在有效数据库 API Key 时，所有 `/api/v1/*` 与 gRPC 服务均要求认证（支持 `Authorization: Bearer <key>`、`x-api-key: <key>`、`Authorization: Basic <base64(user:pass)>` 或 SSE `?api_key=<key>`）。未配置凭据且无活跃 DB Key 时自动保持本地 open-admin 模式。
 
-角色矩阵：`viewer`（只读）、`operator`（读取 + 运维写入）、`admin`（完整权限，含 API Keys、Workspaces 与审计日志）。可通过 `X-Rustflow-Workspace: <name>` 指定工作空间。`/healthz`、`/readyz`、`/metrics`、`/openapi.json`、`/docs`、`/`、`/assets/*` 与 `/webhooks/{slug}` 无需认证即可访问。
+角色矩阵：`viewer`（只读）、`operator`（读取 + 运维写入）、`admin`（完整权限，含 API Keys、Workspaces 与审计日志）。`X-Rustflow-Workspace: <name>` 当前用于隔离治理接口（`auth/keys`、`workspaces` 与 `audit-logs`），业务数据表在同一服务实例内仍为共享存储。`/healthz`、`/readyz`、`/metrics`、`/openapi.json`、`/docs`、`/`、`/assets/*` 与 `/webhooks/{slug}` 无需认证即可访问。
 
 错误体统一为 `{ "error": "..." }`：
 
@@ -41,7 +41,7 @@
 | --- | --- | --- |
 | `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
 | `POST /api/v1/flows` | `{ namespace?, name, labels? }` | `200 { "flow": Flow }` |
-| `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
+| `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&state_types&phase&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
 | `GET /api/v1/flow-runs/{id}` | 路径参数 `id` | `200 { "flow_run": FlowRun, "task_runs": TaskRun[], "artifacts": Artifact[] }` |
 | `GET /api/v1/flow-runs/{id}/transitions` | 路径参数 `id` | `200 { "transitions": StateTransition[] }` |
 | `GET /api/v1/flow-runs/{id}/logs` | 路径参数 `id`，`?task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |

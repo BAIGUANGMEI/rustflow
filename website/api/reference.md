@@ -10,7 +10,7 @@
 
 When any static credential (`server.api_keys`, `server.scoped_keys`, `server.basic_auth`) or active database API key exists, all `/api/v1/*` routes and gRPC services require authentication via `Authorization: Bearer <key>`, `x-api-key: <key>`, `Authorization: Basic <base64(user:pass)>`, or `?api_key=<key>` (for browser SSE). Without configured credentials or active DB keys, the server stays in open-admin local mode.
 
-Role matrix: `viewer` (read-only), `operator` (read + operational writes), `admin` (full access including API keys, workspaces, and audit logs). Use `X-Rustflow-Workspace: <name>` to scope requests. `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, `/docs`, `/`, `/assets/*`, and `/webhooks/{slug}` remain accessible without a token.
+Role matrix: `viewer` (read-only), `operator` (read + operational writes), `admin` (full access including API keys, workspaces, and audit logs). Use `X-Rustflow-Workspace: <name>` to scope governance endpoints (`auth/keys`, `workspaces`, `audit-logs`); operational data tables remain shared per server instance. `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, `/docs`, `/`, `/assets/*`, and `/webhooks/{slug}` remain accessible without a token.
 
 Errors return `{ "error": "..." }` with standard HTTP mapping:
 
@@ -41,7 +41,7 @@ Errors return `{ "error": "..." }` with standard HTTP mapping:
 | --- | --- | --- |
 | `GET /api/v1/flows` | `?limit=50&offset=0` | `200 { "flows": Flow[] }` |
 | `POST /api/v1/flows` | `{ namespace?, name, labels? }` | `200 { "flow": Flow }` |
-| `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
+| `GET /api/v1/flow-runs` | `?flow_id&deployment_id&work_pool_id&work_queue_id&root_flow_run_id&state_type&state_types&phase&limit=50&offset=0` | `200 { "flow_runs": FlowRun[] }` |
 | `GET /api/v1/flow-runs/{id}` | Path `id` (UUID) | `200 { "flow_run": FlowRun, "task_runs": TaskRun[], "artifacts": Artifact[] }` |
 | `GET /api/v1/flow-runs/{id}/transitions` | Path `id` (UUID) | `200 { "transitions": StateTransition[] }` |
 | `GET /api/v1/flow-runs/{id}/logs` | Path `id` (UUID), `?task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
