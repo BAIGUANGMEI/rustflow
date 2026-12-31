@@ -319,6 +319,8 @@ def _http_json(
 def _infer_entrypoint(
     fn: Any, pull_steps: Optional[list[dict[str, Any]]] = None
 ) -> tuple[Optional[str], Optional[str]]:
+    if pull_steps is not None:
+        _validate_specs("pull_steps", pull_steps)
     unwrapped = inspect.unwrap(fn)
     qualname = getattr(unwrapped, "__qualname__", "")
     if not qualname or "<locals>" in qualname:
@@ -346,6 +348,15 @@ def _infer_entrypoint(
     return f"{path}:{qualname}", str(path.parent)
 
 
+def _validate_specs(field: str, specs: Any) -> None:
+    if not isinstance(specs, list):
+        raise RustflowError(f"{field} must be a list")
+    for i, spec in enumerate(specs):
+        kind = spec.get("kind") if isinstance(spec, dict) else None
+        if not isinstance(kind, str) or not kind.strip():
+            raise RustflowError(f"{field}[{i}] must be an object with a kind")
+
+
 def _normalize_schedules(
     *,
     cron: Optional[str],
@@ -354,19 +365,31 @@ def _normalize_schedules(
     schedules: Optional[list[dict[str, Any]]],
     timezone_name: str,
 ) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+    if schedules is not None:
+        _validate_specs("schedules", schedules)
     schedule_list: list[dict[str, Any]] = list(schedules) if schedules else []
     schedule: Optional[dict[str, Any]] = None
     if not schedule_list:
         if cron:
             schedule = {"kind": "cron", "expression": cron, "timezone": timezone_name}
         elif interval is not None:
-            schedule = {"kind": "interval", "seconds": int(interval), "anchor_time": None}
+            if isinstance(interval, str) and interval.strip().isdecimal():
+                interval = int(interval)
+            elif isinstance(interval, float) and interval.is_integer():
+                interval = int(interval)
+            schedule = {"kind": "interval", "seconds": interval, "anchor_time": None}
         elif rrule:
             schedule = {"kind": "rrule", "rrule": rrule, "timezone": timezone_name}
         if schedule is not None:
             schedule_list = [schedule]
     else:
         schedule = schedule_list[0]
+    for spec in schedule_list:
+        if spec["kind"] == "interval":
+            seconds = spec.get("seconds")
+            # Rust computes interval offsets as signed microseconds.
+            if type(seconds) is not int or not 1 <= seconds <= (2**63 - 1) // 1_000_000:
+                raise RustflowError("interval must be a positive whole number of seconds in range")
     return schedule, schedule_list
 
 
@@ -399,6 +422,29 @@ def _register_deployment(
     paused: bool,
     workspace: Optional[str] = None,
 ) -> tuple[dict[str, Any], Optional[str], Optional[str]]:
+    # Reject malformed options before the first write, including empty values
+    # that would otherwise be silently replaced with defaults.
+    if parameters is not None and not isinstance(parameters, dict):
+        raise RustflowError("parameters must be a JSON object")
+    if work_queue and not work_pool:
+        raise RustflowError("work_queue requires a work_pool")
+    if concurrency_limit is not None and (
+        type(concurrency_limit) is not int or not 1 <= concurrency_limit <= 2**63 - 1
+    ):
+        raise RustflowError("concurrency_limit must be a positive integer in range")
+    for field, seconds in (
+        ("catchup_window_secs", catchup_window_secs),
+        ("late_run_expiration_secs", late_run_expiration_secs),
+    ):
+        if seconds is not None and (type(seconds) is not int or not 0 <= seconds <= 365 * 86400 * 10):
+            raise RustflowError(f"{field} must be a whole number of seconds between 0 and 315360000")
+    schedule, schedule_list = _normalize_schedules(
+        cron=cron,
+        interval=interval,
+        rrule=rrule,
+        schedules=schedules,
+        timezone_name=timezone_name,
+    )
     _, flow_resp = _http_json(
         "POST",
         f"{endpoint}/api/v1/flows",
@@ -479,13 +525,6 @@ def _register_deployment(
                 )
                 work_queue_id = q_resp["work_queue"]["id"]
 
-    schedule, schedule_list = _normalize_schedules(
-        cron=cron,
-        interval=interval,
-        rrule=rrule,
-        schedules=schedules,
-        timezone_name=timezone_name,
-    )
     _, dep_resp = _http_json(
         "POST",
         f"{endpoint}/api/v1/deployments",
