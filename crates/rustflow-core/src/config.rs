@@ -373,23 +373,19 @@ impl RustflowConfig {
                 "server.api_keys entries must not be empty or whitespace".to_string(),
             ));
         }
-        if self
-            .server
-            .scoped_keys
-            .iter()
-            .any(|k| k.name.trim().is_empty() || k.key.trim().is_empty() || k.workspace.trim().is_empty())
-        {
+        if self.server.scoped_keys.iter().any(|k| {
+            k.name.trim().is_empty() || k.key.trim().is_empty() || k.workspace.trim().is_empty()
+        }) {
             return Err(RustflowError::Config(
                 "server.scoped_keys entries must have non-empty name, key, and workspace"
                     .to_string(),
             ));
         }
-        if self
-            .server
-            .basic_auth
-            .iter()
-            .any(|u| u.username.trim().is_empty() || u.password.trim().is_empty() || u.workspace.trim().is_empty())
-        {
+        if self.server.basic_auth.iter().any(|u| {
+            u.username.trim().is_empty()
+                || u.password.trim().is_empty()
+                || u.workspace.trim().is_empty()
+        }) {
             return Err(RustflowError::Config(
                 "server.basic_auth entries must have non-empty username, password, and workspace"
                     .to_string(),

@@ -150,8 +150,10 @@ impl SchedulerService {
                             let reason =
                                 "superseded by newer scheduled run (collision_strategy=cancel_old)"
                                     .to_string();
-                            let is_active =
-                                matches!(old_run.state_type, StateType::Pending | StateType::Running);
+                            let is_active = matches!(
+                                old_run.state_type,
+                                StateType::Pending | StateType::Running
+                            );
                             let target_state = if is_active {
                                 RunState::cancelling().with_message(&reason)
                             } else {
@@ -169,9 +171,7 @@ impl SchedulerService {
                                 .await
                             {
                                 Ok(_) => {
-                                    if is_active
-                                        && let Some(ref cb) = self.cancel_notifier
-                                    {
+                                    if is_active && let Some(ref cb) = self.cancel_notifier {
                                         cb(old_run.id, reason);
                                     }
                                 }
@@ -350,8 +350,8 @@ impl SchedulerService {
                             .map(|d| safe_window_duration(d.num_seconds())),
                     };
 
-                    let anchor_floor =
-                        dep.schedule_resumed_at.unwrap_or(dep.created_at) + Duration::microseconds(1);
+                    let anchor_floor = dep.schedule_resumed_at.unwrap_or(dep.created_at)
+                        + Duration::microseconds(1);
                     let mut catchup_from = now
                         .checked_sub_signed(effective_catchup_window)
                         .map_or(anchor_floor, |t| t.max(anchor_floor));
@@ -1571,7 +1571,10 @@ mod tests {
         }));
 
         // Lookahead creates the Scheduled run before due_at; real-world tick fires 2s AFTER due_at.
-        scheduler.tick(due_at - Duration::seconds(10)).await.unwrap();
+        scheduler
+            .tick(due_at - Duration::seconds(10))
+            .await
+            .unwrap();
         scheduler.tick(due_at + Duration::seconds(2)).await.unwrap();
         assert_eq!(
             storage

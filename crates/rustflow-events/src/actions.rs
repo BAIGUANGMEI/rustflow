@@ -871,10 +871,11 @@ mod tests {
 
         let cancels = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let cancels_cb = cancels.clone();
-        let exec =
-            DefaultActionExecutor::new(storage.clone()).with_cancel_handler(Arc::new(move |_, _| {
+        let exec = DefaultActionExecutor::new(storage.clone()).with_cancel_handler(Arc::new(
+            move |_, _| {
                 cancels_cb.fetch_add(1, Ordering::SeqCst);
-            }));
+            },
+        ));
         let ctx = sample_context();
 
         exec.execute(

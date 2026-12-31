@@ -1156,7 +1156,9 @@ async fn m11_auth_fail_closed_first_last_admin_strict_workspace_and_signal_clean
         })
         .await
         .unwrap();
-    let (st, _) = srv_expired.http_json(Method::GET, "/api/v1/flows", None).await;
+    let (st, _) = srv_expired
+        .http_json(Method::GET, "/api/v1/flows", None)
+        .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     srv_expired.stop().await;
 

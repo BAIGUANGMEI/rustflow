@@ -965,22 +965,28 @@ fn build_paths(
         }),
     );
     let ws_header_param = json!({ "$ref": "#/components/parameters/WorkspaceHeader" });
-    let limit_param = |default: u32| json!({
-        "name": "limit", "in": "query", "required": false,
-        "schema": { "type": "integer", "minimum": 1, "maximum": 1000, "default": default }
-    });
+    let limit_param = |default: u32| {
+        json!({
+            "name": "limit", "in": "query", "required": false,
+            "schema": { "type": "integer", "minimum": 1, "maximum": 1000, "default": default }
+        })
+    };
     let offset_param = json!({
         "name": "offset", "in": "query", "required": false,
         "schema": { "type": "integer", "minimum": 0, "default": 0 }
     });
-    let slug_param = |name: &str, desc: &str| json!({
-        "name": name, "in": "path", "required": true, "description": desc,
-        "schema": { "type": "string", "minLength": 1 }
-    });
-    let json_body = |schema: Value, example: Value| json!({
-        "required": true,
-        "content": { "application/json": { "schema": schema, "example": example } }
-    });
+    let slug_param = |name: &str, desc: &str| {
+        json!({
+            "name": name, "in": "path", "required": true, "description": desc,
+            "schema": { "type": "string", "minLength": 1 }
+        })
+    };
+    let json_body = |schema: Value, example: Value| {
+        json!({
+            "required": true,
+            "content": { "application/json": { "schema": schema, "example": example } }
+        })
+    };
     let ok_any = merge_responses(
         json!({ "200": json_response("OK", json!({ "type": "object", "additionalProperties": true })) }),
         std_errors.clone(),
