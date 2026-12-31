@@ -145,7 +145,8 @@ def _annotation_to_schema(ann: Any, defs: Optional[dict[str, Any]] = None) -> di
             return {"type": "object"}
     if origin is typing.Union or isinstance(ann, types.UnionType):
         variants = [_annotation_to_schema(a, defs) for a in typing.get_args(ann)]
-        variants = [v for v in variants if v]
+        # An empty schema is an unconstrained alternative. Dropping it would
+        # turn Any | None (or an unsupported type | None) into a null-only field.
         if len(variants) == 1:
             return variants[0]
         if len(variants) > 1:

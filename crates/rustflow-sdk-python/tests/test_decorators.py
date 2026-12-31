@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -47,6 +48,21 @@ def test_decorators_keep_positional_names():
 
     assert callable(named.submit)
     assert callable(sample.deploy)
+
+
+def test_nullable_any_does_not_restrict_deployment_to_null(rustflow_server):
+    from rustflow_test_support import http_json
+
+    @flow(name="passthrough", api_url=rustflow_server)
+    def sample(payload: Any | None = None):
+        return payload
+
+    dep = sample.deploy("passthrough", work_pool="any-pool", entrypoint="flows.py:sample")
+    url = f"{rustflow_server}/api/v1/deployments/{dep['id']}/run"
+    for payload in (None, "text", 0, {"nested": [False, 2]}):
+        status, resp = http_json("POST", url, {"parameters": {"payload": payload}})
+        assert status == 201
+        assert resp["flow_run"]["parameters"]["payload"] == payload
 
 
 def test_nullable_parameters_are_required_unless_the_signature_has_a_default(rustflow_server):
