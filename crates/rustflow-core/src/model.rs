@@ -446,6 +446,31 @@ impl UpsertDeployment {
         }
     }
 
+    /// Validate both storage backends' deployment invariants before any write.
+    pub fn validate(&self) -> Result<()> {
+        if self.concurrency_limit.is_some_and(|n| n < 1) {
+            return Err(RustflowError::InvalidInput(
+                "deployment concurrency_limit must be >= 1".to_string(),
+            ));
+        }
+        for (field, value) in [
+            ("catchup_window_secs", self.catchup_window_secs),
+            ("late_run_expiration_secs", self.late_run_expiration_secs),
+        ] {
+            if value.is_some_and(|n| !(0..=MAX_SCHEDULE_WINDOW_SECS).contains(&n)) {
+                return Err(RustflowError::InvalidInput(format!(
+                    "deployment {field} must be within 0..={MAX_SCHEDULE_WINDOW_SECS}"
+                )));
+            }
+        }
+        // Only scheduled runs must be executable without caller-supplied overrides.
+        // Paused deployments can be saved as drafts until their next activation.
+        if !self.paused && (self.schedule.is_some() || !self.schedules.is_empty()) {
+            crate::validate_parameters(&self.parameter_schema, &self.parameters)?;
+        }
+        Ok(())
+    }
+
     /// Returns normalized schedules list, preferring `schedules` and falling back to `schedule`.
     #[must_use]
     pub fn normalized_schedules(&self) -> Vec<Schedule> {

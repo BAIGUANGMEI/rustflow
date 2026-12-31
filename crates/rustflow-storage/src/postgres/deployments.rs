@@ -73,30 +73,7 @@ const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name
 #[async_trait]
 impl DeploymentRepo for PostgresStorage {
     async fn upsert_deployment(&self, cmd: UpsertDeployment) -> Result<Deployment> {
-        if cmd.concurrency_limit.is_some_and(|n| n < 1) {
-            return Err(RustflowError::InvalidInput(
-                "deployment concurrency_limit must be >= 1".to_string(),
-            ));
-        }
-        if cmd
-            .catchup_window_secs
-            .is_some_and(|n| !(0..=rustflow_core::MAX_SCHEDULE_WINDOW_SECS).contains(&n))
-        {
-            return Err(RustflowError::InvalidInput(format!(
-                "deployment catchup_window_secs must be within 0..={}",
-                rustflow_core::MAX_SCHEDULE_WINDOW_SECS
-            )));
-        }
-        if cmd
-            .late_run_expiration_secs
-            .is_some_and(|n| !(0..=rustflow_core::MAX_SCHEDULE_WINDOW_SECS).contains(&n))
-        {
-            return Err(RustflowError::InvalidInput(format!(
-                "deployment late_run_expiration_secs must be within 0..={}",
-                rustflow_core::MAX_SCHEDULE_WINDOW_SECS
-            )));
-        }
-
+        cmd.validate()?;
         let mut work_pool_id = cmd.work_pool_id;
         if let Some(queue_id) = cmd.work_queue_id {
             let row = sqlx::query("SELECT work_pool_id FROM work_queues WHERE id = $1")

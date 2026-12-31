@@ -302,6 +302,37 @@ async fn work_queues_priority_pause_and_cap_enforced_over_http_and_grpc() {
 }
 
 #[tokio::test]
+async fn only_active_schedules_need_complete_default_parameters() {
+    let srv = M6TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m6", "defaults"))
+        .await
+        .unwrap();
+    let mut body = json!({
+        "flow_id": flow.id,
+        "name": "with-required-input",
+        "parameter_schema": {"type": "object", "required": ["region"]},
+        "parameters": {}
+    });
+    let path = "/api/v1/deployments";
+    let (st, _) = srv.http_json(Method::POST, path, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::OK);
+    body["schedule"] = json!({"kind": "interval", "seconds": 3600});
+    body["paused"] = json!(true);
+    let (st, _) = srv.http_json(Method::POST, path, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::OK);
+    body["paused"] = json!(false);
+    let (st, invalid) = srv.http_json(Method::POST, path, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(invalid["error"].as_str().unwrap().contains("region"));
+    body["parameters"] = json!({"region": "eu"});
+    let (st, _) = srv.http_json(Method::POST, path, Some(body)).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn server_side_parameter_schema_validation_and_merging_on_trigger_and_backfill() {
     let srv = M6TestServer::start().await;
     let flow = srv

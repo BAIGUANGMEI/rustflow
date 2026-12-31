@@ -1114,6 +1114,23 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
         seconds: 300,
         anchor_time: None,
     };
+    // Automatic runs cannot supply missing defaults. A rejected update must
+    // leave the last valid deployment and version in place.
+    let invalid = UpsertDeployment {
+        schedules: vec![interval_schedule.clone()],
+        parameter_schema: json!({"required": ["mode"]}),
+        ..UpsertDeployment::new(flow.id, "hourly")
+    };
+    let error = backend
+        .deployments()
+        .upsert_deployment(invalid)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("mode"), "{error}");
+    let preserved = backend.deployments().get_deployment(dep1.id).await.unwrap();
+    assert_eq!(preserved.version, dep1.version);
+    assert_eq!(preserved.parameters, dep1.parameters);
+
     let dep1_updated = backend
         .deployments()
         .upsert_deployment(UpsertDeployment {
