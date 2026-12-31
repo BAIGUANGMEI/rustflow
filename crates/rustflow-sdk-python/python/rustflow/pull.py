@@ -28,6 +28,7 @@ MAX_ARCHIVE_DOWNLOAD_BYTES = 100 * 1024 * 1024
 MAX_ARCHIVE_EXTRACTED_BYTES = 512 * 1024 * 1024
 MAX_ARCHIVE_FILES = 10_000
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
+_ARCHIVE_SPOOL_BYTES = 4 * 1024 * 1024
 
 
 def _download_limits(step: dict[str, Any]) -> tuple[int, int]:
@@ -352,7 +353,7 @@ def _atomic_output(target: Path) -> Iterator[BinaryIO]:
 
 
 def _safe_extract_zip(
-    data: bytes,
+    data: bytes | BinaryIO,
     target_dir: Path,
     *,
     max_files: int = MAX_ARCHIVE_FILES,
@@ -361,7 +362,8 @@ def _safe_extract_zip(
     target_resolved = target_dir.resolve()
     target_resolved.mkdir(parents=True, exist_ok=True)
     total_bytes = 0
-    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+    stream = io.BytesIO(data) if isinstance(data, bytes) else data
+    with zipfile.ZipFile(stream) as zf:
         members = zf.infolist()
         if len(members) > max_files:
             raise RustflowError(
@@ -398,7 +400,7 @@ def _safe_extract_zip(
 
 
 def _safe_extract_tar(
-    data: bytes,
+    data: bytes | BinaryIO,
     target_dir: Path,
     *,
     max_files: int = MAX_ARCHIVE_FILES,
@@ -408,7 +410,8 @@ def _safe_extract_tar(
     target_resolved.mkdir(parents=True, exist_ok=True)
     total_bytes = 0
     file_count = 0
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
+    stream = io.BytesIO(data) if isinstance(data, bytes) else data
+    with tarfile.open(fileobj=stream, mode="r:*") as tf:
         for member in tf:
             file_count += 1
             if file_count > max_files:
@@ -451,24 +454,17 @@ def _safe_extract_tar(
                     out.write(chunk)
 
 
-def _extract_archive_bytes(data: bytes, hint: str, target_dir: Path, *, max_files: int) -> bool:
-    path_low = urllib.parse.urlparse(hint).path.lower()
-    if path_low.endswith(".zip"):
-        _safe_extract_zip(data, target_dir, max_files=max_files)
-        return True
-    if path_low.endswith((".tar.gz", ".tgz", ".tar")):
-        _safe_extract_tar(data, target_dir, max_files=max_files)
-        return True
-    if zipfile.is_zipfile(io.BytesIO(data)):
-        _safe_extract_zip(data, target_dir, max_files=max_files)
-        return True
+def _extract_archive(stream: BinaryIO, hint: str, target_dir: Path, *, max_files: int) -> None:
+    path = urllib.parse.urlparse(hint).path.lower()
+    is_tar = path.endswith((".tar.gz", ".tgz", ".tar"))
+    is_zip = path.endswith(".zip") or (not is_tar and zipfile.is_zipfile(stream))
+    # Downloads and format detection can both leave a seekable stream at EOF.
+    stream.seek(0)
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*"):
-            pass
-    except (tarfile.TarError, EOFError, OSError):
-        return False
-    _safe_extract_tar(data, target_dir, max_files=max_files)
-    return True
+        extract = _safe_extract_zip if is_zip else _safe_extract_tar
+        extract(stream, target_dir, max_files=max_files)
+    except (zipfile.BadZipFile, tarfile.TarError, EOFError) as exc:
+        raise RustflowError("invalid or unsupported archive format (expected ZIP or TAR)") from exc
 
 
 def _load_secret_value(
@@ -631,26 +627,17 @@ def _exec_http_archive(
         handlers.append(_PinnedHTTPHandler(allow_private=False))
         handlers.append(_PinnedHTTPSHandler(allow_private=False))
     opener = urllib.request.build_opener(*handlers)
-    buf = bytearray()
-    try:
-        with opener.open(req, timeout=120) as resp:
-            while True:
-                chunk = resp.read(min(_DOWNLOAD_CHUNK_BYTES, max_download_bytes - len(buf) + 1))
-                if not chunk:
-                    break
-                buf.extend(chunk)
-                if len(buf) > max_download_bytes:
-                    raise RustflowError(
-                        f"http_archive download exceeds maximum size ({max_download_bytes} bytes)"
-                    )
-    except urllib.error.HTTPError as exc:
-        msg = f"HTTP {exc.code} fetching archive {url}"
-        if secret:
-            msg = msg.replace(secret, "***")
-        raise RustflowError(msg) from exc
+    with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as archive:
+        try:
+            with opener.open(req, timeout=120) as resp:
+                _copy_download(resp, archive, max_download_bytes, "http_archive download")
+        except urllib.error.HTTPError as exc:
+            msg = f"HTTP {exc.code} fetching archive {url}"
+            if secret:
+                msg = msg.replace(secret, "***")
+            raise RustflowError(msg) from exc
 
-    if not _extract_archive_bytes(bytes(buf), url, dest, max_files=max_files):
-        raise RustflowError(f"unsupported archive format for {url!r} (expected .zip or .tar.gz/.tgz)")
+        _extract_archive(archive, url, dest, max_files=max_files)
     return dest
 
 
@@ -712,26 +699,13 @@ def _exec_s3_pull(
     dest = _resolve_within(root, directory) if directory else cwd
     dest.mkdir(parents=True, exist_ok=True)
 
-    def _read_body_capped(body: Any, remaining_budget: int, label: str) -> bytes:
-        buf = bytearray()
-        with closing(body):
-            while True:
-                chunk = body.read(min(_DOWNLOAD_CHUNK_BYTES, remaining_budget - len(buf) + 1))
-                if not chunk:
-                    break
-                buf.extend(chunk)
-                if len(buf) > remaining_budget:
-                    raise RustflowError(
-                        f"s3_pull {label} exceeds maximum size ({remaining_budget} bytes)"
-                    )
-        return bytes(buf)
-
     # Single archive object key vs prefix sync.
     if prefix.lower().endswith((".zip", ".tar.gz", ".tgz", ".tar")):
-        obj = client.get_object(Bucket=bucket_name, Key=prefix)
-        data = _read_body_capped(obj["Body"], max_download_bytes, f"object {prefix!r}")
-        if not _extract_archive_bytes(data, prefix, dest, max_files=max_files):
-            raise RustflowError(f"unsupported archive format for s3 key {prefix!r}")
+        with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as archive:
+            obj = client.get_object(Bucket=bucket_name, Key=prefix)
+            with closing(obj["Body"]) as body:
+                _copy_download(body, archive, max_download_bytes, f"s3_pull object {prefix!r}")
+            _extract_archive(archive, prefix, dest, max_files=max_files)
         return dest
 
     clean_prefix = prefix.lstrip("/")

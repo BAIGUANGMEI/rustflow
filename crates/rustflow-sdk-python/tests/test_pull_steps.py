@@ -253,3 +253,51 @@ def test_replacement_failure_keeps_existing_file_and_removes_staging_file(tmp_pa
         )
     assert target.read_bytes() == b"old"
     assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("format", ["zip", "tar", "invalid"])
+@pytest.mark.parametrize("kind", ["s3_pull", "http_archive"])
+def test_large_archives_spill_and_close_on_success_or_error(format, kind, tmp_path, monkeypatch):
+    import tempfile
+
+    if format == "zip":
+        payload = _zip(job=b"source")
+    elif format == "tar":
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+            member = tarfile.TarInfo("job")
+            member.size = 6
+            archive.addfile(member, io.BytesIO(b"source"))
+        payload = buf.getvalue()
+    else:
+        payload = b"not an archive" * 100
+
+    client = S3({"app.zip" if format == "zip" else "app.tgz": payload})
+    if kind == "http_archive":
+        class Opener:
+            def open(self, *args, **kwargs):
+                return io.BytesIO(payload)
+
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *args: Opener())
+        # A signed URL may have no extension. Format detection must rewind the stream.
+        step = http_archive_step("https://example.org/download?id=1", allow_private_network=True)
+    else:
+        step = s3_pull_step(bucket="b", prefix=next(iter(client.objects)))
+
+    files = []
+    create = tempfile.TemporaryFile
+
+    def record_tempfile(*args, **kwargs):
+        files.append(create(*args, **kwargs))
+        return files[-1]
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", record_tempfile)
+    monkeypatch.setattr("rustflow.pull._ARCHIVE_SPOOL_BYTES", 32)
+    if format == "invalid":
+        with pytest.raises(RustflowError, match="archive format"):
+            execute_pull_steps([step], base_dir=tmp_path, s3_client=client)
+    else:
+        execute_pull_steps([step], base_dir=tmp_path, s3_client=client)
+        assert (tmp_path / "job").read_bytes() == b"source"
+    assert files and all(f.closed for f in files)
+    assert all(body.closed for body in client.bodies)
