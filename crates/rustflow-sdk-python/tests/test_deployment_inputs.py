@@ -11,6 +11,8 @@ from rustflow import decorators
     ("options", "field"),
     [
         ({"parameters": []}, "parameters"),
+        ({"work_queue": "  "}, "work_queue"),
+        ({"work_queue": 123}, "work_queue"),
         ({"pull_steps": {}}, "pull_steps"),
         ({"pull_steps": [None]}, "pull_steps"),
         ({"pull_steps": [{}]}, "pull_steps"),

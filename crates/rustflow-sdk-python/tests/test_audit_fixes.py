@@ -448,7 +448,8 @@ def test_task_cancel_passes_json_object_and_not_none(rustflow_server: str) -> No
     assert cancelled_calls == ["{}", "{}"]
 
 
-def test_register_deployment_preserves_existing_work_queue_settings(rustflow_server: str) -> None:
+@pytest.mark.parametrize("queue_name", ["critical", "  critical\t"])
+def test_register_deployment_preserves_existing_work_queue_settings(rustflow_server: str, queue_name: str) -> None:
     from rustflow.decorators import _register_deployment
 
     _, pool_resp = _http_json(
@@ -480,7 +481,7 @@ def test_register_deployment_preserves_existing_work_queue_settings(rustflow_ser
         work_pool="preserve-q-pool",
         work_pool_type="process",
         image=None,
-        work_queue="critical",
+        work_queue=queue_name,
         concurrency_limit=None,
         collision_strategy="enqueue",
         entrypoint="flow.py:fn",
@@ -492,6 +493,7 @@ def test_register_deployment_preserves_existing_work_queue_settings(rustflow_ser
 
     _, queues_after = _http_json("GET", f"{rustflow_server}/api/v1/work-pools/{pool_id}/queues")
     q_after = next(q for q in queues_after["work_queues"] if q["id"] == orig_q_id)
+    assert q_after == q_resp["work_queue"]
     assert q_after["priority"] == 7
     assert q_after["concurrency_limit"] == 3
     assert q_after["paused"] is True

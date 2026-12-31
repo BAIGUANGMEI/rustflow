@@ -426,8 +426,14 @@ def _register_deployment(
     # that would otherwise be silently replaced with defaults.
     if parameters is not None and not isinstance(parameters, dict):
         raise RustflowError("parameters must be a JSON object")
-    if work_queue and not work_pool:
-        raise RustflowError("work_queue requires a work_pool")
+    if work_queue is not None:
+        if not isinstance(work_queue, str) or not work_queue.strip():
+            raise RustflowError("work_queue must be a non-empty name")
+        # Storage trims queue names on insert. Match that key during lookup
+        # so a padded name cannot reset a paused queue to the SDK defaults.
+        work_queue = work_queue.strip()
+        if not work_pool:
+            raise RustflowError("work_queue requires a work_pool")
     if concurrency_limit is not None and (
         type(concurrency_limit) is not int or not 1 <= concurrency_limit <= 2**63 - 1
     ):
