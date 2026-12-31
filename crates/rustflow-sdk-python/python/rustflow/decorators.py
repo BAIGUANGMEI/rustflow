@@ -1310,6 +1310,13 @@ class _TaskExecution:
             raise
 
 
+def _validate_delay(name: str, seconds: float, bits: int = 64) -> None:
+    """Check the millisecond wire range before a task can enter Running."""
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or not -(1 << bits) < seconds * 1000 < (1 << bits)):
+        raise ValueError(f"{name} must be a finite number of seconds in the supported range")
+
+
 def task(
     name: Optional[str] = None,
     retries: int = 0,
@@ -1323,6 +1330,18 @@ def task(
     concurrency_retry_after_seconds: float = 0.05,
 ) -> Callable[[F], F]:
     """Marks a sync or async Python function as an orchestrated rustflow task."""
+
+    # Attempts include the initial run and must fit in the server's signed i32.
+    # Keep the existing lower-bound clamping for finite numeric inputs.
+    if isinstance(retries, bool) or not isinstance(retries, int) or retries > 2_147_483_646:
+        raise ValueError("retries must be an integer no greater than 2147483646")
+    _validate_delay("retry_delay_seconds", retry_delay_seconds)
+    if concurrency_tag:
+        if (isinstance(concurrency_slots, bool) or not isinstance(concurrency_slots, int)
+                or concurrency_slots >= 1 << 63):
+            raise ValueError("concurrency_slots must be an integer no greater than 9223372036854775807")
+        _validate_delay("concurrency_ttl_seconds", concurrency_ttl_seconds, bits=63)
+        _validate_delay("concurrency_retry_after_seconds", concurrency_retry_after_seconds)
 
     def decorator(fn: F) -> F:
         task_name = name or fn.__name__
