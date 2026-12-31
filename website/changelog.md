@@ -2,6 +2,21 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.3.0] — 2026-12-31
+
+### Deployment downloads
+- HTTP and S3 steps now store and enforce optional `max_bytes` and `max_files`. Use positive integers up to 104,857,600 bytes and 10,000 entries per step. Omit either limit for its maximum. Archive directories count as entries, S3 prefix totals span pages, and extraction has a separate 512 MiB ceiling.
+- The API and Python SDK reject incomplete sources before saving a deployment. When custom limits are set, Python checks `GET /openapi.json` before writing and verifies the returned settings. Make that public endpoint available through reverse proxies. Private HTTP access requires worker configuration. `allow_private_network=True` is for local execution only.
+- S3 sync streams downloads to disk, closes response bodies and SDK-owned clients, and stops on missing or repeated pagination tokens. HTTP and S3 archives over 4 MiB use temporary disk space. Each file is replaced only after it is written successfully. Direct callers can still see earlier completed files if a later file fails.
+
+### Workbench
+- Both pull editors validate the source and limits. Recover the last valid list after a JSON error. Block suggestions use the expected type and exact stored name. Review earlier selections that included an extra type prefix.
+- Notification timers are cancelled on dismissal, eviction, workspace changes and unmount.
+
+### Upgrade
+- Upgrade all servers, then the Python SDK on registration hosts and workers. Restart workers and long-running processes. Register affected deployments again and verify saved limits. Old servers discarded the fields and old runners may ignore them. No new database migration since v0.2.5.
+- In Rust, add `max_bytes: None, max_files: None` to existing `PullStep::HttpArchive` and `PullStep::S3Pull` constructors. Use `..` in matches where the new fields are unused. Existing serialized steps remain readable.
+
 ## [0.2.5] — 2026-12-31
 
 ### Work pools and queues
