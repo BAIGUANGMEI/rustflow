@@ -140,6 +140,39 @@ fn encode_basic(user: &str, pass: &str) -> String {
 }
 
 #[tokio::test]
+async fn schedule_preview_honors_existing_anchors_and_expired_rrules() {
+    let srv = M10TestServer::start(Vec::new()).await;
+    let preview = |body| srv.http_raw(Method::POST, "/api/v1/schedules/preview", Some(body), None);
+    let start = rustflow_core::now_utc() + chrono::Duration::hours(2);
+    let explicit = start + chrono::Duration::minutes(1);
+    let (status, _, raw) = preview(json!({
+        "default_anchor": start, "count": 3,
+        "schedules": [
+            {"kind":"interval","seconds":3600},
+            {"kind":"interval","seconds":3600,"anchor_time": explicit}
+        ]
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    let body: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        body["occurrences"],
+        json!([start, explicit, start + chrono::Duration::hours(1)])
+    );
+    let (status, _, raw) = preview(json!({
+        "default_anchor": "2020-01-01T00:00:00Z",
+        "schedules": [{"kind":"rrule","rrule":"FREQ=MINUTELY;COUNT=2","timezone":"UTC"}]
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&raw).unwrap()["occurrences"],
+        json!([])
+    );
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn m10_upcoming_deployments_and_schedule_preview() {
     let srv = M10TestServer::start(Vec::new()).await;
 

@@ -65,7 +65,7 @@ Canonical `StateType` values: `scheduled`, `pending`, `running`, `paused`, `awai
 | `DELETE /api/v1/deployments/{id}` | Path `id` (UUID) | `200 { "deleted": boolean }` |
 | `POST /api/v1/deployments/{id}/run` | Optional `{ parameters?, name? }` (merged & schema-validated) | `201 { "flow_run": FlowRun }` |
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |
-| `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], count?: 5, horizon_hours?: 720 }` | `200 { "occurrences": string[] }` (`400` on invalid cron/rrule) |
+| `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], default_anchor?: string, count?: 5, horizon_hours?: 720 }` | `200 { "occurrences": string[] }` (`400` on invalid cron/rrule) |
 
 ### Work Pools, Work Queues, Workers & Concurrency
 

@@ -795,7 +795,12 @@ fn build_paths(
                                 "type": "object",
                                 "required": ["schedules"],
                                 "properties": {
-                                    "schedules": { "type": "array", "items": { "type": "object" } },
+                                    "schedules": { "type": "array", "maxItems": 32, "items": schema_ref("Schedule") },
+                                    "default_anchor": {
+                                        "type": ["string", "null"],
+                                        "format": "date-time",
+                                        "description": "Use the existing deployment creation time for schedules without anchor_time or DTSTART. Defaults to the current time."
+                                    },
                                     "count": { "type": "integer", "minimum": 1, "maximum": 25, "default": 5 },
                                     "horizon_hours": { "type": "integer", "minimum": 1, "maximum": 8760, "default": 720 }
                                 }

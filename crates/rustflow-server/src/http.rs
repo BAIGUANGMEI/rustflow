@@ -191,6 +191,7 @@ struct UpcomingDeploymentsQuery {
 struct PreviewSchedulesRequest {
     #[serde(default)]
     schedules: Vec<Schedule>,
+    default_anchor: Option<DateTime<Utc>>,
     count: Option<usize>,
     horizon_hours: Option<u64>,
 }
@@ -1422,9 +1423,10 @@ async fn preview_schedules(Json(req): Json<PreviewSchedulesRequest>) -> Response
 
     let now = now_utc();
     let end = now + chrono::Duration::hours(horizon_hours as i64);
+    let anchor = req.default_anchor.unwrap_or(now);
     let mut merged = std::collections::BTreeSet::new();
     for schedule in &req.schedules {
-        match upcoming_occurrences_anchored(schedule, now, end, count, Some(now)) {
+        match upcoming_occurrences_anchored(schedule, now, end, count, Some(anchor)) {
             Ok(occ) => {
                 for ts in occ {
                     merged.insert(ts);

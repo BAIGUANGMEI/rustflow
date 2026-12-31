@@ -65,7 +65,7 @@ gRPC 客户端可省略 `UpsertFlow.labels_json` 或将其设为空字符串。�
 | `DELETE /api/v1/deployments/{id}` | 路径参数 `id` | `200 { "deleted": boolean }` |
 | `POST /api/v1/deployments/{id}/run` | 可选 `{ parameters?, name? }`（合并并执行 Schema 校验） | `201 { "flow_run": FlowRun }` |
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |
-| `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], count?: 5, horizon_hours?: 720 }` | `200 { "occurrences": string[] }`（表达式非法返回 `400`） |
+| `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], default_anchor?: string, count?: 5, horizon_hours?: 720 }` | `200 { "occurrences": string[] }`（表达式非法返回 `400`） |
 
 ### WorkPool、WorkQueue、Worker 与并发限额
 
