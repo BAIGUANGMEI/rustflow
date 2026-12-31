@@ -79,6 +79,28 @@ function stepMeta(kind: PullStep['kind'], t: (k: 'pull.gitClone' | 'pull.s3Pull'
   return { label: t('pull.setCwd'), icon: Folder, color: 'var(--ok)' };
 }
 
+function PullTextField({ label, value, placeholder, list, wide, onChange }: {
+  label: string;
+  value?: string | null;
+  placeholder?: string;
+  list?: string;
+  wide?: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className={`block text-[11px] text-[var(--text-muted)]${wide ? ' sm:col-span-2' : ''}`}>
+      {label}
+      <input
+        className="rf-input font-mono-code"
+        list={list}
+        value={value ?? ''}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </label>
+  );
+}
+
 export function PullStepsBuilder({
   steps,
   onChange,
@@ -174,7 +196,7 @@ export function PullStepsBuilder({
         </div>
         <SegmentedControl
           size="xs"
-          ariaLabel="Pull steps editor mode"
+          ariaLabel={t('pull.editorMode')}
           value={mode}
           onChange={(next) => {
             if (next === 'visual' && jsonErr) return;
@@ -194,7 +216,7 @@ export function PullStepsBuilder({
             value={rawJson}
             onChange={(e) => handleJsonChange(e.target.value)}
             className="rf-input font-mono-code text-[11.5px]"
-            aria-label="Pull steps JSON"
+            aria-label={t('pull.rawJson')}
           />
           {jsonErr && (
             <button type="button" className="rf-btn rf-btn-ghost rf-btn-xs self-start" onClick={() => {
@@ -232,8 +254,8 @@ export function PullStepsBuilder({
                       type="button"
                       disabled={idx === 0}
                       onClick={() => moveStep(idx, -1)}
-                      aria-label="Move up"
-                      title="Move up"
+                      aria-label={t('pull.up')}
+                      title={t('pull.up')}
                       className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
                     >
                       <ArrowUp className="h-3 w-3" />
@@ -242,8 +264,8 @@ export function PullStepsBuilder({
                       type="button"
                       disabled={idx === steps.length - 1}
                       onClick={() => moveStep(idx, 1)}
-                      aria-label="Move down"
-                      title="Move down"
+                      aria-label={t('pull.down')}
+                      title={t('pull.down')}
                       className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
                     >
                       <ArrowDown className="h-3 w-3" />
@@ -251,8 +273,8 @@ export function PullStepsBuilder({
                     <button
                       type="button"
                       onClick={() => removeStep(idx)}
-                      aria-label="Remove step"
-                      title="Remove step"
+                      aria-label={t('pull.remove')}
+                      title={t('pull.remove')}
                       className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -260,144 +282,49 @@ export function PullStepsBuilder({
                   </div>
                 </div>
 
-                {step.kind === 'git_clone' && (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div className="sm:col-span-2">
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.repository')}</label>
-                      <input
-                        className="rf-input font-mono-code"
-                        value={step.repository}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {step.kind === 'git_clone' && (
+                    <>
+                      <PullTextField wide label={t('pull.repository')} value={step.repository}
                         placeholder="https://github.com/org/repo.git"
-                        onChange={(e) => updateStep(idx, { repository: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.branch')}</label>
-                      <input
-                        className="rf-input font-mono-code"
-                        value={step.branch ?? ''}
-                        placeholder="main"
-                        onChange={(e) => updateStep(idx, { branch: e.target.value || null })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.commit')}</label>
-                      <input
-                        className="rf-input font-mono-code"
-                        value={step.commit ?? ''}
-                        placeholder="optional sha"
-                        onChange={(e) => updateStep(idx, { commit: e.target.value || null })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.directory')}</label>
-                      <input
-                        className="rf-input font-mono-code"
-                        value={step.directory ?? ''}
-                        placeholder="optional subdir"
-                        onChange={(e) => updateStep(idx, { directory: e.target.value || null })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.credentialsBlock')}</label>
-                      <input
-                        list={`${blockList}-secret-credential`}
-                        aria-label={t('pull.credentialsBlock')}
-                        className="rf-input font-mono-code"
-                        value={step.credentials_block ?? ''}
-                        placeholder="git-token"
-                        onChange={(e) => updateStep(idx, { credentials_block: e.target.value || null })}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {step.kind === 's3_pull' && (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.bucket')}</label>
-                      <input
-                        className="rf-input font-mono-code"
-                        value={step.bucket ?? ''}
-                        placeholder="my-flows-bucket"
-                        onChange={(e) => updateStep(idx, { bucket: e.target.value || null })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.prefix')}</label>
-                      <input
-                        className="rf-input font-mono-code"
-                        value={step.prefix ?? ''}
-                        placeholder="releases/v1/"
-                        onChange={(e) => updateStep(idx, { prefix: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.s3Block')}</label>
-                      <input
-                        list={`${blockList}-s3-bucket`}
-                        aria-label={t('pull.s3Block')}
-                        className="rf-input font-mono-code"
-                        value={step.s3_bucket_block ?? ''}
-                        placeholder="flows"
-                        onChange={(e) => updateStep(idx, { s3_bucket_block: e.target.value || null })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.credentialsBlock')}</label>
-                      <input
-                        list={`${blockList}-aws-credentials`}
-                        aria-label={t('pull.credentialsBlock')}
-                        className="rf-input font-mono-code"
-                        value={step.credentials_block ?? ''}
-                        placeholder="aws"
-                        onChange={(e) => updateStep(idx, { credentials_block: e.target.value || null })}
-                      />
-                    </div>
-                    <label className="text-[11px] text-[var(--text-muted)] sm:col-span-2">
-                      {t('pull.directory')}
-                      <input
-                        className="rf-input font-mono-code"
-                        value={step.directory ?? ''}
-                        onChange={(e) => updateStep(idx, { directory: e.target.value || null })}
-                      />
-                    </label>
-                  </div>
-                )}
-
-                {step.kind === 'http_archive' && (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div className="sm:col-span-2">
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.url')}</label>
-                      <input
-                        className="rf-input font-mono-code"
-                        value={step.url}
-                        placeholder="https://example.com/flows.zip"
-                        onChange={(e) => updateStep(idx, { url: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.directory')}</label>
-                      <input
-                        className="rf-input font-mono-code"
-                        value={step.directory ?? ''}
-                        placeholder="optional subdir"
-                        onChange={(e) => updateStep(idx, { directory: e.target.value || null })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-[var(--text-muted)]">{t('pull.credentialsBlock')}</label>
-                      <input
-                        list={`${blockList}-secret-credential`}
-                        aria-label={t('pull.credentialsBlock')}
-                        className="rf-input font-mono-code"
-                        value={step.credentials_block ?? ''}
-                        placeholder="archive-token"
-                        onChange={(e) => updateStep(idx, { credentials_block: e.target.value || null })}
-                      />
-                    </div>
-                  </div>
-                )}
+                        onChange={(repository) => updateStep(idx, { repository })} />
+                      <PullTextField label={t('pull.branch')} value={step.branch} placeholder="main"
+                        onChange={(value) => updateStep(idx, { branch: value || null })} />
+                      <PullTextField label={t('pull.commit')} value={step.commit} placeholder={t('pull.optionalSha')}
+                        onChange={(value) => updateStep(idx, { commit: value || null })} />
+                    </>
+                  )}
+                  {step.kind === 's3_pull' && (
+                    <>
+                      <PullTextField label={t('pull.bucket')} value={step.bucket} placeholder="my-flows-bucket"
+                        onChange={(value) => updateStep(idx, { bucket: value || null })} />
+                      <PullTextField label={t('pull.prefix')} value={step.prefix} placeholder="releases/v1/"
+                        onChange={(prefix) => updateStep(idx, { prefix })} />
+                      <PullTextField label={t('pull.s3Block')} value={step.s3_bucket_block}
+                        list={`${blockList}-s3-bucket`} placeholder="flows"
+                        onChange={(value) => updateStep(idx, { s3_bucket_block: value || null })} />
+                    </>
+                  )}
+                  {step.kind === 'http_archive' && (
+                    <PullTextField wide label={t('pull.url')} value={step.url}
+                      placeholder="https://example.com/flows.zip"
+                      onChange={(url) => updateStep(idx, { url })} />
+                  )}
+                  {step.kind !== 'set_working_directory' && (
+                    <PullTextField label={t('pull.credentialsBlock')} value={step.credentials_block}
+                      list={`${blockList}-${step.kind === 's3_pull' ? 'aws-credentials' : 'secret-credential'}`}
+                      placeholder={step.kind === 's3_pull' ? 'aws' : step.kind === 'git_clone' ? 'git-token' : 'archive-token'}
+                      onChange={(value) => updateStep(idx, { credentials_block: value || null })} />
+                  )}
+                  <PullTextField
+                    wide={step.kind === 's3_pull' || step.kind === 'set_working_directory'}
+                    label={t('pull.directory')} value={step.directory}
+                    placeholder={step.kind === 'set_working_directory' ? 'src/flows' : t('pull.optionalDir')}
+                    onChange={(value) => updateStep(idx, {
+                      directory: step.kind === 'set_working_directory' ? value : value || null,
+                    })}
+                  />
+                </div>
 
                 {(step.kind === 's3_pull' || step.kind === 'http_archive') && (
                   <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -421,18 +348,6 @@ export function PullStepsBuilder({
                       </label>
                     ))}
                     <p className="m-0 text-[11px] text-[var(--text-muted)] sm:col-span-2">{t('pull.limitsHint')}</p>
-                  </div>
-                )}
-
-                {step.kind === 'set_working_directory' && (
-                  <div>
-                    <label className="text-[11px] text-[var(--text-muted)]">{t('pull.directory')}</label>
-                    <input
-                      className="rf-input font-mono-code"
-                      value={step.directory}
-                      placeholder="src/flows"
-                      onChange={(e) => updateStep(idx, { directory: e.target.value })}
-                    />
                   </div>
                 )}
               </div>

@@ -162,7 +162,7 @@ describe('WebUI interactive components', () => {
     render(<I18nProvider><Harness /></I18nProvider>);
     fireEvent.click(screen.getByRole('button', { name: /Git Clone/ }));
     expect(screen.getByRole('alert')).toHaveTextContent(/Step 1.*repository/);
-    fireEvent.change(screen.getByPlaceholderText('https://github.com/org/repo.git'), { target: { value: 'repo' } });
+    fireEvent.change(screen.getByLabelText('Repository URL'), { target: { value: 'repo' } });
     expect(report).toHaveBeenLastCalledWith('');
     fireEvent.click(screen.getByRole('button', { name: /S3 Pull/ }));
     expect(screen.getByRole('alert')).toHaveTextContent(/Step 2.*bucket/);
