@@ -69,3 +69,33 @@ def test_nullable_parameters_are_required_unless_the_signature_has_a_default(rus
         status, resp = http_json("POST", url, {"parameters": {"label": value}})
         assert status == 201
         assert resp["flow_run"]["parameters"]["label"] == value
+
+
+def test_serve_workspace_overrides_the_decorator_for_attached_runs(rustflow_server):
+    from threading import Event, Timer
+    from rustflow import get_flow_context
+    from rustflow_test_support import http_json
+
+    observed = []
+
+    @flow(name="served", api_url=rustflow_server, workspace="local")
+    def sample():
+        observed.append(get_flow_context().workspace)
+
+    sample()
+    settings = dict(work_pool="override-pool", entrypoint="flows.py:sample")
+    dep = sample.deploy("served-deployment", deploy_workspace="runtime", **settings)
+    _, run = http_json("POST", f"{rustflow_server}/api/v1/deployments/{dep['id']}/run", {})
+    stop = Event()
+    timeout = Timer(6, stop.set)
+    timeout.start()
+    try:
+        assert sample.serve(
+            "served-deployment", serve_workspace="runtime", max_runs=1, poll_interval=0.05,
+            stop_event=stop, **settings,
+        ) == 1
+    finally:
+        timeout.cancel()
+    _, detail = http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run['flow_run']['id']}")
+    assert detail["flow_run"]["state_type"] == "completed"
+    assert observed == ["local", "runtime"]

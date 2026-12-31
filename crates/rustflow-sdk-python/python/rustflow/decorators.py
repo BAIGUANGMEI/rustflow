@@ -515,18 +515,12 @@ def _prepare_session_args(
                 effective_kwargs = coerce_flow_parameters(fn, parsed)
 
     clean_token = token.strip() if token and token.strip() else None
-    resolved_ws = (
-        workspace
-        if workspace is not None
-        else (
-            workspace_ov
-            if workspace_ov is not None
-            else (
-                (parent_flow.workspace if parent_flow is not None else None)
-                or os.environ.get("RUSTFLOW_WORKSPACE")
-            )
-        )
-    )
+    # A worker must attach in the workspace where it claimed the run, even
+    # when the deployed Python function has a local workspace default.
+    resolved_ws = workspace_ov if workspace_ov is not None else workspace
+    if resolved_ws is None:
+        resolved_ws = (parent_flow.workspace if parent_flow is not None else None)
+        resolved_ws = resolved_ws or os.environ.get("RUSTFLOW_WORKSPACE")
     clean_ws = resolved_ws.strip() if resolved_ws and resolved_ws.strip() else None
     start_kwargs: dict[str, Any] = {
         "endpoint": endpoint,
