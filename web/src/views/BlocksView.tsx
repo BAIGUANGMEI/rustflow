@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Blocks, Eye, EyeOff, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
+import { lookupQueries } from '../lib/lookupQueries';
 import { formatIsoShort } from '../lib/format';
 import { resolveSchemaProp, seedParamsFromSchema } from '../lib/schemaForm';
 import { useI18n } from '../i18n';
@@ -16,8 +17,7 @@ export function BlocksView() {
 
   const typesQ = useQuery({ queryKey: ['block-types'], queryFn: api.listBlockTypes, staleTime: 60_000 });
   const blocksQ = useQuery({
-    queryKey: ['blocks'],
-    queryFn: () => api.listBlocks(200),
+    ...lookupQueries.blocks,
     placeholderData: keepPreviousData,
   });
 

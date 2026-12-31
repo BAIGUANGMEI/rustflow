@@ -331,6 +331,30 @@ describe('WebUI interactive components', () => {
     fetchSpy.mockRestore();
   });
 
+  it('CommandPalette searches the same lookup pages as the management views', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname.endsWith('/stream')) return pendingSseResponse(init?.signal);
+      const limit = Number(url.searchParams.get('limit'));
+      const rows = Array.from({ length: Math.min(101, limit) }, (_, i) => ({
+        id: String(i), name: i === 100 ? 'beyond-first-hundred' : 'name-' + i,
+        namespace: 'default', block_type_slug: 'json',
+      }));
+      return Response.json({ flows: rows, deployments: rows, blocks: rows, flow_runs: [], work_pools: [], events: [] });
+    });
+    try {
+      withProviders(<CommandPalette />);
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+      const input = await screen.findByPlaceholderText(/Type a command/);
+      fireEvent.change(input, { target: { value: 'beyond-first-hundred' } });
+      expect(await screen.findByText('default/beyond-first-hundred')).toBeInTheDocument();
+      expect(await screen.findByText('json/beyond-first-hundred')).toBeInTheDocument();
+      expect(await screen.findByText('beyond-first-hundred')).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('CommandPalette filters navigation items and executes selection with Enter', async () => {
     const fetchSpy = mockJsonFetch({
       '/api/v1/flows': { flows: [] },

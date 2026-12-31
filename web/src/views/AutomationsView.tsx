@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Trash2, Webhook, Zap } from 'lucide-react';
 import { api } from '../lib/api';
+import { lookupQueries } from '../lib/lookupQueries';
 import { formatIsoShort, summarizeAction, summarizeTrigger } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -36,8 +37,7 @@ export function AutomationsView() {
     }
   }, [offset, autosQ.isFetching, autosQ.isSuccess, autosQ.data]);
   const depsQ = useQuery({
-    queryKey: ['deployments'],
-    queryFn: () => api.listDeployments(200),
+    ...lookupQueries.deployments,
     staleTime: 20_000,
   });
 

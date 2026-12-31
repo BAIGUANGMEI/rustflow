@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, History, Layers, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
+import { lookupQueries } from '../lib/lookupQueries';
 import {
   effectiveSchedules,
   formatIsoWithOffset,
@@ -81,14 +82,13 @@ export function DeploymentsView() {
   const queryClient = useQueryClient();
   const { navigate, openRunDrawer, toast, resolvedTimeZone } = useWorkbench();
 
-  const flowsQ = useQuery({ queryKey: ['flows'], queryFn: () => api.listFlows(200), placeholderData: keepPreviousData });
+  const flowsQ = useQuery({ ...lookupQueries.flows, placeholderData: keepPreviousData });
   const depsQ = useQuery({
-    queryKey: ['deployments'],
-    queryFn: () => api.listDeployments(200),
+    ...lookupQueries.deployments,
     placeholderData: keepPreviousData,
   });
   const poolsQ = usePoolSummaries();
-  const blocksQ = useQuery({ queryKey: ['blocks'], queryFn: () => api.listBlocks(200), staleTime: 20_000 });
+  const blocksQ = useQuery({ ...lookupQueries.blocks, staleTime: 20_000 });
 
   const pools = poolsQ.data ?? [];
   const flows = flowsQ.data?.flows ?? [];

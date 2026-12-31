@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Activity, CalendarClock, CheckCircle2, Layers, Server, Webhook, Zap } from 'lucide-react';
 import { api, shouldPausePoll } from '../lib/api';
+import { lookupQueries } from '../lib/lookupQueries';
 import {
   classifyRunPhase,
   formatClock,
@@ -52,8 +53,7 @@ export function OverviewView() {
     placeholderData: keepPreviousData,
   });
   const flowsQ = useQuery({
-    queryKey: ['flows'],
-    queryFn: () => api.listFlows(200),
+    ...lookupQueries.flows,
     staleTime: 20_000,
   });
   const overviewQ = useQuery({

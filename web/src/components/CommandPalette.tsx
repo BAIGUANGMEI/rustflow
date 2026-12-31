@@ -15,6 +15,7 @@ import {
   Webhook,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { lookupQueries } from '../lib/lookupQueries';
 import { usePoolSummaries } from '../lib/workPools';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -49,14 +50,12 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const flowsQ = useQuery({
-    queryKey: ['flows'],
-    queryFn: () => api.listFlows(100),
+    ...lookupQueries.flows,
     enabled: commandPaletteOpen,
     staleTime: 15_000,
   });
   const depsQ = useQuery({
-    queryKey: ['deployments'],
-    queryFn: () => api.listDeployments(100),
+    ...lookupQueries.deployments,
     enabled: commandPaletteOpen,
     staleTime: 15_000,
   });
@@ -68,8 +67,7 @@ export function CommandPalette() {
   });
   const poolsQ = usePoolSummaries(commandPaletteOpen);
   const blocksQ = useQuery({
-    queryKey: ['blocks'],
-    queryFn: () => api.listBlocks(100),
+    ...lookupQueries.blocks,
     enabled: commandPaletteOpen,
     staleTime: 15_000,
   });

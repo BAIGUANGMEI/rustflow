@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 import { api, getConnectionSignal, shouldPausePoll } from '../lib/api';
+import { lookupQueries } from '../lib/lookupQueries';
 import {
   classifyRunPhase,
   formatDurationMs,
@@ -116,10 +117,9 @@ export function FlowRunsView() {
     clearRunsPreset();
   }, [clearRunsPreset, runsPreset]);
 
-  const flowsQ = useQuery({ queryKey: ['flows'], queryFn: () => api.listFlows(200), staleTime: 20_000 });
+  const flowsQ = useQuery({ ...lookupQueries.flows, staleTime: 20_000 });
   const depsQ = useQuery({
-    queryKey: ['deployments'],
-    queryFn: () => api.listDeployments(200),
+    ...lookupQueries.deployments,
     staleTime: 20_000,
   });
   const poolsQ = usePoolSummaries();
