@@ -14,7 +14,7 @@
   <img alt="Rust 1.95+" src="https://img.shields.io/badge/Rust-1.95%2B-orange?logo=rust&logoColor=white" />
   <img alt="Edition 2024" src="https://img.shields.io/badge/Edition-2024-blue" />
   <img alt="unsafe_code forbid" src="https://img.shields.io/badge/unsafe__code-forbid-success" />
-  <img alt="Release v0.1.0" src="https://img.shields.io/badge/version-v0.1.0-informational" />
+  <img alt="Release v0.1.1" src="https://img.shields.io/badge/version-v0.1.1-informational" />
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-green" />
 </p>
 
@@ -45,7 +45,7 @@
 | 维度 | 能力说明 |
 | --- | --- |
 | **单二进制单端口** | 同一 TCP 端口同时承载 gRPC（`OrchestrationService` / `WorkerService` / `EventService`，`h2c`）、HTTP/JSON REST、SSE 实时流、Prometheus `/metrics`、OpenAPI `/docs` 与内置 Web UI |
-| **双引擎持久化存储** | **SQLite WAL**（单写池 + 并发只读池物理分离）与 **PostgreSQL 17**（原生 `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED` 无重复认领），共享 18 场景一致性测试 |
+| **双引擎持久化存储** | **SQLite WAL**（单写池 + 并发只读池物理分离）与 **PostgreSQL 17**（原生 `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED` 无重复认领），共享 19 场景一致性测试 |
 | **纳秒级纯规则管道** | `RulePipeline` 完全 I/O 无关，内置终态保护、取消传播、缓存短路、并发闸门与指数退避重试，经 `proptest` 属性测试验证 |
 | **调度、队列与限流衰减** | 支持 Cron（`chrono-tz`）、锚定 Interval 与 RRule；多 Schedule 绑定、并发冲突策略（`enqueue` / `cancel_new` / `cancel_old`）、重启错失补偿（`skip` / `catch_up_latest` / `catch_up_all`）与逾期过期策略；优先级 **Work Queues**；令牌桶小数级速率衰减 `slot_decay_per_second`；JSON Schema 参数校验 |
 | **Python 闭环（M8–M9）** | PyO3 免常驻 `flow.deploy()`、原子并发认领 `flow.serve()`、`python -m rustflow execute`、声明式 `pull_steps`（`git_clone` / `s3_pull` / `http_archive` / `set_working_directory`），以及 Worker 子进程/容器裸 `stdout`/`stderr` 实时流式上报 |
@@ -147,12 +147,12 @@ rustflow/
 
 ### 1. 安装并启动单二进制本地模式（SQLite WAL）
 
-从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.0) 下载 `v0.1.0` 预编译单二进制（已内置 Web UI、SQLite/PostgreSQL、Redis/NATS 与 Process/Docker/Kubernetes 驱动，零外部依赖）：
+从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.1) 下载 `v0.1.1` 预编译单二进制（已内置 Web UI、SQLite/PostgreSQL、Redis/NATS 与 Process/Docker/Kubernetes 驱动，零外部依赖）：
 
 **Linux（`x86_64`）**
 
 ```bash
-VERSION=v0.1.0
+VERSION=v0.1.1
 TARGET=x86_64-unknown-linux-gnu
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -164,7 +164,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **macOS（`aarch64` / Apple Silicon）**
 
 ```bash
-VERSION=v0.1.0
+VERSION=v0.1.1
 TARGET=aarch64-apple-darwin
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -177,7 +177,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **Windows（`x64` / PowerShell）**
 
 ```powershell
-$Version = "v0.1.0"
+$Version = "v0.1.1"
 $Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip.sha256" -OutFile "$Zip.sha256"
@@ -217,12 +217,12 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 
 ### 2. 用 Python SDK 运行第一个工作流
 
-从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.0) 下载对应平台的 `abi3-py311` 预编译 `.whl`（要求 Python `>= 3.11`，**无需安装 Rust 工具链**）：
+从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.1) 下载对应平台的 `abi3-py311` 预编译 `.whl`（要求 Python `>= 3.11`，**无需安装 Rust 工具链**）：
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install ./rustflow-0.1.0-cp311-abi3-*.whl
+pip install ./rustflow-0.1.1-cp311-abi3-*.whl
 ```
 
 <details>
@@ -390,7 +390,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 
 ## 验证与测试覆盖
 
-- **18 场景双后端一致性套件**：已在 SQLite `:memory:` 与 SQLite 文件 WAL 全量通过（PostgreSQL 17 套件在 CI 中执行，本地需提供 `RUSTFLOW_TEST_POSTGRES_URL` 后 `--ignored` 运行）。
+- **19 场景双后端一致性套件**：已在 SQLite `:memory:` 与 SQLite 文件 WAL 全量通过（PostgreSQL 17 套件在 CI 中执行，本地需提供 `RUSTFLOW_TEST_POSTGRES_URL` 后 `--ignored` 运行）。
 - **真实外部基础设施集成**：Redis 7 Streams、NATS 2 JetStream、Docker 守护进程（`python:3.12-slim`）与 PyO3 Python SDK 端到端测试均已实测通过。
 - **已知边界**：`KubernetesDriver` 当前完成编译、模板渲染、`build_job_manifest` 与状态机单测，尚未在真实 K8s 集群执行 Job；HTTPS Webhook 已完成 `rustls` 配置与协议校验测试，尚未对带证书的外部 HTTPS 接收端做实机握手测试。
 

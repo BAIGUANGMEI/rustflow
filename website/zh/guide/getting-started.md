@@ -11,7 +11,7 @@
 | 维度 | 能力说明 |
 | --- | --- |
 | **单二进制单端口** | 同一 TCP 端口同时承载 gRPC（`OrchestrationService` / `WorkerService` / `EventService`，`h2c`）、HTTP/JSON REST、SSE 实时流、Prometheus `/metrics`、OpenAPI `/docs` 与内嵌 Web UI |
-| **双引擎持久化存储** | **SQLite WAL**（单写池 + 并发只读池物理分离）与 **PostgreSQL 17**（原生 `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`），15 个仓储 trait 共享 18 场景一致性测试 |
+| **双引擎持久化存储** | **SQLite WAL**（单写池 + 并发只读池物理分离）与 **PostgreSQL 17**（原生 `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`），15 个仓储 trait 共享 19 场景一致性测试 |
 | **亚微秒纯规则管道** | `RulePipeline` 完全 I/O 无关，内置终态保护、取消传播、缓存短路、并发闸门与指数退避重试，经 `proptest` 属性测试验证 |
 | **Hybrid Push+Pull Worker** | `WorkNotifyHub` 实时推送 + 250ms 拉取兜底，MiniJinja 动态模板渲染，支持 **Process**、**Docker** 与 **Kubernetes**（`--features kubernetes`）三种驱动 |
 | **事件驱动自动化** | `EventIngestor` 先落库后扇出；滑窗 **Reactive** 阈值触发与 `DelayQueue` **Proactive** SLA 超时/解除触发（含重启自动恢复） |
@@ -30,7 +30,7 @@
 
 ## 验证范围与已知边界
 
-- **18 场景双后端一致性套件**：SQLite `:memory:` 与 SQLite 文件 WAL 全部通过（PostgreSQL 17 套件在 CI 中执行，本地需设置 `RUSTFLOW_TEST_POSTGRES_URL` 后 `--ignored` 运行）。
+- **19 场景双后端一致性套件**：SQLite `:memory:` 与 SQLite 文件 WAL 全部通过（PostgreSQL 17 套件在 CI 中执行，本地需设置 `RUSTFLOW_TEST_POSTGRES_URL` 后 `--ignored` 运行）。
 - **真实外部基础设施集成**：Redis 7 Streams、NATS 2 JetStream、Docker 守护进程（`python:3.12-slim`）与 PyO3 Python SDK 端到端测试均已实测通过。
 - **已知边界**：`KubernetesDriver` 当前完成编译、模板渲染、`build_job_manifest` 与状态机单测，尚未在真实 K8s 集群执行 Job；HTTPS Webhook 已完成 `rustls` 配置与协议校验测试，尚未对带证书的外部 HTTPS 接收端做实机握手测试。
 

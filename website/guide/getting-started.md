@@ -11,7 +11,7 @@
 | Capability | Details |
 | --- | --- |
 | **Single Binary, Single Port** | Serves gRPC (`OrchestrationService`, `WorkerService`, `EventService` over `h2c`), HTTP/JSON REST, SSE streams, Prometheus `/metrics`, OpenAPI `/docs`, and the embedded Web UI on one TCP port |
-| **Dual Storage Engines** | **SQLite WAL** (physical single-writer + concurrent read-only pool split) and **PostgreSQL 17** (native `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`), sharing an 18-scenario conformance suite across 15 repository traits |
+| **Dual Storage Engines** | **SQLite WAL** (physical single-writer + concurrent read-only pool split) and **PostgreSQL 17** (native `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`), sharing a 19-scenario conformance suite across 15 repository traits |
 | **Sub-Microsecond Rule Pipeline** | Pure, I/O-free `RulePipeline` enforcing terminal-state guards, cancellation propagation, cache hits, concurrency gates, and exponential retry backoff—verified with `proptest` |
 | **Hybrid Push+Pull Workers** | Low-latency `WorkNotifyHub` push notifications with 250 ms pull fallback, MiniJinja `base_job_template` rendering, and pluggable **Process**, **Docker**, and **Kubernetes** (`--features kubernetes`) drivers |
 | **Event-Driven Automations** | Durable-before-fanout `EventIngestor`; sliding-window **Reactive** triggers and `DelayQueue`-backed **Proactive** SLA timers with crash recovery |
@@ -30,7 +30,7 @@ Start the server and open `http://127.0.0.1:4200/` for the zero-CDN **Orchestrat
 
 ## Verification & Known Boundaries
 
-- **17-Scenario Dual-Backend Conformance**: Verified on SQLite `:memory:` and SQLite file WAL (PostgreSQL 17 harness runs in CI or locally via `--ignored` with `RUSTFLOW_TEST_POSTGRES_URL`).
+- **19-Scenario Dual-Backend Conformance**: Verified on SQLite `:memory:` and SQLite file WAL (PostgreSQL 17 harness runs in CI or locally via `--ignored` with `RUSTFLOW_TEST_POSTGRES_URL`).
 - **Live Infrastructure Integration**: Passed against Redis 7 Streams, NATS 2 JetStream, Docker (`python:3.12-slim`), and PyO3 Python SDK E2E tests.
 - **Known Gaps**: `KubernetesDriver` is verified by compilation, template rendering, `build_job_manifest`, and status evaluation unit tests (not yet run against a live K8s cluster); HTTPS webhook delivery is verified for `rustls` config initialization, scheme validation, and local HTTP round-trips (not yet tested against a live trusted-certificate HTTPS receiver).
 

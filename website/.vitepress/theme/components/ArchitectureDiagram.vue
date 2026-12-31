@@ -84,8 +84,8 @@ const nodes: ArchNode[] = [
     subtitle: 'SQLite WAL / PG 17',
     crates: 'rustflow-storage',
     protocol: 'sqlx + sea-query',
-    summaryEn: 'SQLite WAL pool split or PostgreSQL 17 (SKIP LOCKED), 15 repository traits, 18-scenario conformance suite, DAG edges, artifacts, blocks, workspaces, api_keys, audit_logs, and automation_event_dedup (0011 migrations).',
-    summaryZh: 'SQLite WAL 读写池分离或 PostgreSQL 17（SKIP LOCKED），15 个仓储 trait 与 18 场景一致性套件，通过 0011 迁移支持 DAG 边、artifacts、blocks、workspaces、api_keys、audit_logs 与 automation_event_dedup 事件去重。',
+    summaryEn: 'SQLite WAL pool split or PostgreSQL 17 (SKIP LOCKED), 15 repository traits, 19-scenario conformance suite, DAG edges, artifacts, blocks, workspaces, api_keys, audit_logs, and automation_event_dedup (0011 migrations).',
+    summaryZh: 'SQLite WAL 读写池分离或 PostgreSQL 17（SKIP LOCKED），15 个仓储 trait 与 19 场景一致性套件，通过 0011 迁移支持 DAG 边、artifacts、blocks、workspaces、api_keys、audit_logs 与 automation_event_dedup 事件去重。',
   },
   {
     id: 'event-bus',

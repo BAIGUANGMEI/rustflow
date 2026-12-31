@@ -42,7 +42,7 @@ All storage access flows through `Arc<dyn StorageBackend>` with 15 atomic reposi
 | JSON | `TEXT` | Native `JSONB` |
 | Dynamic Filters | `sea-query` parameterized SQL + literal `LIKE ... ESCAPE '\'` | `sea-query` parameterized SQL + literal `LIKE ... ESCAPE '\'` |
 
-An identical 18-scenario conformance suite (`crates/rustflow-storage/tests/conformance.rs`) executes against SQLite `:memory:`, SQLite file WAL, and PostgreSQL 17.
+An identical 19-scenario conformance suite (`crates/rustflow-storage/tests/conformance.rs`) executes against SQLite `:memory:`, SQLite file WAL, and PostgreSQL 17.
 
 ## Pure Orchestration Rule Pipeline
 

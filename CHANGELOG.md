@@ -2,6 +2,21 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.1.1] - 2026-12-31
+
+### Worker reliability and scheduling
+- Concurrent work streams now share one worker capacity limit. SQLite and PostgreSQL check the pool, its pause state and the worker session inside the claim transaction.
+- Active runs are counted by queue and deployment in SQL. Claims no longer transfer one row per active run to the scheduler.
+- Fixed missed schedule recovery, collision handling, cancellation of unstarted runs and orphan retry limits. Superseded worker sessions can no longer claim work.
+
+### Events, SDK and Web UI
+- Redis and NATS consumers use explicit acknowledgement. A failed rule leaves the delivery eligible for retry while other matching rules can still succeed.
+- Both built-in databases commit proactive timer changes and event deduplication together. One automation's retention window no longer removes another automation's records.
+- Fixed workspace propagation, Python task submission and reconnect handling. Improved workspace checks, secret masking, SSE updates and reproducibility of embedded UI builds on Windows.
+
+### Upgrading from v0.1.0
+Back up your database, stop the old services and run `rustflow db migrate --config rustflow.toml` with the new binary to apply migrations 0009–0011. The migrator recognizes legacy Windows line endings while still rejecting modified SQL. Upgrade the server, workers and Python SDK together to use worker session tracking. Download the archive and wheel for your platform and verify their matching `.sha256` files.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added

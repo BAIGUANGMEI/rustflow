@@ -14,7 +14,7 @@ Inspired by Prefect's code-first ergonomics—engineered for both **single-binar
   <img alt="Rust 1.95+" src="https://img.shields.io/badge/Rust-1.95%2B-orange?logo=rust&logoColor=white" />
   <img alt="Edition 2024" src="https://img.shields.io/badge/Edition-2024-blue" />
   <img alt="unsafe_code forbid" src="https://img.shields.io/badge/unsafe__code-forbid-success" />
-  <img alt="Release v0.1.0" src="https://img.shields.io/badge/version-v0.1.0-informational" />
+  <img alt="Release v0.1.1" src="https://img.shields.io/badge/version-v0.1.1-informational" />
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-green" />
 </p>
 
@@ -45,7 +45,7 @@ Inspired by Prefect's code-first ergonomics—engineered for both **single-binar
 | Capability | Details |
 | --- | --- |
 | **Single Binary, Single Port** | Serves gRPC (`OrchestrationService`, `WorkerService`, `EventService` over `h2c`), HTTP/JSON REST, SSE streams, Prometheus `/metrics`, OpenAPI `/docs`, and the embedded Web UI on one TCP port |
-| **Dual Storage Engines** | **SQLite WAL** (physical single-writer + concurrent read-only pool split) and **PostgreSQL 17** (native `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`), sharing an 18-scenario conformance suite |
+| **Dual Storage Engines** | **SQLite WAL** (physical single-writer + concurrent read-only pool split) and **PostgreSQL 17** (native `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`), sharing a 19-scenario conformance suite |
 | **Sub-Microsecond Rule Pipeline** | Pure, I/O-free `RulePipeline` enforcing terminal-state guards, cancellation propagation, cache hits, concurrency gates, and exponential retry backoff—verified with `proptest` |
 | **Scheduling, Queues & Decay** | Cron (`chrono-tz`), anchored Interval, and RRule schedules; multi-schedule deployments with `concurrency_limit`, collision strategies (`enqueue` / `cancel_new` / `cancel_old`), `misfire_policy` (`skip` / `catch_up_latest` / `catch_up_all`), and late-run expiration; priority **Work Queues**; fractional token-bucket `slot_decay_per_second`; JSON Schema parameter validation |
 | **Python Closed Loop (M8–M9)** | PyO3 `flow.deploy()` (no daemon required), atomic concurrent `flow.serve()`, `python -m rustflow execute`, declarative `pull_steps` (`git_clone`, `s3_pull`, `http_archive`, `set_working_directory`), and real-time Worker child `stdout`/`stderr` log streaming over gRPC `StreamLogs` |
@@ -147,12 +147,12 @@ rustflow/
 
 ### 1. Install & Run Single-Binary Local Mode (SQLite WAL)
 
-Download a pre-built `v0.1.0` single binary from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.0) (bundles the embedded Web UI, SQLite/PostgreSQL, Redis/NATS, and Process/Docker/Kubernetes drivers—zero external dependencies):
+Download a pre-built `v0.1.1` single binary from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.1) (bundles the embedded Web UI, SQLite/PostgreSQL, Redis/NATS, and Process/Docker/Kubernetes drivers—zero external dependencies):
 
 **Linux (`x86_64`)**
 
 ```bash
-VERSION=v0.1.0
+VERSION=v0.1.1
 TARGET=x86_64-unknown-linux-gnu
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -164,7 +164,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **macOS (`aarch64` / Apple Silicon)**
 
 ```bash
-VERSION=v0.1.0
+VERSION=v0.1.1
 TARGET=aarch64-apple-darwin
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -177,7 +177,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **Windows (`x64` / PowerShell)**
 
 ```powershell
-$Version = "v0.1.0"
+$Version = "v0.1.1"
 $Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip.sha256" -OutFile "$Zip.sha256"
@@ -217,12 +217,12 @@ Endpoints on the single port:
 
 ### 2. Run Your First Workflow with the Python SDK
 
-Install the pre-built `abi3-py311` wheel (Python `>= 3.11`, **no Rust toolchain required**) downloaded from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.0):
+Install the pre-built `abi3-py311` wheel (Python `>= 3.11`, **no Rust toolchain required**) downloaded from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.1):
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install ./rustflow-0.1.0-cp311-abi3-*.whl
+pip install ./rustflow-0.1.1-cp311-abi3-*.whl
 ```
 
 <details>
@@ -390,7 +390,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 
 ## Verification & Known Boundaries
 
-- **17-Scenario Dual-Backend Conformance**: Verified on SQLite `:memory:` and SQLite file WAL (PostgreSQL 17 harness is in CI and run via `--ignored` when `RUSTFLOW_TEST_POSTGRES_URL` is provided).
+- **19-Scenario Dual-Backend Conformance**: Verified on SQLite `:memory:` and SQLite file WAL (PostgreSQL 17 harness is in CI and run via `--ignored` when `RUSTFLOW_TEST_POSTGRES_URL` is provided).
 - **Live Infrastructure Integration**: Passed against Redis 7 Streams, NATS 2 JetStream, Docker (`python:3.12-slim`), and PyO3 Python SDK E2E tests.
 - **Known Gaps**: `KubernetesDriver` is verified by compilation, template rendering, `build_job_manifest`, and status evaluation unit tests (not yet run against a live K8s cluster); HTTPS webhook delivery is verified for `rustls` config initialization, scheme validation, and local HTTP round-trips (not yet tested against a live trusted-certificate HTTPS receiver).
 

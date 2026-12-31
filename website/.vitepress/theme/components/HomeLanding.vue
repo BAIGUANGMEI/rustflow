@@ -113,8 +113,8 @@ const features = computed(() => [
     badge: 'Dual Storage',
     title: isZh.value ? 'SQLite WAL / PostgreSQL 17' : 'Dual Storage Engines',
     desc: isZh.value
-      ? '本地采用单写池 + 并发只读池物理分离的 SQLite WAL；生产零改代码切换 PostgreSQL 17 与 FOR UPDATE SKIP LOCKED，15 个仓储 trait 共享 18 场景一致性套件。'
-      : 'SQLite WAL (physical single-writer + read-only pool split) locally, or PostgreSQL 17 (FOR UPDATE SKIP LOCKED) in production—15 repository traits verified by an 18-scenario suite.',
+      ? '本地采用单写池 + 并发只读池物理分离的 SQLite WAL；生产零改代码切换 PostgreSQL 17 与 FOR UPDATE SKIP LOCKED，15 个仓储 trait 共享 19 场景一致性套件。'
+      : 'SQLite WAL (physical single-writer + read-only pool split) locally, or PostgreSQL 17 (FOR UPDATE SKIP LOCKED) in production—15 repository traits verified by a 19-scenario suite.',
   },
   {
     badge: 'Zero I/O',
@@ -193,7 +193,7 @@ async function copyCode() {
     <section class="hero-grid">
       <div class="hero-copy">
         <div class="hero-badges">
-          <span class="rf-badge rf-badge-brand">v0.1.0 · Rust Edition 2024</span>
+          <span class="rf-badge rf-badge-brand">v0.1.1 · Rust Edition 2024</span>
           <span class="rf-badge rf-badge-ok">unsafe_code = "forbid"</span>
           <span class="rf-badge rf-badge-neutral">Apache-2.0 OR MIT</span>
         </div>
