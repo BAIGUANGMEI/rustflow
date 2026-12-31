@@ -371,7 +371,7 @@ def _normalize_schedules(
     schedule_list: list[dict[str, Any]] = list(schedules) if schedules else []
     schedule: Optional[dict[str, Any]] = None
     if not schedule_list:
-        if cron:
+        if cron is not None:
             schedule = {"kind": "cron", "expression": cron, "timezone": timezone_name}
         elif interval is not None:
             if isinstance(interval, str) and interval.strip().isdecimal():
@@ -379,18 +379,26 @@ def _normalize_schedules(
             elif isinstance(interval, float) and interval.is_integer():
                 interval = int(interval)
             schedule = {"kind": "interval", "seconds": interval, "anchor_time": None}
-        elif rrule:
+        elif rrule is not None:
             schedule = {"kind": "rrule", "rrule": rrule, "timezone": timezone_name}
         if schedule is not None:
             schedule_list = [schedule]
     else:
         schedule = schedule_list[0]
-    for spec in schedule_list:
+    for index, spec in enumerate(schedule_list):
         if spec["kind"] == "interval":
             seconds = spec.get("seconds")
             # Rust computes interval offsets as signed microseconds.
             if type(seconds) is not int or not 1 <= seconds <= (2**63 - 1) // 1_000_000:
                 raise RustflowError("interval must be a positive whole number of seconds in range")
+        elif spec["kind"] in ("cron", "rrule", "r_rule"):
+            field = "expression" if spec["kind"] == "cron" else "rrule"
+            for key in (field, "timezone"):
+                value = spec.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    raise RustflowError(f"schedules[{index}] {spec['kind']} requires a non-empty {key}")
+        else:
+            raise RustflowError(f"schedules[{index}] has an unknown kind: {spec['kind']!r}")
     return schedule, schedule_list
 
 
@@ -427,6 +435,14 @@ def _register_deployment(
     # that would otherwise be silently replaced with defaults.
     if parameters is not None and not isinstance(parameters, dict):
         raise RustflowError("parameters must be a JSON object")
+    if not isinstance(deployment_name, str) or not deployment_name.strip():
+        raise RustflowError("deployment_name must be a non-empty name")
+    if work_pool is not None and (not isinstance(work_pool, str) or not work_pool.strip()):
+        raise RustflowError("work_pool must be a non-empty name")
+    if collision_strategy not in ("enqueue", "cancel_new", "cancel_old"):
+        raise RustflowError("collision_strategy must be enqueue, cancel_new or cancel_old")
+    if misfire_policy not in ("skip", "catch_up_latest", "catch_up_all"):
+        raise RustflowError("misfire_policy must be skip, catch_up_latest or catch_up_all")
     if work_queue is not None:
         if not isinstance(work_queue, str) or not work_queue.strip():
             raise RustflowError("work_queue must be a non-empty name")
@@ -986,7 +1002,7 @@ def flow(
             )
             ws = ws.strip() if ws and ws.strip() else None
 
-            pool_name = work_pool or f"serve-{namespace}-{flow_name}-{deployment_name}"
+            pool_name = work_pool if work_pool is not None else f"serve-{namespace}-{flow_name}-{deployment_name}"
             inferred_ep, inferred_wd = _infer_entrypoint(fn, pull_steps)
             resolved_ep = entrypoint or inferred_ep
             resolved_wd = working_dir if working_dir is not None else inferred_wd

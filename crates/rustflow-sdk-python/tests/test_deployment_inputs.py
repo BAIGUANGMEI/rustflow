@@ -13,6 +13,13 @@ from rustflow import decorators
         ({"parameters": []}, "parameters"),
         ({"work_queue": "  "}, "work_queue"),
         ({"work_queue": 123}, "work_queue"),
+        ({"collision_strategy": "ignore"}, "collision_strategy"),
+        ({"misfire_policy": "never"}, "misfire_policy"),
+        ({"cron": ""}, "cron"),
+        ({"rrule": "    "}, "rrule"),
+        ({"schedules": [{"kind": "cron", "timezone": "UTC"}]}, "expression"),
+        ({"schedules": [{"kind": "rrule", "rrule": "FREQ=DAILY"}]}, "timezone"),
+        ({"schedules": [{"kind": "other"}]}, "kind"),
         ({"pull_steps": {}}, "pull_steps"),
         ({"pull_steps": [None]}, "pull_steps"),
         ({"pull_steps": [{}]}, "pull_steps"),
@@ -78,3 +85,18 @@ def test_invalid_serve_limits_fail_before_registration(monkeypatch, field, value
     monkeypatch.setattr(decorators, "_http_json", lambda *a, **kw: pytest.fail("unexpected HTTP"))
     with pytest.raises(RustflowError, match=field):
         sample.serve("invalid", entrypoint="job.py:sample", **{field: value})
+
+
+@pytest.mark.parametrize("method", ["deploy", "serve"])
+@pytest.mark.parametrize(
+    ("name", "pool", "field"),
+    [("  ", "pool", "deployment_name"), ("daily", "  ", "work_pool"), ("daily", 5, "work_pool")],
+)
+def test_invalid_routing_names_are_rejected_before_writes(monkeypatch, method, name, pool, field):
+    @flow
+    def sample():
+        pass
+
+    monkeypatch.setattr(decorators, "_http_json", lambda *a, **kw: pytest.fail("unexpected HTTP"))
+    with pytest.raises(RustflowError, match=field):
+        getattr(sample, method)(name, work_pool=pool, entrypoint="job.py:sample")
