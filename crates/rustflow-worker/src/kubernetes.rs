@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use k8s_openapi::api::batch::v1::{Job, JobSpec, JobStatus};
-use k8s_openapi::api::core::v1::{Container, EnvVar, Pod, PodSpec, PodTemplateSpec};
+use k8s_openapi::api::core::v1::{
+    Container, EnvVar, EnvVarSource, Pod, PodSpec, PodTemplateSpec, SecretKeySelector,
+};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::Client;
 use kube::api::{Api, DeleteParams, ListParams, LogParams, PostParams};
@@ -52,6 +54,8 @@ pub struct KubernetesDriverConfig {
     pub ttl_seconds_after_finished: Option<i32>,
     pub cleanup_on_finish: bool,
     pub poll_interval: Duration,
+    pub api_key_secret_name: Option<String>,
+    pub api_key_secret_key: String,
 }
 
 impl Default for KubernetesDriverConfig {
@@ -63,6 +67,8 @@ impl Default for KubernetesDriverConfig {
             ttl_seconds_after_finished: Some(300),
             cleanup_on_finish: true,
             poll_interval: Duration::from_secs(2),
+            api_key_secret_name: None,
+            api_key_secret_key: "api-key".to_string(),
         }
     }
 }
@@ -110,10 +116,29 @@ pub fn build_job_manifest(
     env_pairs.sort_by_key(|(k, _)| *k);
     let env_vars: Vec<EnvVar> = env_pairs
         .into_iter()
-        .map(|(k, v)| EnvVar {
-            name: k.clone(),
-            value: Some(v.clone()),
-            ..Default::default()
+        .map(|(k, v)| {
+            if k == "RUSTFLOW_API_KEY"
+                && let Some(ref secret_name) = config.api_key_secret_name
+            {
+                EnvVar {
+                    name: k.clone(),
+                    value: None,
+                    value_from: Some(EnvVarSource {
+                        secret_key_ref: Some(SecretKeySelector {
+                            key: config.api_key_secret_key.clone(),
+                            name: secret_name.clone(),
+                            optional: None,
+                        }),
+                        ..Default::default()
+                    }),
+                }
+            } else {
+                EnvVar {
+                    name: k.clone(),
+                    value: Some(v.clone()),
+                    ..Default::default()
+                }
+            }
         })
         .collect();
 
@@ -270,6 +295,8 @@ impl InfraDriver for KubernetesDriver {
             })?;
 
         let poll_interval = self.config.poll_interval.max(Duration::from_millis(100));
+        let mut consecutive_errors = 0u32;
+        const MAX_STATUS_POLL_RETRIES: u32 = 3;
         let outcome = loop {
             tokio::select! {
                 () = cancel.cancelled() => {
@@ -282,9 +309,29 @@ impl InfraDriver for KubernetesDriver {
                     });
                 }
                 () = tokio::time::sleep(poll_interval) => {
-                    let current = jobs.get_status(&job_name).await.map_err(|err| {
-                        RustflowError::Internal(format!("kubernetes get job status failed: {err}"))
-                    })?;
+                    let current = match jobs.get_status(&job_name).await {
+                        Ok(c) => {
+                            consecutive_errors = 0;
+                            c
+                        }
+                        Err(err) => {
+                            consecutive_errors += 1;
+                            if consecutive_errors < MAX_STATUS_POLL_RETRIES {
+                                tracing::warn!(
+                                    %job_name,
+                                    %namespace,
+                                    attempt = consecutive_errors,
+                                    error = %err,
+                                    "transient kubernetes get_status failure; retrying"
+                                );
+                                continue;
+                            }
+                            self.delete_job_best_effort(&namespace, &job_name).await;
+                            return Err(RustflowError::Internal(format!(
+                                "kubernetes get job status failed after {consecutive_errors} attempts: {err}"
+                            )));
+                        }
+                    };
                     if let Some(ref status) = current.status
                         && let Some(done) = evaluate_job_status(status)
                     {
@@ -460,5 +507,40 @@ mod tests {
             }),
             Some(false)
         );
+    }
+
+    #[test]
+    fn build_job_manifest_uses_secret_ref_for_api_key_when_configured() {
+        let mut job = sample_job();
+        job.env
+            .insert("RUSTFLOW_API_KEY".to_string(), "plaintext-secret".to_string());
+        let cfg = KubernetesDriverConfig {
+            api_key_secret_name: Some("rustflow-creds".to_string()),
+            api_key_secret_key: "token".to_string(),
+            ..KubernetesDriverConfig::default()
+        };
+        let manifest = build_job_manifest(&job, &cfg, "job-secret").expect("build manifest");
+        let env = manifest
+            .spec
+            .unwrap()
+            .template
+            .spec
+            .unwrap()
+            .containers[0]
+            .env
+            .clone()
+            .unwrap();
+        let key_env = env
+            .into_iter()
+            .find(|e| e.name == "RUSTFLOW_API_KEY")
+            .expect("api key env var present");
+        assert!(key_env.value.is_none());
+        let secret_ref = key_env
+            .value_from
+            .unwrap()
+            .secret_key_ref
+            .unwrap();
+        assert_eq!(secret_ref.name, "rustflow-creds");
+        assert_eq!(secret_ref.key, "token");
     }
 }
