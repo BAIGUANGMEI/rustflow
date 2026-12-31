@@ -18,6 +18,8 @@ use super::{PostgresStorage, map_pg_err};
 use crate::query::FlowRunsCol;
 use crate::traits::FlowRunRepo;
 
+const COUNT_ACTIVE_FOR_WORKER: &str = "SELECT COUNT(*) FROM flow_runs WHERE worker_id = $1 AND state_type IN ('pending', 'running', 'cancelling')";
+
 fn row_to_flow_run(row: &PgRow) -> Result<FlowRun> {
     let state_type_raw: String = row.get("state_type");
     Ok(FlowRun {
@@ -544,8 +546,28 @@ impl FlowRunRepo for PostgresStorage {
         limit: u32,
         now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>> {
+        self.claim_pending_flow_runs_with_capacity(
+            work_pool_id,
+            worker_id,
+            session_id,
+            limit,
+            None,
+            now,
+        )
+        .await
+    }
+
+    async fn claim_pending_flow_runs_with_capacity(
+        &self,
+        work_pool_id: WorkPoolId,
+        worker_id: Option<WorkerId>,
+        session_id: Option<Uuid>,
+        limit: u32,
+        max_active: Option<u32>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<FlowRun>> {
         const MAX_CLAIM_LIMIT: u32 = 1_000;
-        let limit = Ord::min(limit, MAX_CLAIM_LIMIT);
+        let mut limit = Ord::min(limit, MAX_CLAIM_LIMIT);
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -558,7 +580,7 @@ impl FlowRunRepo for PostgresStorage {
         let (resolved_worker_id, resolved_session_id) = if let Some(wid) = worker_id {
             let wid_uuid = wid.into_uuid();
             let row = sqlx::query(
-                "SELECT work_pool_id, status, session_id FROM workers WHERE id = $1 FOR SHARE",
+                "SELECT work_pool_id, status, session_id FROM workers WHERE id = $1 FOR NO KEY UPDATE",
             )
             .bind(wid_uuid)
             .fetch_optional(&mut *tx)
@@ -598,6 +620,21 @@ impl FlowRunRepo for PostgresStorage {
         } else {
             (None, None)
         };
+
+        // Take a fresh READ COMMITTED snapshot *after* obtaining the worker lock.
+        if let (Some(wid), Some(cap)) = (&resolved_worker_id, max_active) {
+            let active: i64 = sqlx::query_scalar(COUNT_ACTIVE_FOR_WORKER)
+                .bind(wid)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_pg_err)?;
+            let remaining = cap.saturating_sub(u32::try_from(active).unwrap_or(u32::MAX));
+            limit = Ord::min(limit, remaining);
+            if limit == 0 {
+                tx.commit().await.map_err(map_pg_err)?;
+                return Ok(Vec::new());
+            }
+        }
 
         // Acquire deterministic transaction-scoped advisory locks ONLY for capped queues and
         // deployments so uncapped rows stay lock-free (full SKIP LOCKED parallelism) and claim
@@ -1135,13 +1172,11 @@ impl FlowRunRepo for PostgresStorage {
     }
 
     async fn count_active_runs_for_worker(&self, worker_id: WorkerId) -> Result<u32> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM flow_runs WHERE worker_id = $1 AND state_type IN ('pending', 'running', 'cancelling')",
-        )
-        .bind(worker_id.into_uuid())
-        .fetch_one(self.pool())
-        .await
-        .map_err(map_pg_err)?;
+        let count: i64 = sqlx::query_scalar(COUNT_ACTIVE_FOR_WORKER)
+            .bind(worker_id.into_uuid())
+            .fetch_one(self.pool())
+            .await
+            .map_err(map_pg_err)?;
         Ok(u32::try_from(Ord::max(count, 0)).unwrap_or(u32::MAX))
     }
 

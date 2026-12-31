@@ -45,6 +45,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_audit_storage_hardening(backend.clone()).await;
     conformance_artifacts_dag_logs_blocks_governance(backend.clone()).await;
     conformance_resilience_recovery_queries(backend.clone()).await;
+    conformance_worker_capacity_across_streams(backend.clone()).await;
     conformance_automation_dedup_and_saturated_queue_claiming(backend.clone()).await;
     conformance_atomic_reactive_trigger_and_event_dedup(backend).await;
 }
@@ -690,6 +691,107 @@ async fn conformance_lease_renewal_and_expiration_reaping(backend: Arc<dyn Stora
         .await
         .expect("acquire freed slot");
     assert!(matches!(replacement, AcquireLeaseOutcome::Acquired(_)));
+}
+
+async fn conformance_worker_capacity_across_streams(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("core", "stream-capacity"))
+        .await
+        .unwrap();
+    let pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("stream-capacity", "process"))
+        .await
+        .unwrap();
+    let now = now_utc();
+    let worker = backend
+        .workers()
+        .register_worker(RegisterWorker::new(pool.id, "reconnecting"), now)
+        .await
+        .unwrap();
+    for i in 0..10 {
+        let mut cmd = CreateFlowRun::new(
+            flow.id,
+            format!("stream-{i}"),
+            RunState::scheduled(Some(now)),
+        );
+        cmd.work_pool_id = Some(pool.id);
+        backend.flow_runs().create_flow_run(cmd).await.unwrap();
+    }
+    // Reconnecting streams may overlap on different servers for the same worker.
+    let mut streams = JoinSet::new();
+    for _ in 0..8 {
+        let backend = backend.clone();
+        streams.spawn(async move {
+            backend
+                .flow_runs()
+                .claim_pending_flow_runs_with_capacity(
+                    pool.id,
+                    Some(worker.id),
+                    worker.session_id,
+                    1,
+                    Some(2),
+                    now,
+                )
+                .await
+                .unwrap()
+        });
+    }
+    let mut claimed = Vec::new();
+    while let Some(batch) = streams.join_next().await {
+        claimed.extend(batch.unwrap());
+    }
+    assert_eq!(claimed.len(), 2, "streams exceeded worker capacity");
+    backend
+        .flow_runs()
+        .apply_flow_run_state(ApplyFlowRunState {
+            flow_run_id: claimed[0].id,
+            expected_version: claimed[0].version,
+            state: RunState::completed(),
+            reason: None,
+        })
+        .await
+        .unwrap();
+    let next = backend
+        .flow_runs()
+        .claim_pending_flow_runs_with_capacity(
+            pool.id,
+            Some(worker.id),
+            worker.session_id,
+            8,
+            Some(2),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.len(), 1, "a batch must fit into the remaining slot");
+    assert_eq!(
+        backend
+            .flow_runs()
+            .count_active_runs_for_worker(worker.id)
+            .await
+            .unwrap(),
+        2
+    );
+    // Full capacity must not mask a superseded session on a stale stream.
+    backend
+        .workers()
+        .register_worker(RegisterWorker::new(pool.id, "reconnecting"), now)
+        .await
+        .unwrap();
+    let stale = backend
+        .flow_runs()
+        .claim_pending_flow_runs_with_capacity(
+            pool.id,
+            Some(worker.id),
+            worker.session_id,
+            1,
+            Some(2),
+            now,
+        )
+        .await;
+    assert!(matches!(stale, Err(RustflowError::Conflict(_))));
 }
 
 async fn conformance_atomic_work_claiming_no_duplicates(backend: Arc<dyn StorageBackend>) {

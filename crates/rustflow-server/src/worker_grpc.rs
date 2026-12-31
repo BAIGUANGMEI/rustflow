@@ -310,89 +310,59 @@ impl WorkerService for WorkerGrpcService {
                     }
                 };
                 if !pool.paused {
-                    let has_capacity = if let Some(wid) = worker_id {
-                        match storage.flow_runs().count_active_runs_for_worker(wid).await {
-                            Ok(active) => active < max_concurrent,
-                            Err(err) => {
-                                permit.send(Err(map_err_to_status(err)));
-                                break;
-                            }
-                        }
-                    } else {
-                        true
-                    };
-
-                    if has_capacity {
-                        let template_json = serde_json::to_string(&pool.base_job_template)
-                            .unwrap_or_else(|_| "{}".to_string());
-                        match storage
-                            .flow_runs()
-                            .claim_pending_flow_runs_for_worker_session(
-                                pool_id,
-                                worker_id,
-                                session_id,
-                                1,
-                                now_utc(),
-                            )
-                            .await
-                        {
-                            Ok(mut runs) if !runs.is_empty() => {
-                                let run = runs.remove(0);
-                                let run_id = run.id;
-                                let run_version = run.version;
-                                let run_scheduled = run.scheduled_start_time;
-                                let run_details = run.state_details.clone();
-                                if tx.is_closed() || shutdown.is_cancelled() {
-                                    let _ = storage
-                                        .flow_runs()
-                                        .apply_flow_run_state(ApplyFlowRunState {
-                                            flow_run_id: run_id,
-                                            expected_version: run_version,
-                                            state: RunState::scheduled(run_scheduled)
-                                                .with_details(run_details)
-                                                .with_message(
-                                                    "requeued: worker stream closed before delivery",
-                                                ),
-                                            reason: Some(
-                                                "requeued: worker stream closed before delivery"
-                                                    .to_string(),
-                                            ),
-                                        })
-                                        .await;
-                                    work_hub.notify_pool(pool_id);
-                                    break;
-                                }
+                    match storage
+                        .flow_runs()
+                        .claim_pending_flow_runs_with_capacity(
+                            pool_id,
+                            worker_id,
+                            session_id,
+                            1,
+                            Some(max_concurrent),
+                            now_utc(),
+                        )
+                        .await
+                    {
+                        Ok(mut runs) if !runs.is_empty() => {
+                            let run = runs.remove(0);
+                            let run_id = run.id;
+                            let run_version = run.version;
+                            let run_scheduled = run.scheduled_start_time;
+                            let run_details = run.state_details.clone();
+                            if !tx.is_closed() && !shutdown.is_cancelled() {
+                                let template_json = serde_json::to_string(&pool.base_job_template)
+                                    .unwrap_or_else(|_| "{}".to_string());
                                 let assignment =
                                     build_work_assignment(storage.as_ref(), run, &template_json)
                                         .await;
-                                if tx.is_closed() || shutdown.is_cancelled() {
-                                    let _ = storage
-                                        .flow_runs()
-                                        .apply_flow_run_state(ApplyFlowRunState {
-                                            flow_run_id: run_id,
-                                            expected_version: run_version,
-                                            state: RunState::scheduled(run_scheduled)
-                                                .with_details(run_details)
-                                                .with_message(
-                                                    "requeued: worker stream closed before delivery",
-                                                ),
-                                            reason: Some(
-                                                "requeued: worker stream closed before delivery"
-                                                    .to_string(),
-                                            ),
-                                        })
-                                        .await;
-                                    work_hub.notify_pool(pool_id);
-                                    break;
+                                if !tx.is_closed() && !shutdown.is_cancelled() {
+                                    permit.send(Ok(assignment));
+                                    continue;
                                 }
-                                permit.send(Ok(assignment));
-                                continue;
                             }
-                            Ok(_) => {}
-                            Err(err) => {
-                                permit.send(Err(map_err_to_status(err)));
-                                break;
-                            }
+                            // The stream closed either before or during assignment preparation.
+                            let _ = storage
+                                .flow_runs()
+                                .apply_flow_run_state(ApplyFlowRunState {
+                                    flow_run_id: run_id,
+                                    expected_version: run_version,
+                                    state: RunState::scheduled(run_scheduled)
+                                        .with_details(run_details)
+                                        .with_message(
+                                            "requeued: worker stream closed before delivery",
+                                        ),
+                                    reason: Some(
+                                        "requeued: worker stream closed before delivery"
+                                            .to_string(),
+                                    ),
+                                })
+                                .await;
+                            work_hub.notify_pool(pool_id);
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            permit.send(Err(map_err_to_status(err)));
+                            break;
                         }
                     }
                 }

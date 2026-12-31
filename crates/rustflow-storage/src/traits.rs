@@ -210,6 +210,35 @@ pub trait FlowRunRepo: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>>;
 
+    /// Claims up to the worker's remaining capacity. Built-in backends serialize
+    /// the count and claim for each worker in one transaction. The default keeps
+    /// the previous best-effort behavior for third-party implementations.
+    async fn claim_pending_flow_runs_with_capacity(
+        &self,
+        work_pool_id: WorkPoolId,
+        worker_id: Option<WorkerId>,
+        session_id: Option<Uuid>,
+        limit: u32,
+        max_active: Option<u32>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<FlowRun>> {
+        let limit = match (worker_id, max_active) {
+            (Some(worker), Some(cap)) => {
+                let active = self.count_active_runs_for_worker(worker).await?;
+                limit.min(cap.saturating_sub(active))
+            }
+            _ => limit,
+        };
+        self.claim_pending_flow_runs_for_worker_session(
+            work_pool_id,
+            worker_id,
+            session_id,
+            limit,
+            now,
+        )
+        .await
+    }
+
     /// Counts active (`pending`, `running`, or `cancelling`) flow runs assigned to `worker_id`.
     async fn count_active_runs_for_worker(&self, worker_id: WorkerId) -> Result<u32>;
 

@@ -29,6 +29,8 @@ fn opt_ts(raw: Option<i64>, column: &str) -> Result<Option<DateTime<Utc>>> {
     raw.map(|v| decode_ts(v, column)).transpose()
 }
 
+const COUNT_ACTIVE_FOR_WORKER: &str = "SELECT COUNT(*) FROM flow_runs WHERE worker_id = ?1 AND state_type IN ('pending', 'running', 'cancelling')";
+
 fn row_to_flow_run(row: &SqliteRow) -> Result<FlowRun> {
     let state_type_raw: String = row.get("state_type");
     Ok(FlowRun {
@@ -541,8 +543,28 @@ impl FlowRunRepo for SqliteStorage {
         limit: u32,
         now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>> {
+        self.claim_pending_flow_runs_with_capacity(
+            work_pool_id,
+            worker_id,
+            session_id,
+            limit,
+            None,
+            now,
+        )
+        .await
+    }
+
+    async fn claim_pending_flow_runs_with_capacity(
+        &self,
+        work_pool_id: WorkPoolId,
+        worker_id: Option<WorkerId>,
+        session_id: Option<Uuid>,
+        limit: u32,
+        max_active: Option<u32>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<FlowRun>> {
         const MAX_CLAIM_LIMIT: u32 = 1_000;
-        let limit = Ord::min(limit, MAX_CLAIM_LIMIT);
+        let mut limit = Ord::min(limit, MAX_CLAIM_LIMIT);
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -595,6 +617,21 @@ impl FlowRunRepo for SqliteStorage {
         } else {
             (None, None)
         };
+
+        // The single writer serializes this check with the subsequent state changes.
+        if let (Some(wid), Some(cap)) = (&resolved_worker_id, max_active) {
+            let active: i64 = sqlx::query_scalar(COUNT_ACTIVE_FOR_WORKER)
+                .bind(wid)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_err)?;
+            let remaining = cap.saturating_sub(u32::try_from(active).unwrap_or(u32::MAX));
+            limit = Ord::min(limit, remaining);
+            if limit == 0 {
+                tx.commit().await.map_err(map_sqlx_err)?;
+                return Ok(Vec::new());
+            }
+        }
 
         let queue_rows =
             sqlx::query("SELECT id, concurrency_limit FROM work_queues WHERE work_pool_id = ?1")
@@ -1093,13 +1130,11 @@ impl FlowRunRepo for SqliteStorage {
     }
 
     async fn count_active_runs_for_worker(&self, worker_id: WorkerId) -> Result<u32> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM flow_runs WHERE worker_id = ?1 AND state_type IN ('pending', 'running', 'cancelling')",
-        )
-        .bind(encode_uuid(worker_id.into_uuid()))
-        .fetch_one(self.read_pool())
-        .await
-        .map_err(map_sqlx_err)?;
+        let count: i64 = sqlx::query_scalar(COUNT_ACTIVE_FOR_WORKER)
+            .bind(encode_uuid(worker_id.into_uuid()))
+            .fetch_one(self.read_pool())
+            .await
+            .map_err(map_sqlx_err)?;
         Ok(u32::try_from(Ord::max(count, 0)).unwrap_or(u32::MAX))
     }
 
