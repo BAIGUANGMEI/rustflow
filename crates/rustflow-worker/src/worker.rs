@@ -150,6 +150,17 @@ fn auth_req<T>(payload: T, headers: &RequestHeaders) -> Request<T> {
     req
 }
 
+const RPC_TIMEOUT: Duration = Duration::from_secs(15);
+
+// Bound only the handshake. A healthy stream can be idle indefinitely.
+async fn open_stream<T>(
+    rpc: impl Future<Output = std::result::Result<T, tonic::Status>>,
+) -> std::result::Result<T, tonic::Status> {
+    tokio::time::timeout(RPC_TIMEOUT, rpc)
+        .await
+        .map_err(|_| tonic::Status::deadline_exceeded("timed out opening worker stream"))?
+}
+
 /// Long-running worker agent consuming assignments from a `rustflow` server work pool.
 #[derive(Clone, Debug)]
 pub struct RustflowWorker {
@@ -181,10 +192,30 @@ impl RustflowWorker {
             .map_err(|err| RustflowError::Internal(format!("worker failed to connect: {err}")))
     }
 
+    async fn register(
+        &self,
+        headers: &RequestHeaders,
+        metadata_json: &str,
+    ) -> Result<(Channel, Channel, v1::RegisterWorkerResponse)> {
+        let (stream, unary) =
+            tokio::try_join!(self.connect(None), self.connect(Some(RPC_TIMEOUT)))?;
+        let mut client = WorkerServiceClient::new(unary.clone());
+        let response = client
+            .register_worker(auth_req(
+                v1::RegisterWorkerRequest {
+                    work_pool_name: self.config.work_pool_name.clone(),
+                    worker_name: self.config.worker_name.clone(),
+                    metadata_json: metadata_json.to_string(),
+                },
+                headers,
+            ))
+            .await
+            .map_err(|err| RustflowError::Internal(format!("worker registration failed: {err}")))?;
+        Ok((stream, unary, response.into_inner()))
+    }
+
     /// Registers, heartbeats, streams work assignments, and executes them until `shutdown`.
     pub async fn run(self, shutdown: CancellationToken) -> Result<()> {
-        const UNARY_TIMEOUT: Duration = Duration::from_secs(15);
-
         let api_key = self.config.api_key.clone();
         let workspace = self.config.workspace.clone();
         let headers = RequestHeaders {
@@ -198,50 +229,26 @@ impl RustflowWorker {
         })
         .to_string();
 
-        let (stream_channel, unary_channel, mut stream_client, reg) = loop {
-            match (
-                self.connect(None).await,
-                self.connect(Some(UNARY_TIMEOUT)).await,
-            ) {
-                (Ok(stream_ch), Ok(unary_ch)) => {
-                    let mut u = WorkerServiceClient::new(unary_ch.clone());
-                    let s = WorkerServiceClient::new(stream_ch.clone());
-                    let res = u
-                        .register_worker(auth_req(
-                            v1::RegisterWorkerRequest {
-                                work_pool_name: self.config.work_pool_name.clone(),
-                                worker_name: self.config.worker_name.clone(),
-                                metadata_json: metadata_json.clone(),
-                            },
-                            &headers,
-                        ))
-                        .await
-                        .map_err(|err| {
-                            RustflowError::Internal(format!("worker registration failed: {err}"))
-                        });
-                    match res {
-                        Ok(resp) => break (stream_ch, unary_ch, s, resp.into_inner()),
-                        Err(err) if self.config.retry_startup => {
-                            tracing::warn!(error = %err, "worker registration failed; retrying startup");
-                            tokio::select! {
-                                () = shutdown.cancelled() => return Ok(()),
-                                () = tokio::time::sleep(self.config.reconnect_delay) => {}
-                            }
-                        }
-                        Err(err) => return Err(err),
-                    }
-                }
-                (Err(err), _) | (_, Err(err)) if self.config.retry_startup => {
-                    tracing::warn!(error = %err, "worker connection failed; retrying startup");
+        let (stream_channel, unary_channel, reg) = loop {
+            let registration = tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return Ok(()),
+                result = self.register(&headers, &metadata_json) => result,
+            };
+            match registration {
+                Ok(registered) => break registered,
+                Err(err) if self.config.retry_startup => {
+                    tracing::warn!(error = %err, "worker startup failed; retrying");
                     tokio::select! {
                         () = shutdown.cancelled() => return Ok(()),
                         () = tokio::time::sleep(self.config.reconnect_delay) => {}
                     }
                 }
-                (Err(err), _) | (_, Err(err)) => return Err(err),
+                Err(err) => return Err(err),
             }
         };
 
+        let mut stream_client = WorkerServiceClient::new(stream_channel.clone());
         let worker_id = reg.worker_id;
         let session_id = reg.session_id;
         let work_pool_id = reg.work_pool_id;
@@ -312,18 +319,22 @@ impl RustflowWorker {
         while !shutdown.is_cancelled() && !superseded.is_cancelled() {
             while job_tasks.try_join_next().is_some() {}
 
-            let stream_res = stream_client
-                .stream_work(auth_req(
-                    v1::StreamWorkRequest {
-                        worker_id: worker_id.clone(),
-                        work_pool_id: work_pool_id.clone(),
-                        max_concurrent: u32::try_from(self.config.max_concurrent.max(1))
-                            .unwrap_or(u32::MAX),
-                        session_id: session_id.clone(),
-                    },
-                    &headers,
-                ))
-                .await;
+            let request = auth_req(
+                v1::StreamWorkRequest {
+                    worker_id: worker_id.clone(),
+                    work_pool_id: work_pool_id.clone(),
+                    max_concurrent: u32::try_from(self.config.max_concurrent.max(1))
+                        .unwrap_or(u32::MAX),
+                    session_id: session_id.clone(),
+                },
+                &headers,
+            );
+            let stream_res = tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break,
+                () = superseded.cancelled() => break,
+                result = open_stream(stream_client.stream_work(request)) => result,
+            };
 
             let mut stream = match stream_res {
                 Ok(resp) => resp.into_inner(),
@@ -834,6 +845,16 @@ async fn report_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn opening_a_stream_times_out_without_limiting_its_lifetime() {
+        let stalled = open_stream::<()>(std::future::pending()).await.unwrap_err();
+        assert_eq!(stalled.code(), tonic::Code::DeadlineExceeded);
+        let idle = open_stream(async { Ok(tokio::time::sleep(RPC_TIMEOUT * 2)) })
+            .await
+            .unwrap();
+        idle.await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn log_flush_timeout_does_not_leave_a_detached_task() {
