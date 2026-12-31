@@ -46,11 +46,6 @@ fn map_status(status: Status) -> RustflowError {
     }
 }
 
-fn is_transient(status: &Status, retry_deadline_exceeded: bool) -> bool {
-    status.code() == Code::Unavailable
-        || (retry_deadline_exceeded && status.code() == Code::DeadlineExceeded)
-}
-
 impl RustflowClient {
     /// Connects to a `rustflow` server endpoint (`http://host:port` or `https://host:port`).
     pub async fn connect(config: ClientConfig) -> Result<Self> {
@@ -156,11 +151,7 @@ impl RustflowClient {
         self.with_retry_policy(true, op).await
     }
 
-    async fn with_retry_policy<T, F, Fut>(
-        &self,
-        retry_deadline_exceeded: bool,
-        mut op: F,
-    ) -> Result<T>
+    async fn with_retry_policy<T, F, Fut>(&self, retry_safe: bool, mut op: F) -> Result<T>
     where
         F: FnMut(OrchestrationServiceClient<Channel>) -> Fut,
         Fut: Future<Output = std::result::Result<T, Status>>,
@@ -172,7 +163,8 @@ impl RustflowClient {
             match op(self.service_client()).await {
                 Ok(val) => return Ok(val),
                 Err(status)
-                    if is_transient(&status, retry_deadline_exceeded)
+                    if retry_safe
+                        && matches!(status.code(), Code::Unavailable | Code::DeadlineExceeded)
                         && attempt < self.config.max_retries =>
                 {
                     attempt += 1;
@@ -224,13 +216,17 @@ impl RustflowClient {
         Ok(resp.into_inner())
     }
 
+    /// Only a keyed create can safely retry a response lost after commit.
     pub async fn create_flow_run(
         &self,
         req: v1::CreateFlowRunRequest,
     ) -> Result<v1::FlowRunMessage> {
-        let retry_deadline = req.idempotency_key.is_some();
+        let retry_safe = req
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|key| !key.trim().is_empty());
         let resp = self
-            .with_retry_policy(retry_deadline, |mut c| {
+            .with_retry_policy(retry_safe, |mut c| {
                 let req = self.auth_request(req.clone());
                 async move { c.create_flow_run(req).await }
             })
@@ -264,6 +260,7 @@ impl RustflowClient {
         Ok(resp.into_inner().flow_runs)
     }
 
+    /// A transport failure can occur after the task is stored. Do not replay the insert.
     pub async fn create_task_run(
         &self,
         req: v1::CreateTaskRunRequest,
@@ -331,6 +328,7 @@ impl RustflowClient {
         Ok((decision, resp.new_version))
     }
 
+    /// A lost response can leave a live lease. Replaying would consume more slots.
     pub async fn acquire_lease(
         &self,
         tag: impl Into<String>,
