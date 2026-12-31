@@ -228,3 +228,64 @@ def test_package_init_entrypoint_keeps_its_identity(tmp_path):
     assert run_in(tmp_path, "rf_init_flow/__init__.py:run") == ("rf_init_flow", 42)
     assert "rf_init_flow" not in sys.modules
     assert "rf_init_flow.settings" not in sys.modules
+
+
+@pytest.mark.parametrize("use_serve", [False, True])
+@pytest.mark.parametrize("directory", [".", "flows"])
+def test_pulled_deployment_infers_portable_path(tmp_path, monkeypatch, rustflow_server, use_serve, directory):
+    import runpy
+
+    from rustflow import runner, set_working_directory_step
+    from rustflow_test_support import http_json
+
+    source = tmp_path / "flows" / "job.py"
+    source.parent.mkdir()
+    source.write_text(
+        "from rustflow import flow\n@flow\ndef run(): return 'original'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    run = runpy.run_path(str(source))["run"]
+    options = dict(work_pool="remote", pull_steps=[set_working_directory_step(directory)])
+    if use_serve:
+        assert run.serve("remote", serve_api_url=rustflow_server, max_runs=0, **options) == 0
+        _, result = http_json("GET", f"{rustflow_server}/api/v1/deployments")
+        dep = result["deployments"][0]
+    else:
+        dep = run.deploy("remote", deploy_api_url=rustflow_server, **options)
+
+    def stage(steps, *, base_dir, **kwargs):
+        fresh = base_dir / "flows" / "job.py"
+        fresh.parent.mkdir()
+        fresh.write_text("def run(): return 'fresh'\n", encoding="utf-8")
+        return base_dir / directory
+
+    monkeypatch.setattr(runner, "execute_pull_steps", stage)
+    assert execute_entrypoint(
+        dep["entrypoint"], pull_steps=dep["pull_steps"], api_url=rustflow_server
+    ) == "fresh"
+    assert dep["working_dir"] is None
+    assert dep["entrypoint"] == ("flows/job.py:run" if directory == "." else "job.py:run")
+
+
+def test_pull_entrypoint_outside_project_uses_basename_and_respects_overrides(tmp_path, monkeypatch, rustflow_server):
+    import runpy
+
+    from rustflow import set_working_directory_step
+
+    source = tmp_path / "job.py"
+    source.write_text("from rustflow import flow\n@flow\ndef run(): pass\n", encoding="utf-8")
+    run = runpy.run_path(str(source))["run"]
+    local = tmp_path / "unrelated"
+    local.mkdir()
+    monkeypatch.chdir(local)
+    common = dict(
+        work_pool="portable", deploy_api_url=rustflow_server,
+        pull_steps=[set_working_directory_step(".")],
+    )
+    inferred = run.deploy("inferred", **common)
+    assert inferred["entrypoint"] == "job.py:run"
+    assert inferred["working_dir"] is None
+    explicit = run.deploy("explicit", entrypoint="pkg.jobs:run", working_dir="checkout", **common)
+    assert explicit["entrypoint"] == "pkg.jobs:run"
+    assert explicit["working_dir"] == "checkout"

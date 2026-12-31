@@ -316,7 +316,9 @@ def _http_json(
         raise RustflowError(f"HTTP {method} {url} failed ({exc.code}): {raw}") from exc
 
 
-def _infer_entrypoint(fn: Any) -> tuple[Optional[str], Optional[str]]:
+def _infer_entrypoint(
+    fn: Any, pull_steps: Optional[list[dict[str, Any]]] = None
+) -> tuple[Optional[str], Optional[str]]:
     unwrapped = inspect.unwrap(fn)
     qualname = getattr(unwrapped, "__qualname__", "")
     if not qualname or "<locals>" in qualname:
@@ -328,6 +330,19 @@ def _infer_entrypoint(fn: Any) -> tuple[Optional[str], Optional[str]]:
     if not source_file:
         return None, None
     path = Path(source_file).resolve()
+    if pull_steps:
+        # The pulled checkout on another host cannot use the deployer's
+        # absolute path. Infer from the project directory, accounting for
+        # any final set_working_directory steps inside that checkout.
+        root = Path.cwd().resolve()
+        base = root
+        for step in pull_steps:
+            if step.get("kind") == "set_working_directory":
+                base = (base / str(step.get("directory") or ".")).resolve()
+            else:
+                base = root
+        relative = path.relative_to(base) if path.is_relative_to(base) else Path(path.name)
+        return f"{relative.as_posix()}:{qualname}", None
     return f"{path}:{qualname}", str(path.parent)
 
 
@@ -824,10 +839,9 @@ def flow(
             )
             ws = ws.strip() if ws and ws.strip() else None
 
-            inferred_ep, inferred_wd = _infer_entrypoint(fn)
+            inferred_ep, inferred_wd = _infer_entrypoint(fn, pull_steps)
             resolved_ep = entrypoint or inferred_ep
-            # When pull_steps are supplied, do not pin the deploying machine's local working_dir.
-            resolved_wd = working_dir if working_dir is not None else (None if pull_steps else inferred_wd)
+            resolved_wd = working_dir if working_dir is not None else inferred_wd
             if not resolved_ep:
                 raise RustflowError(
                     "cannot infer entrypoint for local/closure flow; pass entrypoint='path/to/file.py:flow_fn'"
@@ -912,9 +926,9 @@ def flow(
             ws = ws.strip() if ws and ws.strip() else None
 
             pool_name = work_pool or f"serve-{namespace}-{flow_name}-{deployment_name}"
-            inferred_ep, inferred_wd = _infer_entrypoint(fn)
+            inferred_ep, inferred_wd = _infer_entrypoint(fn, pull_steps)
             resolved_ep = entrypoint or inferred_ep
-            resolved_wd = working_dir or inferred_wd
+            resolved_wd = working_dir if working_dir is not None else inferred_wd
 
             dep, _pool_id, _queue_id = _register_deployment(
                 endpoint=endpoint,
