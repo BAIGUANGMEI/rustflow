@@ -404,6 +404,61 @@ async fn deployment_poll_requires_scope_and_a_live_session() {
 }
 
 #[tokio::test]
+async fn schedules_are_validated_on_activation_before_any_deployment_write() {
+    let srv = M6TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .get_or_create_flow("m6", "activation")
+        .await
+        .unwrap();
+    let path = "/api/v1/deployments";
+    let save = |body| srv.http_json(Method::POST, path, Some(body));
+    let valid = json!({"kind": "interval", "seconds": 120});
+    let mut req = json!({"flow_id": flow.id, "name": "activate", "schedule": valid});
+    let (status, created) = save(req.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let original = &created["deployment"];
+    for invalid in [
+        json!({"kind":"interval","seconds":0}),
+        json!({"kind":"interval","seconds":u64::MAX}),
+        json!({"kind":"cron","timezone":"UTC","expression":"bad"}),
+        json!({"kind":"cron","timezone":"No/Such","expression":"0 1 * * *"}),
+        json!({"kind":"rrule","timezone":"UTC","rrule":"FREQ=UNKNOWN"}),
+        json!({"kind":"rrule","timezone":"No/Such","rrule":"FREQ=DAILY"}),
+    ] {
+        req["schedule"] = invalid.clone();
+        let (status, body) = save(req.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, body) = save(json!({
+            "flow_id":flow.id,"name":"activate","schedules":[valid, invalid]
+        }))
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("schedules[1]"));
+    }
+    let (status, body) = srv.http_json(Method::GET, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["deployments"], json!([original]));
+
+    req["paused"] = json!(true);
+    let (status, draft) = save(req.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    req["paused"] = json!(false);
+    assert_eq!(save(req.clone()).await.0, StatusCode::BAD_REQUEST);
+    let (_, body) = srv.http_json(Method::GET, path, None).await;
+    assert_eq!(body["deployments"][0], draft["deployment"]);
+
+    // A nonempty list takes precedence over the legacy schedule field.
+    req["schedules"] = json!([valid]);
+    let (status, activated) = save(req).await;
+    assert_eq!(status, StatusCode::OK, "{activated}");
+    assert_eq!(activated["deployment"]["schedule"]["seconds"], 120);
+    assert_eq!(activated["deployment"]["paused"], false);
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn only_active_schedules_need_complete_default_parameters() {
     let srv = M6TestServer::start().await;
     let flow = srv

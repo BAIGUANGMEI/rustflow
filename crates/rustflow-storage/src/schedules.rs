@@ -2,8 +2,12 @@
 //! `rrule` spelling. SQLite also compares the JSON text on upsert to decide
 //! whether the schedule changed and its catch-up window needs resetting.
 
-use rustflow_core::Schedule;
+use chrono::{DateTime, Utc};
+use rustflow_core::{Result, RustflowError, Schedule, UpsertDeployment};
+use rustflow_schedule::validate_schedule;
 use serde::Serialize;
+
+use crate::DeploymentRepo;
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -16,7 +20,41 @@ pub(crate) enum StoredSchedule {
     Other(Schedule),
 }
 
-pub(crate) fn for_storage(schedules: Vec<Schedule>) -> Vec<StoredSchedule> {
+/// Check the same effective list the scheduler will execute. Paused drafts
+/// may contain unfinished rules until the user tries to activate them.
+pub(crate) async fn prepare(
+    repo: &dyn DeploymentRepo,
+    cmd: &UpsertDeployment,
+    now: DateTime<Utc>,
+) -> Result<Vec<StoredSchedule>> {
+    let schedules = cmd.normalized_schedules();
+    if !cmd.paused {
+        // A rule with no explicit DTSTART keeps the original creation time
+        // on updates. Validate UNTIL against that start, even after expiry.
+        let anchor = if schedules.iter().any(|s| {
+            matches!(s,
+                Schedule::RRule { rrule, .. } if !rrule.contains("DTSTART")
+            )
+        }) {
+            repo.get_deployment_by_name(cmd.flow_id, &cmd.name)
+                .await?
+                .map_or(now, |dep| dep.created_at)
+        } else {
+            now
+        };
+        for (index, schedule) in schedules.iter().enumerate() {
+            validate_schedule(schedule, anchor).map_err(|err| match err {
+                RustflowError::InvalidInput(reason) => {
+                    RustflowError::InvalidInput(format!("schedules[{index}]: {reason}"))
+                }
+                other => other,
+            })?;
+        }
+    }
+    Ok(for_storage(schedules))
+}
+
+fn for_storage(schedules: Vec<Schedule>) -> Vec<StoredSchedule> {
     schedules
         .into_iter()
         .map(|schedule| match schedule {

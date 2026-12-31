@@ -1475,6 +1475,36 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
     assert_eq!(preserved.version, dep1.version);
     assert_eq!(preserved.parameters, dep1.parameters);
 
+    for invalid in [
+        Schedule::Interval {
+            seconds: 0,
+            anchor_time: None,
+        },
+        Schedule::Cron {
+            expression: "0 * * * *".into(),
+            timezone: "No/Such".into(),
+        },
+        Schedule::RRule {
+            rrule: "FREQ=MINUTELY;INTERVAL=0".into(),
+            timezone: "UTC".into(),
+        },
+    ] {
+        let result = backend
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                schedules: vec![interval_schedule.clone(), invalid],
+                ..UpsertDeployment::new(flow.id, "hourly")
+            })
+            .await;
+        assert!(
+            matches!(result, Err(RustflowError::InvalidInput(msg)) if msg.contains("schedules[1]"))
+        );
+        assert_eq!(
+            backend.deployments().get_deployment(dep1.id).await.unwrap(),
+            dep1
+        );
+    }
+
     let dep1_updated = backend
         .deployments()
         .upsert_deployment(UpsertDeployment {
