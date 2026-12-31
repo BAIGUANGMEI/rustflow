@@ -193,7 +193,7 @@ async function copyCode() {
     <section class="hero-grid">
       <div class="hero-copy">
         <div class="hero-badges">
-          <span class="rf-badge rf-badge-brand">v0.3.0 · Rust Edition 2024</span>
+          <span class="rf-badge rf-badge-brand">v0.3.1 · Rust Edition 2024</span>
           <span class="rf-badge rf-badge-ok">unsafe_code = "forbid"</span>
           <span class="rf-badge rf-badge-neutral">Apache-2.0 OR MIT</span>
         </div>

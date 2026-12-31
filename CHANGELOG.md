@@ -2,6 +2,17 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.3.1] - 2026-12-31
+
+### Accurate workbench counts
+- The overview now counts all pools, online workers and enabled rules. SQLite and PostgreSQL return the complete counts and a five-pool preview in one query through `GET /api/v1/overview`. Failed requests show an error with a retry button.
+- Work pool selectors use `GET /api/v1/work-pools?summary=true` and traverse all pages without loading job templates. The full response remains the default. Deployment editors fetch queues only for the selected pool.
+- Manage five pools or twenty automation rules per page. Only visible pools poll for workers and queues. The command palette opens the selected pool by its exact name. Shared Flow, Deployment and Block lookups use the same first 200 records across views.
+- Narrow screens keep the page title and toolbar controls visible. Use the navigation drawer for timezone, automatic refresh, language and theme settings on phones.
+
+### Upgrade
+- No new migration since v0.3.0. Update all servers before refreshing the embedded workbench. Proxies restricting API paths must allow the new authenticated overview endpoint. The SDK and worker changes in v0.3.0 still apply when upgrading from v0.2.x.
+
 ## [0.3.0] - 2026-12-31
 
 ### Deployment downloads
