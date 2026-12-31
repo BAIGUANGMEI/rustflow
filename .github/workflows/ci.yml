@@ -126,7 +126,7 @@ jobs:
         run: |
           python -m venv .venv
           source .venv/bin/activate
-          pip install --upgrade pip maturin pytest "pydantic>=2,<3"
+          pip install --upgrade pip maturin pytest "pydantic>=2,<3" "boto3>=1.34,<2"
           maturin develop --locked
           RUSTFLOW_CLI_BIN="$GITHUB_WORKSPACE/target/debug/rustflow" pytest -v
 

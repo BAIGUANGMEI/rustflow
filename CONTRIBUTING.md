@@ -6,7 +6,7 @@ Thank you for contributing to `rustflow`.
 
 - Rust `>= 1.95` (Edition 2024)
 - Optional for integration tests: Docker (PostgreSQL 17, Redis 7, NATS 2 JetStream, `python:3.12-slim`)
-- Optional for Python SDK: Python `>= 3.11`, `maturin`, `pytest`
+- The Python SDK test suite uses Python 3.11+, `maturin`, `pytest`, `pydantic>=2,<3` and `boto3>=1.34,<2`. S3 tests use a loopback endpoint and temporary test credentials. No AWS account is needed.
 
 No system `protoc` is required (`protoc-bin-vendored` handles code generation).
 
