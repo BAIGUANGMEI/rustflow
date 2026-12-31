@@ -71,3 +71,52 @@ def test_attached_flow_does_not_silently_run_defaults(monkeypatch, raw):
     monkeypatch.setenv("RUSTFLOW_FLOW_RUN_PARAMETERS", raw)
     with pytest.raises(RustflowError, match="JSON"):
         sample()
+
+
+def test_process_worker_resolves_relative_working_directory_once(rustflow_server, tmp_path):
+    from rustflow import flow
+    from rustflow_test_support import cli_bin, http_json
+    import subprocess
+    import time
+
+    jobs = tmp_path / "relative jobs"
+    jobs.mkdir()
+    (jobs / "flow.py").write_text(
+        "from pathlib import Path\nfrom rustflow import flow\n"
+        "@flow(name='relative')\ndef sample():\n"
+        "    Path('done.txt').write_text('ok', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+
+    @flow(name="relative", api_url=rustflow_server)
+    def sample():
+        pass
+
+    dep = sample.deploy(
+        "relative", work_pool="relative", entrypoint="flow.py:sample", working_dir=jobs.name,
+    )
+    _, response = http_json("POST", f"{rustflow_server}/api/v1/deployments/{dep['id']}/run", {})
+    run_id = response["flow_run"]["id"]
+    worker = subprocess.Popen(
+        [cli_bin(), "worker", "start", "--pool", "relative", "--name", "local",
+         "--api-url", rustflow_server],
+        cwd=tmp_path,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while True:
+            _, detail = http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}")
+            run = detail["flow_run"]
+            if run["state_type"] in ("completed", "failed", "crashed", "cancelled"):
+                break
+            assert worker.poll() is None and time.monotonic() < deadline, run
+            time.sleep(0.05)
+        assert run["state_type"] == "completed", run
+        assert (jobs / "done.txt").read_text(encoding="utf-8") == "ok"
+    finally:
+        worker.terminate()
+        try:
+            worker.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()

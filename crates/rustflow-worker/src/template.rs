@@ -1,7 +1,7 @@
 //! MiniJinja renderer expanding work pool `base_job_template` definitions into concrete jobs.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use minijinja::Environment;
 use rustflow_core::{Result, RustflowError};
@@ -184,8 +184,16 @@ pub fn render_job_template_with_context(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        // The driver already enters the rendered directory before starting
+        // the runner. Resolving the same relative path again would double it.
+        let path = Path::new(wd);
+        let runner_dir = if !path.has_root() && working_dir.as_deref() == Some(path) {
+            "."
+        } else {
+            wd
+        };
         env.entry("RUSTFLOW_WORKING_DIR".to_string())
-            .or_insert_with(|| wd.to_string());
+            .or_insert_with(|| runner_dir.to_string());
     }
     if let Some(raw_pull) = pull_steps_raw {
         env.entry("RUSTFLOW_PULL_STEPS".to_string())
@@ -369,6 +377,31 @@ mod tests {
             job.env.get("EXPLICIT_EP").map(String::as_str),
             Some("flows/etl.py:daily_etl")
         );
+    }
+
+    #[test]
+    fn relative_deployment_directory_is_applied_once_and_explicit_overrides_win() {
+        for (template, expected) in [
+            (r#"{"command":["python"]}"#, "."),
+            (
+                r#"{"command":["python"],"working_dir":"elsewhere"}"#,
+                "jobs",
+            ),
+            (
+                r#"{"command":["python"],"env":{"RUSTFLOW_WORKING_DIR":"custom"}}"#,
+                "custom",
+            ),
+        ] {
+            let job = render_job_template_with_deployment(
+                template,
+                &sample_flow_run(),
+                "http://127.0.0.1:4200",
+                Some("flow.py:run"),
+                Some("jobs"),
+            )
+            .unwrap();
+            assert_eq!(job.env["RUSTFLOW_WORKING_DIR"], expected);
+        }
     }
 
     #[test]
