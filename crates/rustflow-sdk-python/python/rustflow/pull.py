@@ -701,8 +701,9 @@ def execute_pull_steps(
             if not rel:
                 raise RustflowError("set_working_directory requires non-empty `directory`")
             cwd = _resolve_within(cwd, rel)
-            if not cwd.exists():
-                raise RustflowError(f"set_working_directory target does not exist: {rel!r}")
+            if not cwd.is_dir():
+                issue = "is not a directory" if cwd.exists() else "does not exist"
+                raise RustflowError(f"set_working_directory target {issue}: {rel!r}")
         else:
             raise RustflowError(f"unknown pull step kind: {kind!r}")
     return cwd

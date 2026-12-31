@@ -115,3 +115,15 @@ def test_s3_budget_spans_pages_and_skips_unrelated_prefixes(tmp_path: Path) -> N
         execute_pull_steps([step], base_dir=tmp_path / "over", s3_client=client)
     assert not (tmp_path / "over/b").exists()
     assert len(client.bodies) == 4 and all(body.closed for body in client.bodies)
+
+
+def test_working_directory_step_rejects_regular_files(tmp_path: Path) -> None:
+    from rustflow import set_working_directory_step
+
+    (tmp_path / "jobs.py").write_text("pass", encoding="utf-8")
+    with pytest.raises(RustflowError, match="not a directory"):
+        execute_pull_steps([set_working_directory_step("jobs.py")], base_dir=tmp_path)
+    with pytest.raises(RustflowError, match="does not exist"):
+        execute_pull_steps([set_working_directory_step("missing")], base_dir=tmp_path)
+    (tmp_path / "jobs").mkdir()
+    assert execute_pull_steps([set_working_directory_step("jobs")], base_dir=tmp_path) == tmp_path / "jobs"
