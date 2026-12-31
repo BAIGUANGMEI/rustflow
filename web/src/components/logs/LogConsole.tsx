@@ -48,6 +48,7 @@ export function LogConsole({
   onLevelFilter,
   searchValue = '',
   onSearchChange,
+  onSearchSubmit,
   liveActive = false,
   onToggleLive,
   onClear,
@@ -64,6 +65,7 @@ export function LogConsole({
   onLevelFilter?: (level: string) => void;
   searchValue?: string;
   onSearchChange?: (q: string) => void;
+  onSearchSubmit?: () => void;
   liveActive?: boolean;
   onToggleLive?: () => void;
   onClear?: () => void;
@@ -173,6 +175,12 @@ export function LogConsole({
               type="search"
               value={searchValue}
               onChange={(e) => onSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && onSearchSubmit) {
+                  e.preventDefault();
+                  onSearchSubmit();
+                }
+              }}
               placeholder={t('logs.searchPlaceholder')}
               className="rf-input h-[28px] min-h-[28px] w-48 py-0 text-[11.5px]"
             />

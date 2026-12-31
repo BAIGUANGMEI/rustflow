@@ -7,7 +7,7 @@ import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { LogEntry } from '../types/api';
 import { LogConsole } from '../components/logs/LogConsole';
-import { SegmentedControl } from '../components/ui/Primitives';
+import { QueryErrorBanner, SegmentedControl } from '../components/ui/Primitives';
 
 export function GlobalLogsView() {
   const { t } = useI18n();
@@ -34,6 +34,7 @@ export function GlobalLogsView() {
 
   useEffect(() => {
     if (mode !== 'live') return;
+    setLiveLogs([]);
     const controller = new AbortController();
     const qs = new URLSearchParams();
     if (applied.level !== 'ALL') qs.set('level', applied.level);
@@ -104,6 +105,10 @@ export function GlobalLogsView() {
         </form>
       </div>
 
+      {mode === 'history' && logsQ.error && (
+        <QueryErrorBanner error={logsQ.error} onRetry={() => void logsQ.refetch()} />
+      )}
+
       <LogConsole
         logs={logs}
         levelFilter={level}
@@ -112,7 +117,11 @@ export function GlobalLogsView() {
           setApplied((prev) => ({ ...prev, level: next }));
         }}
         searchValue={q}
-        onSearchChange={setQ}
+        onSearchChange={(next) => {
+          setQ(next);
+          if (next === '') setApplied((prev) => ({ ...prev, q: '' }));
+        }}
+        onSearchSubmit={applySearch}
         liveActive={mode === 'live'}
         onToggleLive={() => setMode((m) => (m === 'live' ? 'history' : 'live'))}
         onClear={mode === 'live' ? () => setLiveLogs([]) : undefined}

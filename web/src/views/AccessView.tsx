@@ -1,17 +1,32 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { formatIsoShort, formatTimestampOrBuiltin } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { Role } from '../types/api';
-import { CopyButton, EmptyState, Modal, Select } from '../components/ui/Primitives';
+import {
+  ConfirmModal,
+  CopyButton,
+  EmptyState,
+  Modal,
+  QueryErrorBanner,
+  Select,
+} from '../components/ui/Primitives';
 
 export function AccessView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { auth, setAuth, setAuthModalOpen, toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
+  const {
+    auth,
+    setAuth,
+    setAuthModalOpen,
+    setSuppressAutoAuthModal,
+    toast,
+    resolvedTimeZone,
+    timeZoneOffset,
+  } = useWorkbench();
 
   const [auditActor, setAuditActor] = useState('');
   const [auditMethod, setAuditMethod] = useState('');
@@ -23,6 +38,13 @@ export function AccessView() {
   const [keyRole, setKeyRole] = useState<Role>('operator');
   const [keyWs, setKeyWs] = useState('default');
   const [createdKey, setCreatedKey] = useState<{ apiKey: string; role: string; workspace: string } | null>(null);
+  const [confirmDeleteWs, setConfirmDeleteWs] = useState<string | null>(null);
+  const [confirmRevokeKey, setConfirmRevokeKey] = useState<{ id: string; name: string } | null>(null);
+
+  useEffect(() => {
+    setSuppressAutoAuthModal(Boolean(createdKey));
+    return () => setSuppressAutoAuthModal(false);
+  }, [createdKey, setSuppressAutoAuthModal]);
 
   const whoamiQ = useQuery({ queryKey: ['whoami'], queryFn: api.whoami });
   const wsQ = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces });
@@ -95,6 +117,15 @@ export function AccessView() {
 
   return (
     <div className="flex flex-col gap-5">
+      {(whoamiQ.error || wsQ.error) && (
+        <QueryErrorBanner
+          error={whoamiQ.error || wsQ.error}
+          onRetry={() => {
+            void whoamiQ.refetch();
+            void wsQ.refetch();
+          }}
+        />
+      )}
       {/* Identity Banner */}
       <div className="rf-card flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-2.5 text-[12.5px]">
@@ -177,7 +208,7 @@ export function AccessView() {
                             className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
                             title={t('btn.delete')}
                             aria-label={t('btn.delete')}
-                            onClick={() => deleteWsMut.mutate(ws.name)}
+                            onClick={() => setConfirmDeleteWs(ws.name)}
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -201,8 +232,9 @@ export function AccessView() {
               className="rf-btn rf-btn-primary rf-btn-xs"
               onClick={() => {
                 setKeyName('');
-                setKeyRole('operator');
-                setKeyWs('default');
+                const openMode = Boolean(p?.is_anonymous);
+                setKeyRole(openMode ? 'admin' : 'operator');
+                setKeyWs(openMode ? '*' : 'default');
                 setKeyOpen(true);
               }}
             >
@@ -212,7 +244,13 @@ export function AccessView() {
           </div>
           <div className="overflow-x-auto">
             {keysQ.error ? (
-              <EmptyState message={t('access.adminRequired')} />
+              keysQ.error instanceof ApiError && keysQ.error.status === 403 ? (
+                <EmptyState message={t('access.adminRequired')} />
+              ) : (
+                <div className="p-3">
+                  <QueryErrorBanner error={keysQ.error} onRetry={() => void keysQ.refetch()} />
+                </div>
+              )
             ) : apiKeys.length === 0 ? (
               <EmptyState message={t('access.noKeys')} />
             ) : (
@@ -256,7 +294,7 @@ export function AccessView() {
                           <button
                             type="button"
                             className="rf-btn rf-btn-danger rf-btn-xs"
-                            onClick={() => revokeKeyMut.mutate(k.id)}
+                            onClick={() => setConfirmRevokeKey({ id: k.id, name: k.name })}
                           >
                             {t('btn.revoke')}
                           </button>
@@ -311,7 +349,13 @@ export function AccessView() {
 
         <div className="overflow-x-auto">
           {auditQ.error ? (
-            <EmptyState message={t('access.adminRequired')} />
+            auditQ.error instanceof ApiError && auditQ.error.status === 403 ? (
+              <EmptyState message={t('access.adminRequired')} />
+            ) : (
+              <div className="p-3">
+                <QueryErrorBanner error={auditQ.error} onRetry={() => void auditQ.refetch()} />
+              </div>
+            )
           ) : auditLogs.length === 0 ? (
             <EmptyState message={t('access.noAudit')} />
           ) : (
@@ -420,8 +464,13 @@ export function AccessView() {
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="sm:col-span-2">
+            {p?.is_anonymous && (
+              <div className="mb-2 rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-2 text-[11.5px] text-[var(--warn)]">
+                {t('access.openModeAdminHint')}
+              </div>
+            )}
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
-            <input className="rf-input" value={keyName} onChange={(e) => setKeyName(e.target.value)} />
+            <input aria-label={t('label.name')} className="rf-input" value={keyName} onChange={(e) => setKeyName(e.target.value)} />
           </div>
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.role')}</label>
@@ -452,6 +501,26 @@ export function AccessView() {
         footer={
           <>
             {createdKey && <CopyButton text={createdKey.apiKey} />}
+            {createdKey && (
+              <button
+                type="button"
+                className="rf-btn rf-btn-ghost"
+                onClick={() => {
+                  const nextWs = createdKey.workspace === '*' ? auth.workspace || 'default' : createdKey.workspace;
+                  setAuth({
+                    mode: 'bearer',
+                    apiKey: createdKey.apiKey,
+                    username: '',
+                    password: '',
+                    workspace: nextWs,
+                  });
+                  setCreatedKey(null);
+                  toast(t('label.saved'), 'ok');
+                }}
+              >
+                {t('access.useKeyNow')}
+              </button>
+            )}
             <button type="button" className="rf-btn rf-btn-primary" onClick={closeCreatedKeyModal}>
               {t('btn.done')}
             </button>
@@ -469,6 +538,35 @@ export function AccessView() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteWs)}
+        title={t('confirm.deleteTitle')}
+        message={t('confirm.deleteMessage', { name: confirmDeleteWs ?? '' })}
+        pending={deleteWsMut.isPending}
+        onCancel={() => setConfirmDeleteWs(null)}
+        onConfirm={() => {
+          if (confirmDeleteWs) {
+            deleteWsMut.mutate(confirmDeleteWs);
+            setConfirmDeleteWs(null);
+          }
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmRevokeKey)}
+        title={t('confirm.revokeTitle')}
+        message={t('confirm.revokeMessage', { name: confirmRevokeKey?.name ?? '' })}
+        confirmLabel={t('btn.revoke')}
+        pending={revokeKeyMut.isPending}
+        onCancel={() => setConfirmRevokeKey(null)}
+        onConfirm={() => {
+          if (confirmRevokeKey) {
+            revokeKeyMut.mutate(confirmRevokeKey.id);
+            setConfirmRevokeKey(null);
+          }
+        }}
+      />
     </div>
   );
 }

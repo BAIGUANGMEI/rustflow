@@ -72,11 +72,15 @@ export const EMPTY_AUTH: AuthConfig = {
   workspace: '',
 };
 
+const AUTH_SESSION_KEY = 'rf_auth_session';
+const WORKSPACE_PREF_KEY = 'rf_workspace_pref';
+
 export function loadStoredAuth(): AuthConfig {
   try {
-    const raw = localStorage.getItem('rf_auth_config');
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<AuthConfig>;
+    const rawSession = sessionStorage.getItem(AUTH_SESSION_KEY);
+    const savedWorkspace = localStorage.getItem(WORKSPACE_PREF_KEY) || '';
+    if (rawSession) {
+      const parsed = JSON.parse(rawSession) as Partial<AuthConfig>;
       const mode =
         parsed.mode === 'bearer' || parsed.mode === 'basic' || parsed.mode === 'none'
           ? parsed.mode
@@ -86,18 +90,30 @@ export function loadStoredAuth(): AuthConfig {
         apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
         username: typeof parsed.username === 'string' ? parsed.username : '',
         password: typeof parsed.password === 'string' ? parsed.password : '',
-        workspace: typeof parsed.workspace === 'string' ? parsed.workspace : '',
+        workspace:
+          typeof parsed.workspace === 'string' && parsed.workspace
+            ? parsed.workspace
+            : savedWorkspace,
       };
     }
-    // Migrate legacy keys from old vanilla UI
-    const legacyKey = localStorage.getItem('rf_api_key') || '';
-    const legacyWs = localStorage.getItem('rf_workspace') || '';
-    if (legacyKey || legacyWs) {
+    // Migrate non-sensitive workspace only from legacy localStorage; do not persist plaintext secrets in localStorage.
+    const rawLegacy = localStorage.getItem('rf_auth_config');
+    if (rawLegacy) {
+      const parsed = JSON.parse(rawLegacy) as Partial<AuthConfig>;
+      const ws = typeof parsed.workspace === 'string' ? parsed.workspace : savedWorkspace;
+      if (ws) localStorage.setItem(WORKSPACE_PREF_KEY, ws);
+      localStorage.removeItem('rf_auth_config');
+      localStorage.removeItem('rf_api_key');
+      localStorage.removeItem('rf_workspace');
       return {
-        mode: legacyKey ? 'bearer' : 'none',
-        apiKey: legacyKey,
-        username: '',
-        password: '',
+        ...EMPTY_AUTH,
+        workspace: ws,
+      };
+    }
+    const legacyWs = localStorage.getItem('rf_workspace') || savedWorkspace;
+    if (legacyWs) {
+      return {
+        ...EMPTY_AUTH,
         workspace: legacyWs,
       };
     }
@@ -109,7 +125,23 @@ export function loadStoredAuth(): AuthConfig {
 
 export function saveStoredAuth(auth: AuthConfig): void {
   try {
-    localStorage.setItem('rf_auth_config', JSON.stringify(auth));
+    sessionStorage.setItem(
+      AUTH_SESSION_KEY,
+      JSON.stringify({
+        mode: auth.mode,
+        apiKey: auth.apiKey,
+        username: auth.username,
+        password: auth.password,
+        workspace: auth.workspace,
+      })
+    );
+    if (auth.workspace.trim()) {
+      localStorage.setItem(WORKSPACE_PREF_KEY, auth.workspace.trim());
+    } else {
+      localStorage.removeItem(WORKSPACE_PREF_KEY);
+    }
+    // Always purge any legacy plaintext credentials from localStorage.
+    localStorage.removeItem('rf_auth_config');
     localStorage.removeItem('rf_api_key');
     localStorage.removeItem('rf_workspace');
   } catch {

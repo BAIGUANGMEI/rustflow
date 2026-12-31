@@ -202,6 +202,7 @@ def execute_entrypoint(
     flow_run_id: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> Any:
     """Optionally executes `pull_steps`, loads `entrypoint`, attaches logging bridge & runs."""
     resolved_url = api_url or os.environ.get("RUSTFLOW_API_URL") or "http://127.0.0.1:4200"
@@ -209,6 +210,10 @@ def execute_entrypoint(
         api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
     )
     resolved_key = resolved_key.strip() if resolved_key and resolved_key.strip() else None
+    resolved_ws = (
+        workspace if workspace is not None else os.environ.get("RUSTFLOW_WORKSPACE")
+    )
+    resolved_ws = resolved_ws.strip() if resolved_ws and resolved_ws.strip() else None
     resolved_run_id = flow_run_id or os.environ.get("RUSTFLOW_FLOW_RUN_ID")
     params = parameters
     if params is None:
@@ -231,9 +236,9 @@ def execute_entrypoint(
 
         params_json = json.dumps(params, default=str)
         override_tok = None
-        if resolved_run_id or api_url is not None or api_key is not None:
+        if resolved_run_id or api_url is not None or api_key is not None or workspace is not None:
             override_tok = _attach_flow_override.set(
-                (resolved_run_id, resolved_url, resolved_key, params_json)
+                (resolved_run_id, resolved_url, resolved_key, params_json, resolved_ws)
             )
         try:
             with attach_logging_bridge():
@@ -251,6 +256,7 @@ def execute_entrypoint(
                 base_dir=Path(tmp_root),
                 api_url=resolved_url,
                 api_key=resolved_key,
+                workspace=resolved_ws,
             )
             prev_cwd = os.getcwd()
             os.chdir(pulled_dir)

@@ -8,7 +8,7 @@ interface I18nContextValue {
   lang: Lang;
   setLang: (lang: Lang) => void;
   toggleLang: () => void;
-  t: (key: TranslationKey) => string;
+  t: (key: TranslationKey, vars?: Record<string, string>) => string;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
@@ -41,7 +41,15 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   }, [lang, setLang]);
 
   const t = useCallback(
-    (key: TranslationKey) => (lang === 'zh' ? zh[key] : en[key]) ?? en[key] ?? key,
+    (key: TranslationKey, vars?: Record<string, string>) => {
+      let msg: string = (lang === 'zh' ? zh[key] : en[key]) ?? en[key] ?? key;
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) {
+          msg = msg.replaceAll(`{${k}}`, v);
+        }
+      }
+      return msg;
+    },
     [lang]
   );
 

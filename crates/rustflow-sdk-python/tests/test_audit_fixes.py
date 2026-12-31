@@ -814,3 +814,62 @@ def test_http_archive_blocks_private_ips_by_default_and_enforces_caps(tmp_path: 
 
     with pytest.raises(RustflowError, match="maximum extracted size"):
         _safe_extract_zip(zip_bytes, tmp_path / "bomb", max_extracted_bytes=100)
+
+
+def test_workspace_override_propagates_and_submit_diamond_no_deadlock(
+    rustflow_server: str,
+) -> None:
+    import asyncio
+    import time
+
+    from rustflow.context import _attach_flow_override, get_flow_context
+
+    seen_ws: list[Optional[str]] = []
+
+    @flow(name="ws-override-flow", namespace="audit", api_url=rustflow_server)
+    def ws_override_flow() -> Optional[str]:
+        ws = get_flow_context().workspace
+        seen_ws.append(ws)
+        return ws
+
+    tok = _attach_flow_override.set((None, rustflow_server, None, "{}", "override-ws"))
+    try:
+        assert ws_override_flow() == "override-ws"
+    finally:
+        _attach_flow_override.reset(tok)
+    assert seen_ws == ["override-ws"]
+
+    # Async flow + concurrent async tasks must not block event loop.
+    @task(name="async-sleep-task")
+    async def async_sleep_task(val: int) -> int:
+        await asyncio.sleep(0.05)
+        return val * 2
+
+    @flow(name="async-gather-flow", namespace="audit", api_url=rustflow_server)
+    async def async_gather_flow() -> list[int]:
+        return list(await asyncio.gather(async_sleep_task(1), async_sleep_task(2), async_sleep_task(3)))
+
+    assert asyncio.run(async_gather_flow()) == [2, 4, 6]
+
+    # Submit >= max_workers dependent tasks in a diamond/chain without deadlocking thread pool.
+    @task(name="add-one")
+    def add_one(x: int) -> int:
+        time.sleep(0.02)
+        return x + 1
+
+    @task(name="join-two")
+    def join_two(a: int, b: int) -> int:
+        return a + b
+
+    @flow(name="diamond-submit-flow", namespace="audit", api_url=rustflow_server, max_workers=2)
+    def diamond_submit_flow() -> int:
+        f1 = add_one.submit(0)
+        f2 = add_one.submit(f1)
+        f3 = add_one.submit(f2)
+        f4 = add_one.submit(f3)
+        f5 = add_one.submit(f1)
+        f6 = add_one.submit(f5)
+        final = join_two.submit(f4, f6)
+        return int(final.result(timeout=15))
+
+    assert diamond_submit_flow() == 7

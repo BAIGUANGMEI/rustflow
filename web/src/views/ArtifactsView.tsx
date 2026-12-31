@@ -6,7 +6,7 @@ import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { ArtifactKind } from '../types/api';
 import { ArtifactCard } from '../components/artifacts/ArtifactCard';
-import { EmptyState, Modal, Select } from '../components/ui/Primitives';
+import { ConfirmModal, EmptyState, Modal, QueryErrorBanner, Select } from '../components/ui/Primitives';
 
 const KINDS: Array<ArtifactKind | ''> = ['', 'markdown', 'table', 'link', 'progress', 'json'];
 
@@ -25,6 +25,7 @@ export function ArtifactsView() {
   const [newRunId, setNewRunId] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newData, setNewData] = useState('# Summary\n\nEverything passed.');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const artifactsQ = useQuery({
     queryKey: ['artifacts', { kind, keyFilter, runIdFilter }],
@@ -70,6 +71,9 @@ export function ArtifactsView() {
 
   return (
     <div className="flex flex-col gap-4">
+      {artifactsQ.error && (
+        <QueryErrorBanner error={artifactsQ.error} onRetry={() => void artifactsQ.refetch()} />
+      )}
       <div className="rf-card flex flex-wrap items-center justify-between gap-3 p-4">
         <div className="flex flex-wrap items-center gap-1.5">
           {KINDS.map((k) => (
@@ -133,7 +137,7 @@ export function ArtifactsView() {
               key={art.id}
               artifact={art}
               onOpenRun={openRunDrawer}
-              onDelete={(id) => deleteMut.mutate(id)}
+              onDelete={(id) => setConfirmDeleteId(id)}
             />
           ))}
         </div>
@@ -224,6 +228,20 @@ export function ArtifactsView() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteId)}
+        title={t('confirm.deleteTitle')}
+        message={t('confirm.deleteMessage', { name: confirmDeleteId ?? '' })}
+        pending={deleteMut.isPending}
+        onCancel={() => setConfirmDeleteId(null)}
+        onConfirm={() => {
+          if (confirmDeleteId) {
+            deleteMut.mutate(confirmDeleteId);
+            setConfirmDeleteId(null);
+          }
+        }}
+      />
     </div>
   );
 }

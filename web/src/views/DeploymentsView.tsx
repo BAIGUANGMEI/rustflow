@@ -18,7 +18,15 @@ import type {
   Schedule,
   WorkQueue,
 } from '../types/api';
-import { EmptyState, IdChip, Modal, Select, SwitchToggle } from '../components/ui/Primitives';
+import {
+  ConfirmModal,
+  EmptyState,
+  IdChip,
+  Modal,
+  QueryErrorBanner,
+  Select,
+  SwitchToggle,
+} from '../components/ui/Primitives';
 import { SchemaParamForm } from '../components/forms/SchemaParamForm';
 import { PullStepsBuilder } from '../components/forms/PullStepsBuilder';
 import { seedParamsFromSchema } from '../lib/schemaForm';
@@ -118,6 +126,7 @@ export function DeploymentsView() {
 
   // Trigger Modal state
   const [triggerDep, setTriggerDep] = useState<Deployment | null>(null);
+  const [confirmDeleteDep, setConfirmDeleteDep] = useState<Deployment | null>(null);
   const [trigName, setTrigName] = useState('');
   const [trigParams, setTrigParams] = useState<Record<string, unknown>>({});
   const [trigErrors, setTrigErrors] = useState<string[]>([]);
@@ -346,6 +355,17 @@ export function DeploymentsView() {
 
   return (
     <div className="flex flex-col gap-5">
+      {(depsQ.error || flowsQ.error || poolsQ.error || blocksQ.error) && (
+        <QueryErrorBanner
+          error={depsQ.error || flowsQ.error || poolsQ.error || blocksQ.error}
+          onRetry={() => {
+            void depsQ.refetch();
+            void flowsQ.refetch();
+            void poolsQ.refetch();
+            void blocksQ.refetch();
+          }}
+        />
+      )}
       {/* Deployments table */}
       <div className="rf-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
@@ -512,7 +532,7 @@ export function DeploymentsView() {
                           <button
                             type="button"
                             className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
-                            onClick={() => deleteDepMut.mutate(dep.id)}
+                            onClick={() => setConfirmDeleteDep(dep)}
                             title={t('btn.delete')}
                             aria-label={t('btn.delete')}
                           >
@@ -1046,6 +1066,20 @@ export function DeploymentsView() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteDep)}
+        title={t('confirm.deleteTitle')}
+        message={t('confirm.deleteMessage', { name: confirmDeleteDep?.name ?? '' })}
+        pending={deleteDepMut.isPending}
+        onCancel={() => setConfirmDeleteDep(null)}
+        onConfirm={() => {
+          if (confirmDeleteDep) {
+            deleteDepMut.mutate(confirmDeleteDep.id);
+            setConfirmDeleteDep(null);
+          }
+        }}
+      />
     </div>
   );
 }

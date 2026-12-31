@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ApiError } from './lib/api';
 import { I18nProvider } from './i18n';
 import { WorkbenchProvider, useWorkbench } from './context/WorkbenchContext';
 import { Layout } from './components/Layout';
@@ -22,7 +23,9 @@ import { AccessView } from './views/AccessView';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 1,
+      retry: (failureCount, error) =>
+        !(error instanceof ApiError && (error.status === 401 || error.status === 403)) &&
+        failureCount < 1,
       refetchOnWindowFocus: false,
       staleTime: 2_000,
     },

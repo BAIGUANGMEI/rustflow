@@ -288,7 +288,27 @@ fn build_openapi_spec() -> Value {
                 "BearerAuth": {
                     "type": "http",
                     "scheme": "bearer",
-                    "description": "Required on `/api/v1/*` and gRPC when `server.api_keys` is configured. Also accepted via `x-api-key` header or `?api_key=` query parameter for SSE."
+                    "description": "Required on `/api/v1/*` and gRPC when auth is enabled (static keys, scoped keys, or dynamic DB API keys)."
+                },
+                "BasicAuth": {
+                    "type": "http",
+                    "scheme": "basic",
+                    "description": "Supported on `/api/v1/*` and gRPC when `server.basic_auth` is configured."
+                },
+                "ApiKeyHeader": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "x-api-key",
+                    "description": "Alternative header for passing a static, scoped, or dynamic API key."
+                }
+            },
+            "parameters": {
+                "WorkspaceHeader": {
+                    "name": "X-Rustflow-Workspace",
+                    "in": "header",
+                    "required": false,
+                    "description": "Target workspace scope (defaults to `default`). Required to match workspace-scoped keys.",
+                    "schema": { "type": "string", "default": "default" }
                 }
             },
             "schemas": schemas
@@ -944,177 +964,408 @@ fn build_paths(
             }
         }),
     );
+    let ws_header_param = json!({ "$ref": "#/components/parameters/WorkspaceHeader" });
+    let limit_param = |default: u32| json!({
+        "name": "limit", "in": "query", "required": false,
+        "schema": { "type": "integer", "minimum": 1, "maximum": 1000, "default": default }
+    });
+    let offset_param = json!({
+        "name": "offset", "in": "query", "required": false,
+        "schema": { "type": "integer", "minimum": 0, "default": 0 }
+    });
+    let slug_param = |name: &str, desc: &str| json!({
+        "name": name, "in": "path", "required": true, "description": desc,
+        "schema": { "type": "string", "minLength": 1 }
+    });
+    let json_body = |schema: Value, example: Value| json!({
+        "required": true,
+        "content": { "application/json": { "schema": schema, "example": example } }
+    });
     let ok_any = merge_responses(
         json!({ "200": json_response("OK", json!({ "type": "object", "additionalProperties": true })) }),
         std_errors.clone(),
     );
-    for (path, method, op_id, tag, summary) in [
-        (
-            "/api/v1/logs",
-            "get",
-            "queryLogs",
-            "Logs",
-            "Search logs across flow/task runs",
-        ),
-        (
-            "/api/v1/logs",
-            "post",
-            "ingestLogs",
-            "Logs",
-            "Ingest structured log entries",
-        ),
-        (
-            "/api/v1/logs/stream",
-            "get",
-            "streamLogs",
-            "Logs",
-            "Real-time SSE log stream",
-        ),
-        (
-            "/api/v1/artifacts",
-            "get",
-            "listArtifacts",
-            "Artifacts",
-            "List run/task artifacts",
-        ),
-        (
-            "/api/v1/artifacts",
-            "post",
-            "createArtifact",
-            "Artifacts",
-            "Create a visual artifact",
-        ),
-        (
-            "/api/v1/artifacts/{id}",
-            "get",
-            "getArtifact",
-            "Artifacts",
-            "Get artifact by ID",
-        ),
-        (
-            "/api/v1/artifacts/{id}",
-            "delete",
-            "deleteArtifact",
-            "Artifacts",
-            "Delete artifact by ID",
-        ),
-        (
-            "/api/v1/block-types",
-            "get",
-            "listBlockTypes",
-            "Blocks",
-            "List built-in and custom block types",
-        ),
-        (
-            "/api/v1/block-types",
-            "post",
-            "upsertBlockType",
-            "Blocks",
-            "Create or update a custom block type",
-        ),
-        (
-            "/api/v1/blocks",
-            "get",
-            "listBlocks",
-            "Blocks",
-            "List block documents (secret fields masked)",
-        ),
-        (
-            "/api/v1/blocks",
-            "post",
-            "upsertBlock",
-            "Blocks",
-            "Create or update a typed block document",
-        ),
-        (
-            "/api/v1/blocks/{type_slug}/{name}",
-            "get",
-            "getBlock",
-            "Blocks",
-            "Get block document (decrypts secret fields)",
-        ),
-        (
-            "/api/v1/blocks/{type_slug}/{name}",
-            "delete",
-            "deleteBlock",
-            "Blocks",
-            "Delete block document",
-        ),
-        (
-            "/api/v1/automations/{id}",
-            "delete",
-            "deleteAutomation",
-            "Automations",
-            "Delete an automation rule",
-        ),
-        (
-            "/api/v1/auth/whoami",
-            "get",
-            "authWhoami",
-            "Governance",
-            "Inspect authenticated principal, role, and workspace",
-        ),
-        (
-            "/api/v1/auth/keys",
-            "get",
-            "listApiKeys",
-            "Governance",
-            "List scoped API keys (hashes excluded)",
-        ),
-        (
-            "/api/v1/auth/keys",
-            "post",
-            "createApiKey",
-            "Governance",
-            "Create scoped API key (returns plaintext once)",
-        ),
-        (
-            "/api/v1/auth/keys/{id}",
-            "delete",
-            "revokeApiKey",
-            "Governance",
-            "Revoke an API key",
-        ),
-        (
-            "/api/v1/workspaces",
-            "get",
-            "listWorkspaces",
-            "Governance",
-            "List workspaces",
-        ),
-        (
-            "/api/v1/workspaces",
-            "post",
-            "upsertWorkspace",
-            "Governance",
-            "Create or update a workspace",
-        ),
-        (
-            "/api/v1/workspaces/{name}",
-            "delete",
-            "deleteWorkspace",
-            "Governance",
-            "Delete a workspace",
-        ),
-        (
-            "/api/v1/audit-logs",
-            "get",
-            "listAuditLogs",
-            "Governance",
-            "Query immutable audit logs",
-        ),
-    ] {
-        let entry = map.entry(path.to_string()).or_insert_with(|| json!({}));
-        entry.as_object_mut().expect("path item object").insert(
-            method.to_string(),
-            json!({
-                "operationId": op_id,
-                "tags": [tag],
-                "summary": summary,
+    let created_any = merge_responses(
+        json!({ "201": json_response("Created", json!({ "type": "object", "additionalProperties": true })) }),
+        std_errors.clone(),
+    );
+
+    map.insert(
+        "/api/v1/logs".to_string(),
+        json!({
+            "get": {
+                "operationId": "queryLogs",
+                "tags": ["Logs"],
+                "summary": "Search logs across flow/task runs",
+                "parameters": logs_params.clone(),
                 "responses": ok_any.clone(),
-            }),
-        );
-    }
+            },
+            "post": {
+                "operationId": "ingestLogs",
+                "tags": ["Logs"],
+                "summary": "Ingest structured log entries (single entry or `{ \"logs\": [...] }` batch)",
+                "requestBody": json_body(
+                    json!({
+                        "oneOf": [
+                            {
+                                "type": "object",
+                                "required": ["logs"],
+                                "properties": { "logs": { "type": "array", "items": schema_ref("LogEntry") } }
+                            },
+                            schema_ref("LogEntry")
+                        ]
+                    }),
+                    json!({
+                        "logs": [{
+                            "flow_run_id": null,
+                            "level": "INFO",
+                            "logger_name": "app",
+                            "message": "pipeline started"
+                        }]
+                    })
+                ),
+                "responses": created_any.clone(),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/logs/stream".to_string(),
+        json!({
+            "get": {
+                "operationId": "streamLogs",
+                "tags": ["Logs"],
+                "summary": "Real-time SSE log stream",
+                "parameters": [
+                    { "name": "flow_run_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } },
+                    { "name": "task_run_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } },
+                    { "name": "level", "in": "query", "required": false, "schema": { "type": "string" } },
+                    { "name": "q", "in": "query", "required": false, "schema": { "type": "string" } }
+                ],
+                "responses": merge_responses(
+                    json!({
+                        "200": {
+                            "description": "Server-Sent Events stream of `LogEntry` JSON frames",
+                            "content": { "text/event-stream": { "schema": { "type": "string" } } }
+                        }
+                    }),
+                    std_errors.clone(),
+                ),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/artifacts".to_string(),
+        json!({
+            "get": {
+                "operationId": "listArtifacts",
+                "tags": ["Artifacts"],
+                "summary": "List run/task artifacts",
+                "parameters": [
+                    { "name": "flow_run_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } },
+                    { "name": "task_run_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } },
+                    { "name": "key", "in": "query", "required": false, "schema": { "type": "string" } },
+                    { "name": "kind", "in": "query", "required": false, "schema": { "type": "string", "enum": ["markdown", "table", "link", "progress", "json"] } },
+                    limit_param(100),
+                    offset_param.clone(),
+                ],
+                "responses": merge_responses(
+                    json!({
+                        "200": json_response("List of artifacts", json!({
+                            "type": "object",
+                            "required": ["artifacts"],
+                            "properties": { "artifacts": { "type": "array", "items": schema_ref("Artifact") } }
+                        }))
+                    }),
+                    std_errors.clone(),
+                ),
+            },
+            "post": {
+                "operationId": "createArtifact",
+                "tags": ["Artifacts"],
+                "summary": "Create a visual artifact",
+                "requestBody": json_body(
+                    json!({
+                        "type": "object",
+                        "required": ["kind", "data"],
+                        "properties": {
+                            "key": { "type": ["string", "null"] },
+                            "kind": { "type": "string", "enum": ["markdown", "table", "link", "progress", "json"] },
+                            "flow_run_id": { "type": ["string", "null"], "format": "uuid" },
+                            "task_run_id": { "type": ["string", "null"], "format": "uuid" },
+                            "description": { "type": ["string", "null"] },
+                            "data": {}
+                        }
+                    }),
+                    json!({ "key": "summary", "kind": "markdown", "description": "Run report", "data": { "markdown": "# OK" } })
+                ),
+                "responses": created_any.clone(),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/artifacts/{id}".to_string(),
+        json!({
+            "get": {
+                "operationId": "getArtifact",
+                "tags": ["Artifacts"],
+                "summary": "Get artifact by ID",
+                "parameters": [path_id_param("id", "Artifact UUID.")],
+                "responses": merge_responses(
+                    json!({ "200": json_response("Artifact detail", json!({ "type": "object", "required": ["artifact"], "properties": { "artifact": schema_ref("Artifact") } })) }),
+                    std_errors.clone(),
+                ),
+            },
+            "delete": {
+                "operationId": "deleteArtifact",
+                "tags": ["Artifacts"],
+                "summary": "Delete artifact by ID",
+                "parameters": [path_id_param("id", "Artifact UUID.")],
+                "responses": merge_responses(
+                    json!({ "200": json_response("Deletion result", json!({ "type": "object", "required": ["deleted"], "properties": { "deleted": { "type": "boolean" } } })) }),
+                    std_errors.clone(),
+                ),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/block-types".to_string(),
+        json!({
+            "get": {
+                "operationId": "listBlockTypes",
+                "tags": ["Blocks"],
+                "summary": "List built-in and custom block types",
+                "responses": ok_any.clone(),
+            },
+            "post": {
+                "operationId": "upsertBlockType",
+                "tags": ["Blocks"],
+                "summary": "Create or update a custom block type",
+                "requestBody": json_body(
+                    json!({
+                        "type": "object",
+                        "required": ["slug", "display_name", "schema"],
+                        "properties": {
+                            "slug": { "type": "string" },
+                            "display_name": { "type": "string" },
+                            "description": { "type": ["string", "null"] },
+                            "schema": { "type": "object", "additionalProperties": true },
+                            "secret_fields": { "type": "array", "items": { "type": "string" } }
+                        }
+                    }),
+                    json!({
+                        "slug": "custom-api",
+                        "display_name": "Custom API",
+                        "schema": { "type": "object", "properties": { "token": { "type": "string" } } },
+                        "secret_fields": ["token"]
+                    })
+                ),
+                "responses": ok_any.clone(),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/blocks".to_string(),
+        json!({
+            "get": {
+                "operationId": "listBlocks",
+                "tags": ["Blocks"],
+                "summary": "List block documents (secret fields masked)",
+                "parameters": [
+                    { "name": "block_type_slug", "in": "query", "required": false, "schema": { "type": "string" } },
+                    limit_param(100),
+                    offset_param.clone(),
+                ],
+                "responses": ok_any.clone(),
+            },
+            "post": {
+                "operationId": "upsertBlock",
+                "tags": ["Blocks"],
+                "summary": "Create or update a typed block document",
+                "requestBody": json_body(
+                    json!({
+                        "type": "object",
+                        "required": ["block_type_slug", "name", "data"],
+                        "properties": {
+                            "block_type_slug": { "type": "string" },
+                            "name": { "type": "string" },
+                            "description": { "type": ["string", "null"] },
+                            "data": { "type": "object", "additionalProperties": true }
+                        }
+                    }),
+                    json!({ "block_type_slug": "secret-credential", "name": "api-tok", "data": { "value": "secret" } })
+                ),
+                "responses": ok_any.clone(),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/blocks/{type_slug}/{name}".to_string(),
+        json!({
+            "get": {
+                "operationId": "getBlock",
+                "tags": ["Blocks"],
+                "summary": "Get block document (decrypts secret fields)",
+                "parameters": [
+                    slug_param("type_slug", "Block type slug."),
+                    slug_param("name", "Block document name."),
+                ],
+                "responses": ok_any.clone(),
+            },
+            "delete": {
+                "operationId": "deleteBlock",
+                "tags": ["Blocks"],
+                "summary": "Delete block document",
+                "parameters": [
+                    slug_param("type_slug", "Block type slug."),
+                    slug_param("name", "Block document name."),
+                ],
+                "responses": merge_responses(
+                    json!({ "200": json_response("Deletion result", json!({ "type": "object", "required": ["deleted"], "properties": { "deleted": { "type": "boolean" } } })) }),
+                    std_errors.clone(),
+                ),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/automations/{id}".to_string(),
+        json!({
+            "delete": {
+                "operationId": "deleteAutomation",
+                "tags": ["Automations"],
+                "summary": "Delete an automation rule",
+                "parameters": [path_id_param("id", "Automation UUID.")],
+                "responses": merge_responses(
+                    json!({ "200": json_response("Deletion result", json!({ "type": "object", "required": ["deleted"], "properties": { "deleted": { "type": "boolean" } } })) }),
+                    std_errors.clone(),
+                ),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/auth/whoami".to_string(),
+        json!({
+            "get": {
+                "operationId": "authWhoami",
+                "tags": ["Governance"],
+                "summary": "Inspect authenticated principal, role, and workspace",
+                "parameters": [ws_header_param.clone()],
+                "responses": ok_any.clone(),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/auth/keys".to_string(),
+        json!({
+            "get": {
+                "operationId": "listApiKeys",
+                "tags": ["Governance"],
+                "summary": "List scoped API keys (hashes excluded)",
+                "parameters": [ws_header_param.clone()],
+                "responses": ok_any.clone(),
+            },
+            "post": {
+                "operationId": "createApiKey",
+                "tags": ["Governance"],
+                "summary": "Create scoped API key (returns plaintext once)",
+                "parameters": [ws_header_param.clone()],
+                "requestBody": json_body(
+                    json!({
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {
+                            "name": { "type": "string" },
+                            "role": { "type": "string", "enum": ["viewer", "operator", "admin"], "default": "operator" },
+                            "workspace": { "type": "string", "default": "default" },
+                            "expires_at": { "type": ["string", "null"], "format": "date-time" }
+                        }
+                    }),
+                    json!({ "name": "ci-bot", "role": "operator", "workspace": "default" })
+                ),
+                "responses": created_any.clone(),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/auth/keys/{id}".to_string(),
+        json!({
+            "delete": {
+                "operationId": "revokeApiKey",
+                "tags": ["Governance"],
+                "summary": "Revoke an API key",
+                "parameters": [ws_header_param.clone(), path_id_param("id", "API key UUID.")],
+                "responses": merge_responses(
+                    json!({ "200": json_response("Revocation result", json!({ "type": "object", "required": ["revoked"], "properties": { "revoked": { "type": "boolean" } } })) }),
+                    std_errors.clone(),
+                ),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/workspaces".to_string(),
+        json!({
+            "get": {
+                "operationId": "listWorkspaces",
+                "tags": ["Governance"],
+                "summary": "List workspaces",
+                "parameters": [ws_header_param.clone()],
+                "responses": ok_any.clone(),
+            },
+            "post": {
+                "operationId": "upsertWorkspace",
+                "tags": ["Governance"],
+                "summary": "Create or update a workspace",
+                "parameters": [ws_header_param.clone()],
+                "requestBody": json_body(
+                    json!({
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {
+                            "name": { "type": "string" },
+                            "description": { "type": ["string", "null"] }
+                        }
+                    }),
+                    json!({ "name": "staging", "description": "Staging environment" })
+                ),
+                "responses": ok_any.clone(),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/workspaces/{name}".to_string(),
+        json!({
+            "delete": {
+                "operationId": "deleteWorkspace",
+                "tags": ["Governance"],
+                "summary": "Delete a workspace",
+                "parameters": [ws_header_param.clone(), slug_param("name", "Workspace name.")],
+                "responses": merge_responses(
+                    json!({ "200": json_response("Deletion result", json!({ "type": "object", "required": ["deleted"], "properties": { "deleted": { "type": "boolean" } } })) }),
+                    std_errors.clone(),
+                ),
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/audit-logs".to_string(),
+        json!({
+            "get": {
+                "operationId": "listAuditLogs",
+                "tags": ["Governance"],
+                "summary": "Query immutable audit logs",
+                "parameters": [
+                    ws_header_param,
+                    { "name": "actor", "in": "query", "required": false, "schema": { "type": "string" } },
+                    { "name": "workspace", "in": "query", "required": false, "schema": { "type": "string" } },
+                    { "name": "method", "in": "query", "required": false, "schema": { "type": "string" } },
+                    { "name": "since", "in": "query", "required": false, "schema": { "type": "string", "format": "date-time" } },
+                    { "name": "until", "in": "query", "required": false, "schema": { "type": "string", "format": "date-time" } },
+                    limit_param(100),
+                    offset_param,
+                ],
+                "responses": ok_any,
+            }
+        }),
+    );
     map.insert(
         "/api/v1/work-pools/{id}/queues".to_string(),
         json!({
@@ -1631,6 +1882,10 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "task_key": { "type": "string" },
                 "name": { "type": "string" },
                 "cache_key": { "type": ["string", "null"] },
+                "upstream_task_run_ids": {
+                    "type": "array",
+                    "items": { "type": "string", "format": "uuid" }
+                },
                 "state_type": schema_ref("StateType"),
                 "state_name": { "type": "string" },
                 "state_message": { "type": ["string", "null"] },
@@ -2212,23 +2467,36 @@ mod tests {
         let schemas = doc["components"]["schemas"]
             .as_object()
             .expect("components.schemas object");
+        let params_comp = doc["components"]["parameters"]
+            .as_object()
+            .expect("components.parameters object");
         let mut refs = Vec::new();
         collect_refs(doc, &mut refs);
         assert!(!refs.is_empty());
 
         for r in refs {
-            let name = r
-                .strip_prefix("#/components/schemas/")
-                .unwrap_or_else(|| panic!("unexpected $ref format: {r}"));
-            assert!(
-                schemas.contains_key(name),
-                "unresolved OpenAPI schema $ref: {r}"
-            );
+            if let Some(name) = r.strip_prefix("#/components/schemas/") {
+                assert!(
+                    schemas.contains_key(name),
+                    "unresolved OpenAPI schema $ref: {r}"
+                );
+            } else if let Some(name) = r.strip_prefix("#/components/parameters/") {
+                assert!(
+                    params_comp.contains_key(name),
+                    "unresolved OpenAPI parameter $ref: {r}"
+                );
+            } else {
+                panic!("unexpected $ref format: {r}");
+            }
         }
 
         let paths = doc["paths"].as_object().expect("paths object");
         for (path, item) in paths {
             let methods = item.as_object().expect("path item object");
+            let path_placeholders: Vec<&str> = path
+                .split('/')
+                .filter_map(|seg| seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')))
+                .collect();
             for (method, op) in methods {
                 assert!(
                     op["operationId"].as_str().is_some_and(|s| !s.is_empty()),
@@ -2246,7 +2514,31 @@ mod tests {
                     op["responses"].as_object().is_some_and(|m| !m.is_empty()),
                     "{method} {path} missing responses"
                 );
+                if !path_placeholders.is_empty() {
+                    let params = op["parameters"].as_array().unwrap_or_else(|| {
+                        panic!("{method} {path} has path placeholders {path_placeholders:?} but no parameters")
+                    });
+                    for ph in &path_placeholders {
+                        assert!(
+                            params.iter().any(|p| p["in"] == "path" && p["name"] == *ph),
+                            "{method} {path} missing `in: path` parameter for `{{{ph}}}`"
+                        );
+                    }
+                }
             }
+        }
+        for post_path in [
+            "/api/v1/logs",
+            "/api/v1/artifacts",
+            "/api/v1/block-types",
+            "/api/v1/blocks",
+            "/api/v1/auth/keys",
+            "/api/v1/workspaces",
+        ] {
+            assert!(
+                paths[post_path]["post"]["requestBody"].is_object(),
+                "POST {post_path} missing requestBody"
+            );
         }
     }
 

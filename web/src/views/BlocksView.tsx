@@ -7,7 +7,7 @@ import { resolveSchemaProp, seedParamsFromSchema } from '../lib/schemaForm';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { BlockDocument } from '../types/api';
-import { EmptyState, Modal, Select } from '../components/ui/Primitives';
+import { ConfirmModal, EmptyState, Modal, QueryErrorBanner, Select } from '../components/ui/Primitives';
 
 export function BlocksView() {
   const { t } = useI18n();
@@ -34,6 +34,7 @@ export function BlocksView() {
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [jsonTexts, setJsonTexts] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [confirmDelete, setConfirmDelete] = useState<BlockDocument | null>(null);
   const editReqSeq = useRef(0);
 
   const seedJsonTexts = (data: Record<string, unknown>, schema?: Record<string, unknown> | null) => {
@@ -160,6 +161,15 @@ export function BlocksView() {
 
   return (
     <div className="flex flex-col gap-5">
+      {(typesQ.error || blocksQ.error) && (
+        <QueryErrorBanner
+          error={typesQ.error || blocksQ.error}
+          onRetry={() => {
+            void typesQ.refetch();
+            void blocksQ.refetch();
+          }}
+        />
+      )}
       {/* Catalog */}
       <div className="rf-card p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -277,7 +287,7 @@ export function BlocksView() {
                             className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
                             title={t('btn.delete')}
                             aria-label={t('btn.delete')}
-                            onClick={() => deleteMut.mutate(b)}
+                            onClick={() => setConfirmDelete(b)}
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -490,6 +500,22 @@ export function BlocksView() {
           })}
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDelete)}
+        title={t('confirm.deleteTitle')}
+        message={t('confirm.deleteMessage', {
+          name: confirmDelete ? `${confirmDelete.block_type_slug}/${confirmDelete.name}` : '',
+        })}
+        pending={deleteMut.isPending}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          if (confirmDelete) {
+            deleteMut.mutate(confirmDelete);
+            setConfirmDelete(null);
+          }
+        }}
+      />
     </div>
   );
 }

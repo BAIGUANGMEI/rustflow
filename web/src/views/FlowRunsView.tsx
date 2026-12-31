@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import {
   classifyRunPhase,
   formatDurationMs,
@@ -18,6 +18,7 @@ import {
   EmptyState,
   IdChip,
   Modal,
+  QueryErrorBanner,
   RunPhaseTag,
   RunTimingCell,
   SegmentedControl,
@@ -74,8 +75,15 @@ function phaseRowAccent(phase: RunPhase): { tr: string; firstTd: string } {
 export function FlowRunsView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { refreshMs, openRunDrawer, runsPreset, clearRunsPreset, toast, timeZoneOffset } =
-    useWorkbench();
+  const {
+    refreshMs,
+    authModalOpen,
+    openRunDrawer,
+    runsPreset,
+    clearRunsPreset,
+    toast,
+    timeZoneOffset,
+  } = useWorkbench();
 
   const [phaseFilter, setPhaseFilter] = useState<'all' | RunPhase>('all');
   const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
@@ -150,7 +158,13 @@ export function FlowRunsView() {
         limit,
         offset,
       }),
-    refetchInterval: refreshMs || false,
+    refetchInterval: (query) => {
+      const err = query.state.error;
+      if (authModalOpen || (err instanceof ApiError && (err.status === 401 || err.status === 403))) {
+        return false;
+      }
+      return refreshMs || false;
+    },
     placeholderData: keepPreviousData,
   });
 
@@ -285,7 +299,16 @@ export function FlowRunsView() {
           />
         </td>
         <td>
-          <div className="font-medium text-[var(--text)]">{r.name}</div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openRunDrawer(r.id);
+            }}
+            className="cursor-pointer text-left font-medium text-[var(--text)] hover:text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline"
+          >
+            {r.name}
+          </button>
           <div className="mt-0.5">
             <IdChip id={r.id} />
           </div>
@@ -318,6 +341,17 @@ export function FlowRunsView() {
 
   return (
     <div className="flex flex-col gap-4">
+      {(runsQ.error || flowsQ.error || depsQ.error || poolsQ.error) && (
+        <QueryErrorBanner
+          error={runsQ.error || flowsQ.error || depsQ.error || poolsQ.error}
+          onRetry={() => {
+            void runsQ.refetch();
+            void flowsQ.refetch();
+            void depsQ.refetch();
+            void poolsQ.refetch();
+          }}
+        />
+      )}
       {/* Multi-facet Filter Panel */}
       <div className="rf-card flex flex-col gap-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -331,13 +365,23 @@ export function FlowRunsView() {
               setOffset(0);
             }}
             options={[
-              { value: 'all', label: `${t('phase.all')} (${searchFilteredRuns.length})` },
+              {
+                value: 'all',
+                label:
+                  phaseFilter === 'all' && !stateType
+                    ? `${t('phase.all')} (${searchFilteredRuns.length})`
+                    : t('phase.all'),
+              },
               {
                 value: 'active',
                 label: (
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                    <span>{t('phase.active')} ({activeCount})</span>
+                    <span>
+                      {phaseFilter === 'all' || phaseFilter === 'active'
+                        ? `${t('phase.active')} (${activeCount})`
+                        : t('phase.active')}
+                    </span>
                   </span>
                 ),
               },
@@ -346,7 +390,11 @@ export function FlowRunsView() {
                 label: (
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--info)]" />
-                    <span>{t('phase.upcoming')} ({upcomingCount})</span>
+                    <span>
+                      {phaseFilter === 'all' || phaseFilter === 'upcoming'
+                        ? `${t('phase.upcoming')} (${upcomingCount})`
+                        : t('phase.upcoming')}
+                    </span>
                   </span>
                 ),
               },
@@ -355,7 +403,11 @@ export function FlowRunsView() {
                 label: (
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
-                    <span>{t('phase.past')} ({pastCount})</span>
+                    <span>
+                      {phaseFilter === 'all' || phaseFilter === 'past'
+                        ? `${t('phase.past')} (${pastCount})`
+                        : t('phase.past')}
+                    </span>
                   </span>
                 ),
               },

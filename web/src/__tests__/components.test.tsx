@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { I18nProvider } from '../i18n';
 import { WorkbenchProvider, useWorkbench } from '../context/WorkbenchContext';
@@ -134,7 +134,7 @@ describe('WebUI interactive components', () => {
     fetchSpy.mockRestore();
   });
 
-  it('AuthModal saves Basic Auth credentials and workspace into localStorage', () => {
+  it('AuthModal stores Basic Auth credentials in sessionStorage and only workspace in localStorage', () => {
     const fetchSpy = mockJsonFetch({});
     function Opener() {
       const { setAuthModalOpen, auth } = useWorkbench();
@@ -147,6 +147,7 @@ describe('WebUI interactive components', () => {
       );
     }
     localStorage.clear();
+    sessionStorage.clear();
     withProviders(<Opener />);
 
     fireEvent.click(screen.getByText('open-auth'));
@@ -157,8 +158,10 @@ describe('WebUI interactive components', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save & Reconnect' }));
 
     expect(screen.getByTestId('auth-mode')).toHaveTextContent('basic');
-    const saved = JSON.parse(localStorage.getItem('rf_auth_config') || '{}');
+    const saved = JSON.parse(sessionStorage.getItem('rf_auth_session') || '{}');
     expect(saved).toMatchObject({ mode: 'basic', username: 'alice', password: 's3cr3t', workspace: 'prod' });
+    expect(localStorage.getItem('rf_auth_config')).toBeNull();
+    expect(localStorage.getItem('rf_workspace_pref')).toBe('prod');
     fetchSpy.mockRestore();
   });
 
@@ -477,8 +480,10 @@ describe('WebUI interactive components', () => {
     fetchSpy.mockRestore();
   });
 
-  it('AuthModal downgrades empty bearer to none and scrubs stale credentials', () => {
+  it('AuthModal downgrades empty bearer to none and scrubs stale credentials from session and localStorage', () => {
     const fetchSpy = mockJsonFetch({});
+    localStorage.clear();
+    sessionStorage.clear();
     localStorage.setItem(
       'rf_auth_config',
       JSON.stringify({ mode: 'basic', apiKey: 'stale-key', username: 'bob', password: 'pw', workspace: '' })
@@ -500,8 +505,9 @@ describe('WebUI interactive components', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save & Reconnect' }));
 
     expect(screen.getByTestId('auth-mode')).toHaveTextContent('none');
-    const saved = JSON.parse(localStorage.getItem('rf_auth_config') || '{}');
+    const saved = JSON.parse(sessionStorage.getItem('rf_auth_session') || '{}');
     expect(saved).toEqual({ mode: 'none', apiKey: '', username: '', password: '', workspace: '' });
+    expect(localStorage.getItem('rf_auth_config')).toBeNull();
     fetchSpy.mockRestore();
   });
 
@@ -944,14 +950,14 @@ describe('WebUI interactive components', () => {
     expect(screen.queryByText('finished-sync')).not.toBeInTheDocument();
     expect(container.querySelectorAll('tr[data-phase-section]')).toHaveLength(0);
 
-    // Filter to Past only
-    fireEvent.click(screen.getByRole('button', { name: /Past \(1\)/i }));
+    // Filter to Past only (inactive tab omits misleading count while server-filtered)
+    fireEvent.click(screen.getByRole('button', { name: 'Past' }));
     expect(screen.getByText('finished-sync')).toBeInTheDocument();
     expect(screen.queryByText('running-etl')).not.toBeInTheDocument();
     expect(screen.queryByText('scheduled-report')).not.toBeInTheDocument();
 
     // Return to All and switch to flat List mode
-    fireEvent.click(screen.getByRole('button', { name: /All \(3\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
     fireEvent.click(screen.getByRole('button', { name: 'List' }));
     expect(screen.getByText('running-etl')).toBeInTheDocument();
     expect(screen.getByText('scheduled-report')).toBeInTheDocument();
@@ -1221,6 +1227,145 @@ describe('WebUI interactive components', () => {
 
     await screen.findByText(/Catch-up window must be a non-negative integer/i);
     expect(postCalls).toHaveLength(0);
+    fetchSpy.mockRestore();
+  });
+
+  it('FlowRunsView surfaces QueryErrorBanner on 500 error and hides misleading inactive phase counts', async () => {
+    let failRuns = true;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) return pendingSseResponse();
+      if (url.includes('/api/v1/flow-runs')) {
+        if (failRuns) {
+          return new Response(JSON.stringify({ error: 'boom-db' }), {
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ flow_runs: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ flows: [], deployments: [], work_pools: [], events: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    withProviders(<FlowRunsView />);
+    await screen.findByText(/boom-db/);
+    expect(screen.getByText('HTTP 500')).toBeInTheDocument();
+
+    failRuns = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/boom-db/)).not.toBeInTheDocument());
+
+    const phaseGroup = screen.getByRole('group', { name: 'Phase' });
+    fireEvent.click(within(phaseGroup).getByRole('button', { name: /Upcoming/i }));
+    await waitFor(() => {
+      expect(within(phaseGroup).getByRole('button', { name: 'Running' })).toBeInTheDocument();
+      expect(within(phaseGroup).getByRole('button', { name: 'Past' })).toBeInTheDocument();
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it('VariablesView requires ConfirmModal confirmation before deleting', async () => {
+    let deleteCalls = 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) return pendingSseResponse();
+      if (init?.method === 'DELETE' && url.includes('/api/v1/variables/my_var')) {
+        deleteCalls += 1;
+        return new Response(JSON.stringify({ deleted: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/variables')) {
+        return new Response(
+          JSON.stringify({
+            variables: [{ key: 'my_var', value: 'hello', is_secret: false, description: '', created_at: '', updated_at: '' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ events: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    withProviders(<VariablesView />);
+    await screen.findByText('my_var');
+    const delBtn = screen.getByRole('button', { name: 'Delete' });
+    fireEvent.click(delBtn);
+    expect(deleteCalls).toBe(0);
+    await screen.findByText(/Confirm Deletion/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(deleteCalls).toBe(1));
+    fetchSpy.mockRestore();
+  });
+
+  it('AccessView defaults first key in open mode to admin and offers Use this key now', async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) return pendingSseResponse();
+      if (url.endsWith('/api/v1/auth/whoami')) {
+        return new Response(
+          JSON.stringify({ principal: { actor: 'anonymous', role: 'admin', workspace: '*', is_anonymous: true } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (init?.method === 'POST' && url.endsWith('/api/v1/auth/keys')) {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        sentBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            api_key: 'rf_first_admin_tok',
+            record: { id: 'k-1', name: body.name, key_prefix: 'rf_first', role: body.role, workspace: body.workspace, revoked: false, created_at: '' },
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ workspaces: [], api_keys: [], audit_logs: [], events: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    sessionStorage.clear();
+    withProviders(<AccessView />);
+    await screen.findByText('anonymous');
+    fireEvent.click(screen.getByRole('button', { name: /Create API Key/i }));
+    await screen.findByText(/Open mode: the first API key must have role admin/i);
+    fireEvent.change(screen.getByRole('textbox', { name: /^Name$/i }), { target: { value: 'bootstrap' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(sentBodies[0]).toMatchObject({ name: 'bootstrap', role: 'admin', workspace: '*' });
+    const useNow = await screen.findByRole('button', { name: 'Use this key now' });
+    fireEvent.click(useNow);
+    const saved = JSON.parse(sessionStorage.getItem('rf_auth_session') || '{}');
+    expect(saved.apiKey).toBe('rf_first_admin_tok');
+    fetchSpy.mockRestore();
+  });
+
+  it('WorkbenchContext clears drawerRunId on hashchange back to #runs', async () => {
+    const fetchSpy = mockJsonFetch({});
+    window.location.hash = '#runs/run-123';
+    function Probe() {
+      const { drawerRunId } = useWorkbench();
+      return <span data-testid="drawer-id">{drawerRunId ?? 'closed'}</span>;
+    }
+    withProviders(<Probe />);
+    expect(screen.getByTestId('drawer-id')).toHaveTextContent('run-123');
+    act(() => {
+      window.location.hash = '#runs';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    expect(screen.getByTestId('drawer-id')).toHaveTextContent('closed');
+    window.location.hash = '';
     fetchSpy.mockRestore();
   });
 });

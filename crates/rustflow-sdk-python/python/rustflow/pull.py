@@ -297,9 +297,14 @@ def _extract_archive_bytes(data: bytes, hint: str, target_dir: Path) -> bool:
 
 
 def _load_secret_value(
-    block_name: str, api_url: Optional[str], api_key: Optional[str]
+    block_name: str,
+    api_url: Optional[str],
+    api_key: Optional[str],
+    workspace: Optional[str] = None,
 ) -> str:
-    blk = SecretCredential.load(block_name, api_url=api_url, api_key=api_key)
+    blk = SecretCredential.load(
+        block_name, api_url=api_url, api_key=api_key, workspace=workspace
+    )
     val = blk.data.get("value")
     if not isinstance(val, str) or not val:
         raise RustflowError(f"secret-credential block `{block_name}` missing non-empty `value`")
@@ -342,6 +347,7 @@ def _exec_git_clone(
     cwd: Path,
     api_url: Optional[str],
     api_key: Optional[str],
+    workspace: Optional[str] = None,
 ) -> Path:
     repo = str(step.get("repository") or "").strip()
     if not repo:
@@ -362,7 +368,7 @@ def _exec_git_clone(
     env["GIT_TERMINAL_PROMPT"] = "0"
     secrets: tuple[str, ...] = ()
     if creds_block:
-        secret = _load_secret_value(str(creds_block), api_url, api_key)
+        secret = _load_secret_value(str(creds_block), api_url, api_key, workspace=workspace)
         if "\r" in secret or "\n" in secret:
             raise RustflowError("git credentials secret must not contain newlines")
         basic = base64.b64encode(f"x-access-token:{secret}".encode("utf-8")).decode("ascii")
@@ -414,6 +420,7 @@ def _exec_http_archive(
     cwd: Path,
     api_url: Optional[str],
     api_key: Optional[str],
+    workspace: Optional[str] = None,
 ) -> Path:
     url = str(step.get("url") or "").strip()
     allow_private = bool(step.get("allow_private_network")) or (
@@ -432,7 +439,7 @@ def _exec_http_archive(
     secret: Optional[str] = None
     req = urllib.request.Request(url, method="GET")
     if creds_block:
-        secret = _load_secret_value(str(creds_block), api_url, api_key)
+        secret = _load_secret_value(str(creds_block), api_url, api_key, workspace=workspace)
         if "\r" in secret or "\n" in secret:
             raise RustflowError("http_archive credentials secret must not contain newlines")
         req.add_header("Authorization", f"Bearer {secret}")
@@ -470,6 +477,7 @@ def _exec_s3_pull(
     api_url: Optional[str],
     api_key: Optional[str],
     s3_client: Any = None,
+    workspace: Optional[str] = None,
 ) -> Path:
     bucket_name = step.get("bucket")
     prefix = str(step.get("prefix") or "")
@@ -478,7 +486,9 @@ def _exec_s3_pull(
 
     bucket_block_name = step.get("s3_bucket_block")
     if bucket_block_name:
-        blk = S3Bucket.load(str(bucket_block_name), api_url=api_url, api_key=api_key)
+        blk = S3Bucket.load(
+            str(bucket_block_name), api_url=api_url, api_key=api_key, workspace=workspace
+        )
         bucket_name = bucket_name or blk.data.get("bucket")
         if not prefix:
             prefix = str(blk.data.get("prefix") or "")
@@ -499,7 +509,9 @@ def _exec_s3_pull(
         kwargs: dict[str, Any] = {}
         creds_block_name = step.get("credentials_block")
         if creds_block_name:
-            creds = AwsCredentials.load(str(creds_block_name), api_url=api_url, api_key=api_key)
+            creds = AwsCredentials.load(
+                str(creds_block_name), api_url=api_url, api_key=api_key, workspace=workspace
+            )
             kwargs["aws_access_key_id"] = creds.data.get("access_key_id")
             kwargs["aws_secret_access_key"] = creds.data.get("secret_access_key")
             if creds.data.get("session_token"):
@@ -557,6 +569,7 @@ def execute_pull_steps(
     base_dir: Path,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
     s3_client: Any = None,
 ) -> Path:
     """Executes declarative pull steps into `base_dir` and returns the resolved working directory."""
@@ -568,11 +581,13 @@ def execute_pull_steps(
             raise RustflowError(f"invalid pull step (expected object): {step!r}")
         kind = str(step.get("kind") or "").strip().lower()
         if kind == "git_clone":
-            cwd = _exec_git_clone(step, root, cwd, api_url, api_key)
+            cwd = _exec_git_clone(step, root, cwd, api_url, api_key, workspace=workspace)
         elif kind == "http_archive":
-            cwd = _exec_http_archive(step, root, cwd, api_url, api_key)
+            cwd = _exec_http_archive(step, root, cwd, api_url, api_key, workspace=workspace)
         elif kind == "s3_pull":
-            cwd = _exec_s3_pull(step, root, cwd, api_url, api_key, s3_client=s3_client)
+            cwd = _exec_s3_pull(
+                step, root, cwd, api_url, api_key, s3_client=s3_client, workspace=workspace
+            )
         elif kind == "set_working_directory":
             rel = str(step.get("directory") or "").strip()
             if not rel:

@@ -6,7 +6,14 @@ import { formatIsoShort, summarizeAction, summarizeTrigger } from '../lib/format
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { ActionSpec, Automation, TriggerSpec } from '../types/api';
-import { EmptyState, Modal, Select, SwitchToggle } from '../components/ui/Primitives';
+import {
+  ConfirmModal,
+  EmptyState,
+  Modal,
+  QueryErrorBanner,
+  Select,
+  SwitchToggle,
+} from '../components/ui/Primitives';
 import { AUTOMATION_PRESETS, AutomationBuilder } from '../components/forms/AutomationBuilder';
 
 export function AutomationsView() {
@@ -36,6 +43,7 @@ export function AutomationsView() {
   const [actions, setActions] = useState<ActionSpec[]>(AUTOMATION_PRESETS.reactive_failure.actions);
   const [builderErr, setBuilderErr] = useState('');
   const [presetKey, setPresetKey] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<Automation | null>(null);
 
   const openModal = (auto: Automation | null) => {
     setEditing(auto);
@@ -94,6 +102,15 @@ export function AutomationsView() {
 
   return (
     <div className="flex flex-col gap-4">
+      {(autosQ.error || depsQ.error) && (
+        <QueryErrorBanner
+          error={autosQ.error || depsQ.error}
+          onRetry={() => {
+            void autosQ.refetch();
+            void depsQ.refetch();
+          }}
+        />
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[12.5px] text-[var(--text-muted)]">
           {automations.filter((a) => a.enabled).length} / {automations.length} {t('ov.enabledRules')}
@@ -161,7 +178,7 @@ export function AutomationsView() {
                     className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
                     title={t('btn.delete')}
                     aria-label={t('btn.delete')}
-                    onClick={() => deleteMut.mutate(auto.id)}
+                    onClick={() => setConfirmDelete(auto)}
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -218,7 +235,12 @@ export function AutomationsView() {
           <div className="flex flex-wrap items-end gap-3">
             <div className="min-w-[200px] flex-1">
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
-              <input className="rf-input font-mono-code" value={name} onChange={(e) => setName(e.target.value)} />
+              <input
+                className="rf-input font-mono-code"
+                value={name}
+                disabled={Boolean(editing)}
+                onChange={(e) => setName(e.target.value)}
+              />
             </div>
             {!editing && (
               <Select
@@ -258,6 +280,20 @@ export function AutomationsView() {
           />
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDelete)}
+        title={t('confirm.deleteTitle')}
+        message={t('confirm.deleteMessage', { name: confirmDelete?.name ?? '' })}
+        pending={deleteMut.isPending}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          if (confirmDelete) {
+            deleteMut.mutate(confirmDelete.id);
+            setConfirmDelete(null);
+          }
+        }}
+      />
     </div>
   );
 }

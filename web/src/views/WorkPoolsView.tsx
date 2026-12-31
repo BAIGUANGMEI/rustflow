@@ -6,7 +6,15 @@ import { formatRelTime } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { WorkPool, WorkQueue } from '../types/api';
-import { CodeBlock, EmptyState, Modal, Select, SwitchToggle } from '../components/ui/Primitives';
+import {
+  CodeBlock,
+  ConfirmModal,
+  EmptyState,
+  Modal,
+  QueryErrorBanner,
+  Select,
+  SwitchToggle,
+} from '../components/ui/Primitives';
 
 const POOL_PRESETS: Record<string, Record<string, unknown>> = {
   process: {
@@ -62,11 +70,13 @@ export function WorkPoolsView() {
 
   // Queue Modal
   const [queuePool, setQueuePool] = useState<WorkPool | null>(null);
+  const [editingQueue, setEditingQueue] = useState<WorkQueue | null>(null);
   const [qName, setQName] = useState('');
   const [qPriority, setQPriority] = useState(1);
   const [qCap, setQCap] = useState('');
   const [qDesc, setQDesc] = useState('');
   const [qPaused, setQPaused] = useState(false);
+  const [confirmDeleteQueue, setConfirmDeleteQueue] = useState<WorkQueue | null>(null);
 
   const openPoolModal = (pool: WorkPool | null) => {
     setEditingPool(pool);
@@ -156,6 +166,9 @@ export function WorkPoolsView() {
 
   return (
     <div className="flex flex-col gap-4">
+      {poolsQ.error && (
+        <QueryErrorBanner error={poolsQ.error} onRetry={() => void poolsQ.refetch()} />
+      )}
       <div className="flex items-center justify-between">
         <div className="text-[12.5px] text-[var(--text-muted)]">
           {pools.length} {t('ov.poolsCount')}
@@ -202,6 +215,7 @@ export function WorkPoolsView() {
                     type="button"
                     className="rf-btn rf-btn-ghost rf-btn-xs"
                     onClick={() => {
+                      setEditingQueue(null);
                       setQueuePool(pool);
                       setQName('');
                       setQPriority(1);
@@ -275,10 +289,27 @@ export function WorkPoolsView() {
                             />
                             <button
                               type="button"
+                              className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
+                              title={t('btn.edit')}
+                              aria-label={t('btn.edit')}
+                              onClick={() => {
+                                setEditingQueue(q);
+                                setQueuePool(pool);
+                                setQName(q.name);
+                                setQPriority(q.priority);
+                                setQCap(q.concurrency_limit != null ? String(q.concurrency_limit) : '');
+                                setQDesc(q.description ?? '');
+                                setQPaused(q.paused);
+                              }}
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
                               className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
                               title={t('btn.delete')}
                               aria-label={t('btn.delete')}
-                              onClick={() => deleteQueueMut.mutate(q)}
+                              onClick={() => setConfirmDeleteQueue(q)}
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
@@ -380,7 +411,12 @@ export function WorkPoolsView() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
-            <input className="rf-input font-mono-code" value={pName} onChange={(e) => setPName(e.target.value)} />
+            <input
+              className="rf-input font-mono-code"
+              value={pName}
+              disabled={Boolean(editingPool)}
+              onChange={(e) => setPName(e.target.value)}
+            />
           </div>
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.poolType')}</label>
@@ -423,8 +459,11 @@ export function WorkPoolsView() {
       {/* Queue Modal */}
       <Modal
         open={Boolean(queuePool)}
-        title={`${t('pools.modalQueue')} — ${queuePool?.name ?? ''}`}
-        onClose={() => setQueuePool(null)}
+        title={`${editingQueue ? t('pools.editQueue') : t('pools.modalQueue')} — ${queuePool?.name ?? ''}`}
+        onClose={() => {
+          setQueuePool(null);
+          setEditingQueue(null);
+        }}
         footer={
           <>
             <button type="button" className="rf-btn rf-btn-ghost" onClick={() => setQueuePool(null)}>
@@ -456,7 +495,12 @@ export function WorkPoolsView() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
-            <input className="rf-input font-mono-code" value={qName} onChange={(e) => setQName(e.target.value)} />
+            <input
+              className="rf-input font-mono-code"
+              value={qName}
+              disabled={Boolean(editingQueue)}
+              onChange={(e) => setQName(e.target.value)}
+            />
           </div>
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.priority')}</label>
@@ -494,6 +538,20 @@ export function WorkPoolsView() {
           </label>
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteQueue)}
+        title={t('confirm.deleteTitle')}
+        message={t('confirm.deleteMessage', { name: confirmDeleteQueue?.name ?? '' })}
+        pending={deleteQueueMut.isPending}
+        onCancel={() => setConfirmDeleteQueue(null)}
+        onConfirm={() => {
+          if (confirmDeleteQueue) {
+            deleteQueueMut.mutate(confirmDeleteQueue);
+            setConfirmDeleteQueue(null);
+          }
+        }}
+      />
     </div>
   );
 }

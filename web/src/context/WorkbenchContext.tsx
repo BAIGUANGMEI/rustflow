@@ -108,6 +108,7 @@ interface WorkbenchContextValue {
   setCommandPaletteOpen: (open: boolean) => void;
   authModalOpen: boolean;
   setAuthModalOpen: (open: boolean) => void;
+  setSuppressAutoAuthModal: (suppress: boolean) => void;
   metricsModalOpen: boolean;
   setMetricsModalOpen: (open: boolean) => void;
   webhookModalOpen: boolean;
@@ -162,10 +163,15 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const toastSeqRef = useRef(1);
   const authPromptedRef = useRef(false);
+  const suppressAutoAuthRef = useRef(false);
   const drawerRunIdRef = useRef<string | null>(drawerRunId);
   const eventsPausedRef = useRef(eventsPaused);
   drawerRunIdRef.current = drawerRunId;
   eventsPausedRef.current = eventsPaused;
+
+  const setSuppressAutoAuthModal = useCallback((suppress: boolean) => {
+    suppressAutoAuthRef.current = suppress;
+  }, []);
 
   const toast = useCallback((message: string, kind: ToastItem['kind'] = 'ok') => {
     const id = toastSeqRef.current++;
@@ -224,7 +230,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     setOnUnauthorized(() => {
-      if (!authPromptedRef.current) {
+      if (!suppressAutoAuthRef.current && !authPromptedRef.current) {
         authPromptedRef.current = true;
         setAuthModalOpen(true);
       }
@@ -280,7 +286,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     const onHash = () => {
       const parsed = parseHashRoute();
       setRoute(parsed.route);
-      if (parsed.runId) setDrawerRunId(parsed.runId);
+      setDrawerRunId(parsed.runId);
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
@@ -479,6 +485,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setCommandPaletteOpen,
       authModalOpen,
       setAuthModalOpen,
+      setSuppressAutoAuthModal,
       metricsModalOpen,
       setMetricsModalOpen,
       webhookModalOpen,
@@ -518,6 +525,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       selectedEventId,
       setAuth,
       setRefreshMs,
+      setSuppressAutoAuthModal,
       setTimeZone,
       theme,
       timeZone,

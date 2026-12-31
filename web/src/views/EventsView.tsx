@@ -6,7 +6,7 @@ import { formatClock, formatIsoWithOffset } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { EventRecord } from '../types/api';
-import { CodeBlock, EmptyState, SegmentedControl } from '../components/ui/Primitives';
+import { CodeBlock, EmptyState, QueryErrorBanner, SegmentedControl } from '../components/ui/Primitives';
 
 export function EventsView() {
   const { t } = useI18n();
@@ -53,6 +53,9 @@ export function EventsView() {
 
   return (
     <div className="flex flex-col gap-4">
+      {mode === 'history' && historyQ.error && (
+        <QueryErrorBanner error={historyQ.error} onRetry={() => void historyQ.refetch()} />
+      )}
       <div className="rf-card flex flex-wrap items-center justify-between gap-2.5 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <SegmentedControl

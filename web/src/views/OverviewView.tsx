@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { Activity, CalendarClock, CheckCircle2, Layers, Server, Webhook, Zap } from 'lucide-react';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import {
   classifyRunPhase,
   formatClock,
@@ -17,7 +17,7 @@ import { useWorkbench } from '../context/WorkbenchContext';
 import { ThroughputChart, type TimeWindow } from '../components/charts/ThroughputChart';
 import { DurationChart } from '../components/charts/DurationChart';
 import { StateDonut } from '../components/charts/StateDonut';
-import { IdChip, RunTimingCell, SegmentedControl, StateBadge } from '../components/ui/Primitives';
+import { IdChip, QueryErrorBanner, RunTimingCell, SegmentedControl, StateBadge } from '../components/ui/Primitives';
 
 const WINDOWS: TimeWindow[] = ['1h', '6h', '24h', '7d', 'all'];
 
@@ -25,6 +25,7 @@ export function OverviewView() {
   const { t, lang } = useI18n();
   const {
     refreshMs,
+    authModalOpen,
     navigate,
     openRunDrawer,
     liveEvents,
@@ -37,15 +38,18 @@ export function OverviewView() {
   const [windowKey, setWindowKey] = useState<TimeWindow>('all');
   const [nowTick, setNowTick] = useState(() => Date.now());
 
+  const pausePoll = (error: unknown) =>
+    authModalOpen || (error instanceof ApiError && (error.status === 401 || error.status === 403));
+
   const statsQ = useQuery({
     queryKey: ['stats'],
     queryFn: api.stats,
-    refetchInterval: refreshMs || false,
+    refetchInterval: (query) => (pausePoll(query.state.error) ? false : refreshMs || false),
   });
   const runsQ = useQuery({
     queryKey: ['flow-runs', 'overview'],
     queryFn: () => api.listFlowRuns({ limit: 100, offset: 0 }),
-    refetchInterval: refreshMs || false,
+    refetchInterval: (query) => (pausePoll(query.state.error) ? false : refreshMs || false),
     placeholderData: keepPreviousData,
   });
   const flowsQ = useQuery({
@@ -61,7 +65,8 @@ export function OverviewView() {
   const upcomingQ = useQuery({
     queryKey: ['upcoming-deployments'],
     queryFn: () => api.listUpcomingDeployments(8, 168),
-    refetchInterval: refreshMs ? Math.max(refreshMs * 3, 15_000) : false,
+    refetchInterval: (query) =>
+      pausePoll(query.state.error) ? false : refreshMs ? Math.max(refreshMs * 3, 15_000) : false,
   });
   const autosQ = useQuery({
     queryKey: ['automations'],
@@ -132,9 +137,22 @@ export function OverviewView() {
 
   return (
     <div className="flex flex-col gap-5">
+      {(statsQ.error || runsQ.error || flowsQ.error || poolsQ.error || upcomingQ.error || autosQ.error) && (
+        <QueryErrorBanner
+          error={statsQ.error || runsQ.error || flowsQ.error || poolsQ.error || upcomingQ.error || autosQ.error}
+          onRetry={() => {
+            void statsQ.refetch();
+            void runsQ.refetch();
+            void flowsQ.refetch();
+            void poolsQ.refetch();
+            void upcomingQ.refetch();
+            void autosQ.refetch();
+          }}
+        />
+      )}
       {/* KPI Bar + Window switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
           <span>{t('ov.window')}:</span>
           <SegmentedControl
             size="xs"
@@ -290,6 +308,9 @@ export function OverviewView() {
                 {pastCount} {t('phase.past')}
               </span>
               <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                {t('ov.latestRunsScope')}
+              </span>
+              <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
                 {timeZoneOffset}
               </span>
             </div>
@@ -341,7 +362,16 @@ export function OverviewView() {
                         onClick={() => openRunDrawer(r.id)}
                       >
                         <td className={firstTdBorder}>
-                          <div className="font-medium text-[var(--text)]">{r.name}</div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openRunDrawer(r.id);
+                            }}
+                            className="cursor-pointer text-left font-medium text-[var(--text)] hover:text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline"
+                          >
+                            {r.name}
+                          </button>
                           <div className="mt-0.5">
                             <IdChip id={r.id} />
                           </div>

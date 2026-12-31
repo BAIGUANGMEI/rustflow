@@ -424,6 +424,17 @@ export const zh: Record<TranslationKey, string> = {
   'access.keyOnceTitle': 'API Key 已创建（仅显示一次）',
   'access.keyOnceHint': '请立即复制妥善保存，服务端仅持久化其 SHA-256 摘要。',
   'access.expiresAt': '过期时间 (UTC RFC3339，可选)',
+  'access.useKeyNow': '立即使用此密钥',
+  'access.openModeAdminHint': '开放模式：签发的首个 API Key 必须为 admin 角色以避免自锁。',
+  'btn.retry': '重试',
+  'btn.confirm': '确认',
+  'btn.configureAuth': '配置认证',
+  'confirm.deleteTitle': '确认删除',
+  'confirm.deleteMessage': '确定删除「{name}」？此操作不可撤销。',
+  'confirm.revokeTitle': '确认吊销',
+  'confirm.revokeMessage': '确定吊销 API Key「{name}」？使用该密钥的客户端将立即失效。',
+  'ov.latestRunsScope': '最近 100 条运行',
+  'pools.editQueue': '编辑工作队列',
 
   // Auth Modal
   'auth.title': '身份认证与工作空间',

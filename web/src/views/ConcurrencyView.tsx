@@ -6,7 +6,7 @@ import { formatIsoShort } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { ConcurrencyLimit } from '../types/api';
-import { EmptyState, Modal, SwitchToggle } from '../components/ui/Primitives';
+import { EmptyState, Modal, QueryErrorBanner, SwitchToggle } from '../components/ui/Primitives';
 
 export function ConcurrencyView() {
   const { t } = useI18n();
@@ -82,6 +82,12 @@ export function ConcurrencyView() {
           <span>{t('btn.newLimit')}</span>
         </button>
       </div>
+
+      {limitsQ.error && (
+        <div className="p-3">
+          <QueryErrorBanner error={limitsQ.error} onRetry={() => void limitsQ.refetch()} />
+        </div>
+      )}
 
       <div className="overflow-x-auto">
         <table className="rf-table">

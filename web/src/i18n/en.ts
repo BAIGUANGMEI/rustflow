@@ -422,6 +422,17 @@ export const en = {
   'access.keyOnceTitle': 'API Key Created — Shown Once',
   'access.keyOnceHint': 'Copy and store this key now. Only its SHA-256 hash is persisted on the server.',
   'access.expiresAt': 'Expires At (UTC RFC3339, optional)',
+  'access.useKeyNow': 'Use this key now',
+  'access.openModeAdminHint': 'Open mode: the first API key must have role admin to prevent lockout.',
+  'btn.retry': 'Retry',
+  'btn.confirm': 'Confirm',
+  'btn.configureAuth': 'Configure Auth',
+  'confirm.deleteTitle': 'Confirm Deletion',
+  'confirm.deleteMessage': 'Delete "{name}"? This action cannot be undone.',
+  'confirm.revokeTitle': 'Confirm Revocation',
+  'confirm.revokeMessage': 'Revoke API key "{name}"? Any client using it will lose access immediately.',
+  'ov.latestRunsScope': 'Latest 100 runs',
+  'pools.editQueue': 'Edit Work Queue',
 
   // Auth Modal
   'auth.title': 'Authentication & Workspace',

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -23,7 +23,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { buildTimeZoneOptions } from '../lib/timezone';
 import { useI18n, type TranslationKey } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -67,6 +67,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     timeZoneOffset,
     setTimeZone,
     setCommandPaletteOpen,
+    authModalOpen,
     setAuthModalOpen,
     setMetricsModalOpen,
     sseStatus,
@@ -75,10 +76,25 @@ export function Layout({ children }: { children: React.ReactNode }) {
   } = useWorkbench();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sidebarOpen]);
+
   const statsQuery = useQuery({
     queryKey: ['stats'],
     queryFn: api.stats,
-    refetchInterval: refreshMs || false,
+    refetchInterval: (query) => {
+      const err = query.state.error;
+      if (authModalOpen || (err instanceof ApiError && (err.status === 401 || err.status === 403))) {
+        return false;
+      }
+      return refreshMs || false;
+    },
     staleTime: 2500,
   });
 
@@ -280,7 +296,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       {/* Mobile Drawer Sidebar */}
       {sidebarOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
+        <div
+          className="fixed inset-0 z-40 flex lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('nav.overview')}
+        >
           <div
             className="fixed inset-0 backdrop-blur-[2px]"
             style={{ background: 'var(--backdrop)' }}
@@ -321,10 +342,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
-              className="flex h-[32px] w-44 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)] sm:w-56"
+              aria-label={t('topbar.search')}
+              className="flex h-[32px] w-8 cursor-pointer items-center justify-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-0 text-[12px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)] sm:w-56 sm:justify-start sm:px-2.5"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="flex-1 truncate text-left">{t('topbar.search')}</span>
+              <span className="hidden flex-1 truncate text-left sm:inline">{t('topbar.search')}</span>
               <kbd className="hidden rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] sm:inline">
                 Ctrl K
               </kbd>

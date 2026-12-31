@@ -434,7 +434,7 @@ def _register_deployment(
     return dep_resp["deployment"], work_pool_id, work_queue_id
 
 
-def _start_session(
+def _prepare_session_args(
     fn: Callable[..., Any],
     flow_name: str,
     namespace: str,
@@ -444,30 +444,29 @@ def _start_session(
     kwargs: dict[str, Any],
     result_store: Optional[ResultStore],
     max_workers: int,
+    *,
     workspace: Optional[str] = None,
-) -> tuple[
-    Any,
-    FlowRunContext,
-    contextvars.Token[Optional[FlowRunContext]],
-    contextvars.Token[Optional[tuple[Optional[str], str, Optional[str], Optional[str]]]],
-    ThreadPoolExecutor,
-    dict[str, Any],
-]:
+) -> tuple[dict[str, Any], Optional[FlowRunContext], Optional[ResultStore], int, dict[str, Any]]:
     parent_flow = _current_flow.get()
     parent_task = _current_task.get()
     override = _attach_flow_override.get()
 
+    workspace_ov: Optional[str] = None
     if parent_flow is not None:
+        # Nested subflow invocation inside an active @flow / @task
+        attach_id = None
         endpoint = api_url or parent_flow.api_url or os.environ.get("RUSTFLOW_API_URL") or DEFAULT_API_URL
         token = api_key if api_key is not None else parent_flow.api_key
-        attach_id = None
         parent_task_run_id = parent_task.task_run_id if parent_task is not None else None
         root_flow_run_id = parent_flow.root_flow_run_id
         parameters_json = json.dumps(kwargs, default=str)
         effective_kwargs = kwargs
     else:
         if override is not None:
-            attach_id, endpoint, token_ov, params_ov = override
+            if len(override) >= 5:
+                attach_id, endpoint, token_ov, params_ov, workspace_ov = override[:5]
+            else:
+                attach_id, endpoint, token_ov, params_ov = override
             endpoint = endpoint or api_url or os.environ.get("RUSTFLOW_API_URL") or DEFAULT_API_URL
             token = token_ov if token_ov is not None else (
                 api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
@@ -497,44 +496,92 @@ def _start_session(
     resolved_ws = (
         workspace
         if workspace is not None
-        else ((parent_flow.workspace if parent_flow is not None else None) or os.environ.get("RUSTFLOW_WORKSPACE"))
+        else (
+            workspace_ov
+            if workspace_ov is not None
+            else (
+                (parent_flow.workspace if parent_flow is not None else None)
+                or os.environ.get("RUSTFLOW_WORKSPACE")
+            )
+        )
     )
     clean_ws = resolved_ws.strip() if resolved_ws and resolved_ws.strip() else None
-    try:
-        session = _native.NativeFlowSession.start(
-            endpoint=endpoint,
-            namespace=namespace,
-            flow_name=flow_name,
-            run_name=f"{flow_name}-run",
-            parameters_json=parameters_json,
-            attach_flow_run_id=attach_id,
-            parent_task_run_id=parent_task_run_id,
-            root_flow_run_id=root_flow_run_id,
-            api_key=clean_token,
-            workspace=clean_ws,
-        )
-    except RuntimeError as exc:
-        raise RustflowError(str(exc)) from exc
+    start_kwargs: dict[str, Any] = {
+        "endpoint": endpoint,
+        "namespace": namespace,
+        "flow_name": flow_name,
+        "run_name": f"{flow_name}-run",
+        "parameters_json": parameters_json,
+        "attach_flow_run_id": attach_id,
+        "parent_task_run_id": parent_task_run_id,
+        "root_flow_run_id": root_flow_run_id,
+        "api_key": clean_token,
+        "workspace": clean_ws,
+    }
+    return start_kwargs, parent_flow, result_store, max(1, max_workers), effective_kwargs
 
+
+def _bind_started_session(
+    session: Any,
+    start_kwargs: dict[str, Any],
+    parent_flow: Optional[FlowRunContext],
+    result_store: Optional[ResultStore],
+    pool_workers: int,
+) -> tuple[Any, FlowRunContext, Any, Any, ThreadPoolExecutor]:
     resolved_store = (
         result_store
         or (parent_flow.result_store if parent_flow is not None else None)
         or default_result_store()
     )
-    executor = ThreadPoolExecutor(max_workers=max(1, max_workers))
+    executor = ThreadPoolExecutor(max_workers=pool_workers)
     flow_ctx = FlowRunContext(
         session=session,
         flow_run_id=session.flow_run_id,
-        root_flow_run_id=root_flow_run_id or session.flow_run_id,
-        api_url=endpoint,
-        api_key=clean_token,
-        workspace=clean_ws,
+        root_flow_run_id=start_kwargs["root_flow_run_id"] or session.flow_run_id,
+        api_url=start_kwargs["endpoint"],
+        api_key=start_kwargs["api_key"],
+        workspace=start_kwargs["workspace"],
         result_store=resolved_store,
         executor=executor,
     )
     ctx_token = _current_flow.set(flow_ctx)
     # Clear override while executing the flow body so nested subflows create their own child runs.
     override_token = _attach_flow_override.set(None)
+    return session, flow_ctx, ctx_token, override_token, executor
+
+
+def _start_session(
+    fn: Callable[..., Any],
+    flow_name: str,
+    namespace: str,
+    api_url: Optional[str],
+    api_key: Optional[str],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    result_store: Optional[ResultStore],
+    max_workers: int,
+    *,
+    workspace: Optional[str] = None,
+) -> tuple[Any, FlowRunContext, Any, Any, ThreadPoolExecutor, dict[str, Any]]:
+    start_kwargs, parent_flow, rstore, pool_workers, effective_kwargs = _prepare_session_args(
+        fn,
+        flow_name,
+        namespace,
+        api_url,
+        api_key,
+        args,
+        kwargs,
+        result_store,
+        max_workers,
+        workspace=workspace,
+    )
+    try:
+        session = _native.NativeFlowSession.start(**start_kwargs)
+    except RuntimeError as exc:
+        raise RustflowError(str(exc)) from exc
+    session, flow_ctx, ctx_token, override_token, executor = _bind_started_session(
+        session, start_kwargs, parent_flow, rstore, pool_workers
+    )
     return session, flow_ctx, ctx_token, override_token, executor, effective_kwargs
 
 
@@ -557,8 +604,26 @@ def flow(
 
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                session, _ctx, ctx_token, ov_token, executor, call_kwargs = _start_session(
-                    fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers, workspace=workspace
+                start_kwargs, parent_flow, rstore, pool_workers, call_kwargs = _prepare_session_args(
+                    fn,
+                    flow_name,
+                    namespace,
+                    api_url,
+                    api_key,
+                    args,
+                    kwargs,
+                    result_store,
+                    max_workers,
+                    workspace=workspace,
+                )
+                try:
+                    raw_session = await asyncio.to_thread(
+                        _native.NativeFlowSession.start, **start_kwargs
+                    )
+                except RuntimeError as exc:
+                    raise RustflowError(str(exc)) from exc
+                session, _ctx, ctx_token, ov_token, executor = _bind_started_session(
+                    raw_session, start_kwargs, parent_flow, rstore, pool_workers
                 )
                 try:
                     with attach_logging_bridge():
@@ -850,7 +915,7 @@ def flow(
                 except json.JSONDecodeError:
                     raw_params = {}
                 call_kwargs = coerce_flow_parameters(fn, raw_params)
-                ov_tok = _attach_flow_override.set((run_id, endpoint, token, params_json))
+                ov_tok = _attach_flow_override.set((run_id, endpoint, token, params_json, ws))
                 try:
                     if inspect.iscoroutinefunction(fn):
                         asyncio.run(wrapper(**call_kwargs))
@@ -1100,7 +1165,8 @@ def task(
                 if pending_meta is not None:
                     upstream_ids, future_handle = pending_meta
                     _pending_task_meta.set(None)
-                task_run_id, version = session.create_task_run(
+                task_run_id, version = await asyncio.to_thread(
+                    session.create_task_run,
                     task_key=task_name,
                     name=task_name,
                     cache_key=cache_key,
@@ -1113,7 +1179,8 @@ def task(
                 while True:
                     lease_guard = None
                     while True:
-                        should_run, version, extra, marker = _negotiate_running(
+                        should_run, version, extra, marker = await asyncio.to_thread(
+                            _negotiate_running,
                             session,
                             task_run_id,
                             version,
@@ -1147,13 +1214,19 @@ def task(
                         _current_task.reset(task_token)
                         if lease_guard is not None:
                             try:
-                                lease_guard.release()
+                                await asyncio.to_thread(lease_guard.release)
                             except Exception:
                                 pass
                             lease_guard = None
                         try:
-                            session.propose_task_state(
-                                task_run_id, version, "cancelled", str(exc) or type(exc).__name__, None, "{}"
+                            await asyncio.to_thread(
+                                session.propose_task_state,
+                                task_run_id,
+                                version,
+                                "cancelled",
+                                str(exc) or type(exc).__name__,
+                                None,
+                                "{}",
                             )
                         except Exception:
                             pass
@@ -1162,11 +1235,12 @@ def task(
                         _current_task.reset(task_token)
                         if lease_guard is not None:
                             try:
-                                lease_guard.release()
+                                await asyncio.to_thread(lease_guard.release)
                             except Exception:
                                 pass
                             lease_guard = None
-                        should_retry, version, attempt, wait_s = _handle_task_failure(
+                        should_retry, version, attempt, wait_s = await asyncio.to_thread(
+                            _handle_task_failure,
                             session,
                             task_run_id,
                             version,
@@ -1185,11 +1259,12 @@ def task(
                         _current_task.reset(task_token)
                         if lease_guard is not None:
                             try:
-                                lease_guard.release()
+                                await asyncio.to_thread(lease_guard.release)
                             except Exception:
                                 pass
                             lease_guard = None
-                        _persist_and_complete(
+                        await asyncio.to_thread(
+                            _persist_and_complete,
                             session,
                             task_run_id,
                             task_name,
@@ -1366,7 +1441,58 @@ def task(
 
                 return ctx_copy.run(_invoke)
 
-            fut._future = flow_ctx.executor.submit(_run_in_thread)
+            pending_underlying = []
+            seen_underlying: set[int] = set()
+            for uf in upstream_futs:
+                raw_f = uf._future
+                if raw_f is not None and id(raw_f) not in seen_underlying:
+                    seen_underlying.add(id(raw_f))
+                    pending_underlying.append(raw_f)
+
+            if not pending_underlying:
+                fut._future = flow_ctx.executor.submit(_run_in_thread)
+                return fut
+
+            from concurrent.futures import Future as _ConcurrentFuture
+
+            outer: _ConcurrentFuture[Any] = _ConcurrentFuture()
+            fut._future = outer
+            gate_lock = threading.Lock()
+            remaining = [len(pending_underlying)]
+            dispatched = [False]
+
+            def _run_into_outer() -> None:
+                if not outer.set_running_or_notify_cancel():
+                    return
+                try:
+                    outer.set_result(_run_in_thread())
+                except BaseException as exc:
+                    outer.set_exception(exc)
+
+            def _on_upstream_done(done_fut: _ConcurrentFuture[Any]) -> None:
+                with gate_lock:
+                    if dispatched[0]:
+                        return
+                    if done_fut.cancelled():
+                        dispatched[0] = True
+                        outer.cancel()
+                        return
+                    exc = done_fut.exception()
+                    if exc is not None:
+                        dispatched[0] = True
+                        outer.set_exception(exc)
+                        return
+                    remaining[0] -= 1
+                    if remaining[0] > 0:
+                        return
+                    dispatched[0] = True
+                try:
+                    flow_ctx.executor.submit(_run_into_outer)
+                except BaseException as exc:
+                    outer.set_exception(exc)
+
+            for raw_f in pending_underlying:
+                raw_f.add_done_callback(_on_upstream_done)
             return fut
 
         def map_items(*iterables: Iterable[Any], **static_kwargs: Any) -> list[TaskFuture]:

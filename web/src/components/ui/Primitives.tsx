@@ -435,6 +435,107 @@ export function SegmentedControl<T extends string>({
   );
 }
 
+import { ApiError } from '../../lib/api';
+
+export function QueryErrorBanner({
+  error,
+  onRetry,
+  className = '',
+}: {
+  error: unknown;
+  onRetry?: () => void;
+  className?: string;
+}) {
+  const { t } = useI18n();
+  const { setAuthModalOpen } = useWorkbench();
+  if (!error) return null;
+  const status = error instanceof ApiError ? error.status : null;
+  const message = error instanceof Error ? error.message : String(error);
+  const needsAuth = status === 401 || status === 403;
+
+  return (
+    <div
+      role="alert"
+      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--bad)]/40 bg-[var(--bad-soft)] px-3.5 py-2.5 text-[12px] text-[var(--bad)] ${className}`}
+    >
+      <div className="min-w-0 flex-1">
+        {status != null && (
+          <span className="mr-1.5 rounded bg-[var(--bad)]/15 px-1.5 py-0.5 font-mono-code text-[10.5px] font-semibold">
+            HTTP {status}
+          </span>
+        )}
+        <span className="text-[var(--text)]">{message}</span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {needsAuth && (
+          <button
+            type="button"
+            className="rf-btn rf-btn-ghost rf-btn-xs"
+            onClick={() => setAuthModalOpen(true)}
+          >
+            {t('btn.configureAuth')}
+          </button>
+        )}
+        {onRetry && (
+          <button
+            type="button"
+            className="rf-btn rf-btn-ghost rf-btn-xs"
+            onClick={onRetry}
+          >
+            {t('btn.retry')}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ConfirmModal({
+  open,
+  title,
+  message,
+  confirmLabel,
+  danger = true,
+  pending = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  pending?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <Modal
+      open={open}
+      title={title}
+      onClose={onCancel}
+      footer={
+        <>
+          <button type="button" className="rf-btn rf-btn-ghost" onClick={onCancel} disabled={pending}>
+            {t('btn.cancel')}
+          </button>
+          <button
+            type="button"
+            className={`rf-btn ${danger ? 'rf-btn-danger' : 'rf-btn-primary'}`}
+            onClick={onConfirm}
+            disabled={pending}
+          >
+            {confirmLabel ?? t('btn.confirm')}
+          </button>
+        </>
+      }
+    >
+      <p className="m-0 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">{message}</p>
+    </Modal>
+  );
+}
+
 export function ToastStack() {
   const { toasts, dismissToast } = useWorkbench();
   if (!toasts.length) return null;
@@ -447,7 +548,12 @@ export function ToastStack() {
   };
 
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-[80] flex flex-col gap-2">
+    <div
+      role="status"
+      aria-live="polite"
+      aria-atomic="false"
+      className="pointer-events-none fixed bottom-4 right-4 z-[80] flex flex-col gap-2"
+    >
       {toasts.map((item) => (
         <div
           key={item.id}

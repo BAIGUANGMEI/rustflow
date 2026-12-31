@@ -97,10 +97,10 @@ _current_task: ContextVar[Optional[TaskRunContext]] = ContextVar("rustflow_curre
 _pending_task_meta: ContextVar[Optional[tuple[list[str], Optional[TaskFuture]]]] = ContextVar(
     "rustflow_pending_task_meta", default=None
 )
-# Tuple: (attach_flow_run_id, api_url, api_key, parameters_json)
-_attach_flow_override: ContextVar[Optional[tuple[Optional[str], str, Optional[str], Optional[str]]]] = (
-    ContextVar("rustflow_attach_flow_override", default=None)
-)
+# Tuple: (attach_flow_run_id, api_url, api_key, parameters_json, workspace)
+_attach_flow_override: ContextVar[
+    Optional[tuple[Optional[str], str, Optional[str], Optional[str], Optional[str]]]
+] = ContextVar("rustflow_attach_flow_override", default=None)
 
 
 def get_flow_context() -> FlowRunContext:

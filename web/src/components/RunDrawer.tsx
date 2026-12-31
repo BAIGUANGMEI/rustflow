@@ -27,9 +27,11 @@ import { useWorkbench } from '../context/WorkbenchContext';
 import type { ArtifactKind, LogEntry } from '../types/api';
 import {
   CodeBlock,
+  ConfirmModal,
   EmptyState,
   IdChip,
   Modal,
+  QueryErrorBanner,
   RunPhaseTag,
   SegmentedControl,
   Select,
@@ -57,6 +59,7 @@ export function RunDrawer() {
   const [liveLogsActive, setLiveLogsActive] = useState(false);
   const [streamedLogs, setStreamedLogs] = useState<LogEntry[]>([]);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [confirmDeleteArtId, setConfirmDeleteArtId] = useState<string | null>(null);
   const [cancelReason, setCancelReason] = useState('cancelled via Web UI');
   const [artifactModalOpen, setArtifactModalOpen] = useState(false);
   const [artKind, setArtKind] = useState<ArtifactKind>('markdown');
@@ -107,7 +110,7 @@ export function RunDrawer() {
 
   // Fetch-based SSE log tail scoped to this run (supports Basic/Bearer Auth cleanly)
   useEffect(() => {
-    if (!drawerRunId || !liveLogsActive) return;
+    if (!drawerRunId || !liveLogsActive || tab !== 'logs') return;
     const controller = new AbortController();
     const qs = new URLSearchParams({ flow_run_id: drawerRunId });
     if (logTaskId) qs.set('task_run_id', logTaskId);
@@ -134,7 +137,7 @@ export function RunDrawer() {
       },
     });
     return () => controller.abort();
-  }, [auth, drawerRunId, liveLogsActive, logTaskId, toast]);
+  }, [auth, drawerRunId, liveLogsActive, logTaskId, tab, toast]);
 
   const cancelMut = useMutation({
     mutationFn: () => api.cancelFlowRun(drawerRunId!, cancelReason.trim() || 'cancelled via Web UI'),
@@ -233,6 +236,8 @@ export function RunDrawer() {
       />
 
       <aside
+        role="dialog"
+        aria-modal="true"
         className={`rf-drawer-enter relative z-10 flex h-full flex-col border-l border-[var(--border-strong)] bg-[var(--surface)] shadow-[var(--shadow-lg)] transition-[width] duration-200 ${
           expanded ? 'w-[94vw] max-w-[1380px]' : 'w-full max-w-[820px]'
         }`}
@@ -443,20 +448,25 @@ export function RunDrawer() {
               )}
             </div>
           ) : tab === 'logs' ? (
-            <LogConsole
-              logs={mergedLogs}
-              tasks={taskRuns}
-              selectedTaskId={logTaskId}
-              onSelectTaskId={setLogTaskId}
-              levelFilter={logLevel}
-              onLevelFilter={setLogLevel}
-              searchValue={logSearch}
-              onSearchChange={setLogSearch}
-              liveActive={liveLogsActive}
-              onToggleLive={() => setLiveLogsActive((a) => !a)}
-              downloadName={`rustflow-${drawerRunId}.log`}
-              heightClass="h-[58vh]"
-            />
+            <div className="flex flex-col gap-2">
+              {logsQ.error && (
+                <QueryErrorBanner error={logsQ.error} onRetry={() => void logsQ.refetch()} />
+              )}
+              <LogConsole
+                logs={mergedLogs}
+                tasks={taskRuns}
+                selectedTaskId={logTaskId}
+                onSelectTaskId={setLogTaskId}
+                levelFilter={logLevel}
+                onLevelFilter={setLogLevel}
+                searchValue={logSearch}
+                onSearchChange={setLogSearch}
+                liveActive={liveLogsActive}
+                onToggleLive={() => setLiveLogsActive((a) => !a)}
+                downloadName={`rustflow-${drawerRunId}.log`}
+                heightClass="h-[58vh]"
+              />
+            </div>
           ) : tab === 'artifacts' ? (
             <div className="flex flex-col gap-3">
               <div className="flex justify-end">
@@ -476,13 +486,15 @@ export function RunDrawer() {
                   <ArtifactCard
                     key={art.id}
                     artifact={art}
-                    onDelete={(id) => deleteArtMut.mutate(id)}
+                    onDelete={(id) => setConfirmDeleteArtId(id)}
                   />
                 ))
               )}
             </div>
           ) : tab === 'transitions' ? (
-            transitionsQ.isLoading ? (
+            transitionsQ.error ? (
+              <QueryErrorBanner error={transitionsQ.error} onRetry={() => void transitionsQ.refetch()} />
+            ) : transitionsQ.isLoading ? (
               <div className="py-10 text-center text-[var(--text-muted)]">{t('label.loading')}</div>
             ) : transitions.length === 0 ? (
               <EmptyState message={t('drawer.noTransitions')} />
@@ -572,7 +584,9 @@ export function RunDrawer() {
                 <div className="mb-1.5 text-[11.5px] font-semibold text-[var(--text-secondary)]">
                   {t('drawer.subflows')} ({subflows.length})
                 </div>
-                {subflows.length === 0 ? (
+                {subflowsQ.error ? (
+                  <QueryErrorBanner error={subflowsQ.error} onRetry={() => void subflowsQ.refetch()} />
+                ) : subflows.length === 0 ? (
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3 text-[12px] text-[var(--text-muted)]">
                     {t('drawer.noSubflows')}
                   </div>
@@ -598,6 +612,19 @@ export function RunDrawer() {
       </aside>
 
       {/* Cancel modal */}
+      <ConfirmModal
+        open={Boolean(confirmDeleteArtId)}
+        title={t('confirm.deleteTitle')}
+        message={t('confirm.deleteMessage', { name: confirmDeleteArtId ?? '' })}
+        pending={deleteArtMut.isPending}
+        onCancel={() => setConfirmDeleteArtId(null)}
+        onConfirm={() => {
+          if (confirmDeleteArtId) {
+            deleteArtMut.mutate(confirmDeleteArtId);
+            setConfirmDeleteArtId(null);
+          }
+        }}
+      />
       <Modal
         open={cancelOpen}
         title={t('btn.cancel')}

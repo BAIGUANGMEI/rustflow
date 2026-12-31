@@ -6,7 +6,14 @@ import { formatIsoShort } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { Variable } from '../types/api';
-import { CopyButton, EmptyState, Modal, SwitchToggle } from '../components/ui/Primitives';
+import {
+  ConfirmModal,
+  CopyButton,
+  EmptyState,
+  Modal,
+  QueryErrorBanner,
+  SwitchToggle,
+} from '../components/ui/Primitives';
 
 export function VariablesView() {
   const { t } = useI18n();
@@ -27,6 +34,7 @@ export function VariablesView() {
   const [descInput, setDescInput] = useState('');
   const [isSecret, setIsSecret] = useState(false);
   const [valDirty, setValDirty] = useState(false);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   const openModal = (v: Variable | null) => {
     setEditing(v);
@@ -132,6 +140,12 @@ export function VariablesView() {
         </button>
       </div>
 
+      {varsQ.error && (
+        <div className="p-3">
+          <QueryErrorBanner error={varsQ.error} onRetry={() => void varsQ.refetch()} />
+        </div>
+      )}
+
       <div className="overflow-x-auto">
         <table className="rf-table">
           <thead>
@@ -202,7 +216,7 @@ export function VariablesView() {
                           className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
                           title={t('btn.delete')}
                           aria-label={t('btn.delete')}
-                          onClick={() => deleteMut.mutate(v.key)}
+                          onClick={() => setConfirmDeleteKey(v.key)}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -270,6 +284,20 @@ export function VariablesView() {
           </label>
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteKey)}
+        title={t('confirm.deleteTitle')}
+        message={t('confirm.deleteMessage', { name: confirmDeleteKey ?? '' })}
+        pending={deleteMut.isPending}
+        onCancel={() => setConfirmDeleteKey(null)}
+        onConfirm={() => {
+          if (confirmDeleteKey) {
+            deleteMut.mutate(confirmDeleteKey);
+            setConfirmDeleteKey(null);
+          }
+        }}
+      />
     </div>
   );
 }

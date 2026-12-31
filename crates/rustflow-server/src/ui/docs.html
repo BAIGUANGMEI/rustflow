@@ -508,6 +508,7 @@
           <span class="muted truncate" id="topbarSummary">Loading /openapi.json…</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
+          <input type="text" id="docsWorkspace" class="input-control mono" placeholder="Workspace (default)" style="width:140px;height:28px" />
           <input type="password" id="docsApiKey" class="input-control mono" placeholder="API Key (optional)" style="width:170px;height:28px" />
           <span class="pill-tag mono">gRPC: proto/rustflow/v1/*.proto</span>
         </div>
@@ -536,28 +537,55 @@
 
       function loadAuthConfig() {
         try {
-          const raw = localStorage.getItem('rf_auth_config');
-          if (raw) {
-            const parsed = JSON.parse(raw);
+          const savedWs = localStorage.getItem('rf_workspace_pref') || '';
+          const rawSession = sessionStorage.getItem('rf_auth_session');
+          if (rawSession) {
+            const parsed = JSON.parse(rawSession);
             return {
               mode: parsed.mode === 'bearer' || parsed.mode === 'basic' ? parsed.mode : 'none',
               apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
               username: typeof parsed.username === 'string' ? parsed.username : '',
               password: typeof parsed.password === 'string' ? parsed.password : '',
-              workspace: typeof parsed.workspace === 'string' ? parsed.workspace : '',
+              workspace: typeof parsed.workspace === 'string' && parsed.workspace ? parsed.workspace : savedWs,
             };
           }
-          const legacyKey = localStorage.getItem('rf_api_key') || '';
-          const legacyWs = localStorage.getItem('rf_workspace') || '';
+          const rawLegacy = localStorage.getItem('rf_auth_config');
+          if (rawLegacy) {
+            const parsed = JSON.parse(rawLegacy);
+            const ws = typeof parsed.workspace === 'string' ? parsed.workspace : savedWs;
+            return {
+              mode: 'none',
+              apiKey: '',
+              username: '',
+              password: '',
+              workspace: ws,
+            };
+          }
           return {
-            mode: legacyKey ? 'bearer' : 'none',
-            apiKey: legacyKey,
+            mode: 'none',
+            apiKey: '',
             username: '',
             password: '',
-            workspace: legacyWs,
+            workspace: savedWs,
           };
         } catch {
           return { mode: 'none', apiKey: '', username: '', password: '', workspace: '' };
+        }
+      }
+
+      function persistAuthConfig(auth) {
+        try {
+          sessionStorage.setItem('rf_auth_session', JSON.stringify(auth));
+          if (auth.workspace && auth.workspace.trim()) {
+            localStorage.setItem('rf_workspace_pref', auth.workspace.trim());
+          } else {
+            localStorage.removeItem('rf_workspace_pref');
+          }
+          localStorage.removeItem('rf_auth_config');
+          localStorage.removeItem('rf_api_key');
+          localStorage.removeItem('rf_workspace');
+        } catch {
+          // ignore storage errors
         }
       }
 
@@ -971,24 +999,39 @@
         applyTheme();
       });
 
+      const wsInput = $('#docsWorkspace');
+      if (wsInput) {
+        wsInput.value = state.auth.workspace || '';
+        wsInput.addEventListener('input', (e) => {
+          state.auth = { ...state.auth, workspace: e.target.value.trim() };
+          persistAuthConfig(state.auth);
+          const entry = state.operations.find((o) => o.key === state.selectedKey);
+          if (entry) updateCurl(entry);
+        });
+      }
+
       const keyInput = $('#docsApiKey');
       if (keyInput) {
         keyInput.value = state.auth.mode === 'bearer' ? state.auth.apiKey : '';
         keyInput.addEventListener('input', (e) => {
           const val = e.target.value.trim();
-          state.auth = {
-            mode: val ? 'bearer' : 'none',
-            apiKey: val,
-            username: '',
-            password: '',
-            workspace: state.auth.workspace || '',
-          };
-          try {
-            localStorage.setItem('rf_auth_config', JSON.stringify(state.auth));
-            localStorage.removeItem('rf_api_key');
-          } catch {
-            // ignore storage errors
+          if (val) {
+            state.auth = {
+              ...state.auth,
+              mode: 'bearer',
+              apiKey: val,
+            };
+          } else if (state.auth.mode === 'bearer') {
+            state.auth = {
+              ...state.auth,
+              mode: 'none',
+              apiKey: '',
+            };
+          } else {
+            // Preserve existing Basic Auth credentials when API key field stays empty.
+            return;
           }
+          persistAuthConfig(state.auth);
           const entry = state.operations.find((o) => o.key === state.selectedKey);
           if (entry) updateCurl(entry);
         });
