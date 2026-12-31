@@ -107,6 +107,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -117,6 +119,8 @@ jobs:
           python-version: "3.12"
       - name: Check release versions
         run: python scripts/check_release.py
+      - name: Lint the standalone PyO3 crate
+        run: cargo clippy --locked --manifest-path crates/rustflow-sdk-python/Cargo.toml --all-targets -- -D warnings
       - run: cargo build --locked -p rustflow-cli
       - working-directory: crates/rustflow-sdk-python
         run: |
