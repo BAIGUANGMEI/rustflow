@@ -14,8 +14,12 @@ All notable changes to `rustflow` are documented here (matching repository `CHAN
 - S3 reads respect the configured bucket and prefix, handle encoded object keys and close the response stream.
 - Invalid retry and concurrency settings fail at task definition. Parameters without a Python default are required even when they accept null.
 
+### Workbench workspace changes
+- Reconnecting clears revealed values, editor drafts and selections. Previously a variable with the same name could still show its value from the last workspace.
+- Pending requests from the previous connection are cancelled. Late responses cannot reopen the login dialog or continue a bulk cancellation in a different workspace.
+
 ### Upgrade notes
-No new migrations since v0.1.2. Update the Python wheel, restart workers and refresh deployed schemas with `.deploy()` or `.serve()`. For a nullable argument that callers may omit, declare a default such as `label: str | None = None`.
+No new migrations since v0.1.2. Update the server and reload open workbench tabs. Update the Python wheel, restart workers and refresh deployed schemas with `.deploy()` or `.serve()`. For a nullable argument that callers may omit, declare a default such as `label: str | None = None`.
 
 ## [0.1.2] — 2026-12-31
 
