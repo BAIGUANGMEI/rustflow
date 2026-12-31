@@ -113,6 +113,86 @@ impl M6TestServer {
 }
 
 #[tokio::test]
+async fn conditional_registration_preserves_operator_settings_and_exact_names() {
+    let srv = M6TestServer::start().await;
+    let pools = "/api/v1/work-pools";
+    let name = "ops + batch/1";
+    let filter = "name=ops+%2B+batch%2F1";
+
+    let (status, pool) = srv
+        .http_json(
+            Method::POST,
+            pools,
+            Some(json!({
+                "name": name, "pool_type": "docker", "base_job_template": {"image": "owner:1"},
+                "paused": true, "if_not_exists": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let queues = format!(
+        "{pools}/{}/queues",
+        pool["work_pool"]["id"].as_str().unwrap()
+    );
+
+    for (path, key, defaults, settings) in [
+        (pools, "work_pool", json!({"pool_type":"process"}), pool),
+        (queues.as_str(), "work_queue", json!({"priority":1}), {
+            let (st, queue) = srv
+                .http_json(
+                    Method::POST,
+                    &queues,
+                    Some(json!({
+                        "name": name, "priority": 9, "concurrency_limit": 2, "paused": true,
+                        "description": "operator", "if_not_exists": true,
+                    })),
+                )
+                .await;
+            assert_eq!(st, StatusCode::OK);
+            queue
+        }),
+    ] {
+        let mut draft = defaults;
+        draft["name"] = json!(name);
+        draft["if_not_exists"] = json!(true);
+        let (st, stored) = srv.http_json(Method::POST, path, Some(draft.clone())).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(stored, settings);
+
+        draft["name"] = json!("another");
+        assert_eq!(
+            srv.http_json(Method::POST, path, Some(draft.clone()))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let list = format!("{key}s");
+        let (st, matches) = srv
+            .http_json(Method::GET, &format!("{path}?{filter}"), None)
+            .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(matches[&list], json!([settings[key]]));
+        let (_, none) = srv
+            .http_json(Method::GET, &format!("{path}?name=ops"), None)
+            .await;
+        assert_eq!(none[&list], json!([]));
+
+        // Normal explicit upserts still replace the operator's settings.
+        draft["name"] = json!(name);
+        draft.as_object_mut().unwrap().remove("if_not_exists");
+        let (st, replaced) = srv.http_json(Method::POST, path, Some(draft)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(replaced[key]["id"], settings[key]["id"]);
+        assert_eq!(replaced[key]["paused"], false);
+    }
+    let (_, skipped) = srv
+        .http_json(Method::GET, &format!("{pools}?{filter}&offset=1"), None)
+        .await;
+    assert_eq!(skipped["work_pools"], json!([]));
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn work_queues_priority_pause_and_cap_enforced_over_http_and_grpc() {
     let srv = M6TestServer::start().await;
 

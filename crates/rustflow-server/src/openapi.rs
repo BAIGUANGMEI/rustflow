@@ -1440,6 +1440,13 @@ fn build_paths(
             }
         }),
     );
+    let exact_name = json!({
+        "name": "name", "in": "query", "required": false,
+        "description": "Return only the pool or queue with this exact name.",
+        "schema": { "type": "string" }
+    });
+    let mut pool_params = pagination_params();
+    pool_params.push(exact_name.clone());
     map.insert(
         "/api/v1/work-pools/{id}/queues".to_string(),
         json!({
@@ -1447,7 +1454,7 @@ fn build_paths(
                 "operationId": "listWorkQueues",
                 "tags": ["Work Pools"],
                 "summary": "List work queues in a work pool",
-                "parameters": [path_id_param("id", "Work pool UUID.")],
+                "parameters": [path_id_param("id", "Work pool UUID."), exact_name],
                 "responses": merge_responses(
                     json!({
                         "200": json_response("List of work queues ordered by priority", json!({
@@ -1537,7 +1544,7 @@ fn build_paths(
                 "operationId": "listWorkPools",
                 "tags": ["Work Pools"],
                 "summary": "List work pools",
-                "parameters": pagination_params(),
+                "parameters": pool_params,
                 "responses": merge_responses(
                     json!({
                         "200": json_response("List of work pools", json!({
@@ -2217,6 +2224,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
             "required": ["name"],
             "properties": {
                 "name": { "type": "string" },
+                "if_not_exists": { "type": "boolean", "default": false, "description": "Return an existing queue without changing its settings." },
                 "priority": { "type": "integer", "minimum": 1, "default": 1 },
                 "concurrency_limit": { "type": ["integer", "null"], "minimum": 0 },
                 "paused": { "type": "boolean", "default": false },
@@ -2299,6 +2307,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
             "required": ["name", "pool_type"],
             "properties": {
                 "name": { "type": "string" },
+                "if_not_exists": { "type": "boolean", "default": false, "description": "Return an existing pool without changing its settings." },
                 "pool_type": { "type": "string" },
                 "base_job_template": { "type": "object", "additionalProperties": true },
                 "paused": { "type": "boolean", "default": false }

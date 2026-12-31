@@ -102,9 +102,23 @@ const fn default_active() -> bool {
 }
 
 #[derive(Debug, Deserialize)]
+struct WorkPoolQuery {
+    name: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkQueueQuery {
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct UpsertWorkPoolRequest {
     name: String,
     pool_type: String,
+    #[serde(default)]
+    if_not_exists: bool,
     #[serde(default = "default_empty_obj")]
     base_job_template: serde_json::Value,
     #[serde(default)]
@@ -114,6 +128,8 @@ struct UpsertWorkPoolRequest {
 #[derive(Debug, Deserialize)]
 struct UpsertWorkQueueRequest {
     name: String,
+    #[serde(default)]
+    if_not_exists: bool,
     #[serde(default = "default_priority")]
     priority: i32,
     concurrency_limit: Option<i64>,
@@ -841,16 +857,16 @@ async fn upsert_concurrency_limit(
 
 async fn list_work_pools(
     State(state): State<HttpState>,
-    Query(q): Query<PaginationQuery>,
+    Query(q): Query<WorkPoolQuery>,
 ) -> Response {
     let pagination = Pagination::new(q.limit.unwrap_or(50), q.offset.unwrap_or(0));
-    match state
-        .coordinator
-        .storage()
-        .work_pools()
-        .list_work_pools(pagination)
-        .await
-    {
+    let repo = state.coordinator.storage().work_pools();
+    let result = match q.name {
+        Some(_) if pagination.offset > 0 => Ok(Vec::new()),
+        Some(name) => repo.get_work_pool_by_name(&name).await.map(Vec::from_iter),
+        None => repo.list_work_pools(pagination).await,
+    };
+    match result {
         Ok(pools) => (StatusCode::OK, Json(json!({ "work_pools": pools }))).into_response(),
         Err(err) => error_response(err),
     }
@@ -860,18 +876,19 @@ async fn upsert_work_pool(
     State(state): State<HttpState>,
     Json(req): Json<UpsertWorkPoolRequest>,
 ) -> Response {
-    match state
-        .coordinator
-        .storage()
-        .work_pools()
-        .upsert_work_pool(UpsertWorkPool {
-            name: req.name,
-            pool_type: req.pool_type,
-            base_job_template: req.base_job_template,
-            paused: req.paused,
-        })
-        .await
-    {
+    let repo = state.coordinator.storage().work_pools();
+    let cmd = UpsertWorkPool {
+        name: req.name,
+        pool_type: req.pool_type,
+        base_job_template: req.base_job_template,
+        paused: req.paused,
+    };
+    let result = if req.if_not_exists {
+        repo.get_or_create_work_pool(cmd).await
+    } else {
+        repo.upsert_work_pool(cmd).await
+    };
+    match result {
         Ok(pool) => (StatusCode::OK, Json(json!({ "work_pool": pool }))).into_response(),
         Err(err) => error_response(err),
     }
@@ -898,7 +915,11 @@ async fn list_workers(State(state): State<HttpState>, Path(id): Path<String>) ->
     }
 }
 
-async fn list_work_queues(State(state): State<HttpState>, Path(id): Path<String>) -> Response {
+async fn list_work_queues(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+    Query(q): Query<WorkQueueQuery>,
+) -> Response {
     let pool_id = match WorkPoolId::from_str(&id) {
         Ok(id) => id,
         Err(err) => {
@@ -907,13 +928,15 @@ async fn list_work_queues(State(state): State<HttpState>, Path(id): Path<String>
             )));
         }
     };
-    match state
-        .coordinator
-        .storage()
-        .work_queues()
-        .list_work_queues_by_pool(pool_id)
-        .await
-    {
+    let repo = state.coordinator.storage().work_queues();
+    let result = match q.name {
+        Some(name) => repo
+            .get_work_queue_by_name(pool_id, name.trim())
+            .await
+            .map(Vec::from_iter),
+        None => repo.list_work_queues_by_pool(pool_id).await,
+    };
+    match result {
         Ok(queues) => (StatusCode::OK, Json(json!({ "work_queues": queues }))).into_response(),
         Err(err) => error_response(err),
     }
@@ -942,20 +965,21 @@ async fn upsert_work_queue(
         return error_response(err);
     }
 
-    match state
-        .coordinator
-        .storage()
-        .work_queues()
-        .upsert_work_queue(UpsertWorkQueue {
-            work_pool_id: pool_id,
-            name: req.name,
-            priority: req.priority,
-            concurrency_limit: req.concurrency_limit,
-            paused: req.paused,
-            description: req.description,
-        })
-        .await
-    {
+    let repo = state.coordinator.storage().work_queues();
+    let cmd = UpsertWorkQueue {
+        work_pool_id: pool_id,
+        name: req.name,
+        priority: req.priority,
+        concurrency_limit: req.concurrency_limit,
+        paused: req.paused,
+        description: req.description,
+    };
+    let result = if req.if_not_exists {
+        repo.get_or_create_work_queue(cmd).await
+    } else {
+        repo.upsert_work_queue(cmd).await
+    };
+    match result {
         Ok(queue) => (StatusCode::OK, Json(json!({ "work_queue": queue }))).into_response(),
         Err(err) => error_response(err),
     }
