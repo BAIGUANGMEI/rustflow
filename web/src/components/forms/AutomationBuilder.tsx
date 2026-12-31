@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { ActionSpec, Deployment, TriggerSpec } from '../../types/api';
 import { useI18n } from '../../i18n';
+import { SegmentedControl, Select } from '../ui/Primitives';
 
 type Unit = 'ms' | 's' | 'm' | 'h';
 
@@ -157,21 +158,20 @@ export function AutomationBuilder({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-end gap-1">
-        <button
-          type="button"
-          onClick={() => !jsonErr && setMode('visual')}
-          className={`rf-btn rf-btn-xs ${mode === 'visual' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-        >
-          {t('btn.visualMode')}
-        </button>
-        <button
-          type="button"
-          onClick={() => setMode('json')}
-          className={`rf-btn rf-btn-xs ${mode === 'json' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-        >
-          {t('btn.jsonMode')}
-        </button>
+      <div className="flex items-center justify-end">
+        <SegmentedControl
+          size="xs"
+          ariaLabel="Automation editor mode"
+          value={mode}
+          onChange={(next) => {
+            if (next === 'visual' && jsonErr) return;
+            setMode(next);
+          }}
+          options={[
+            { value: 'visual', label: t('btn.visualMode') },
+            { value: 'json', label: t('btn.jsonMode') },
+          ]}
+        />
       </div>
 
       {mode === 'json' ? (
@@ -208,22 +208,16 @@ export function AutomationBuilder({
               <span className="rounded bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-[var(--accent)]">
                 {t('auto.when')}
               </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => switchTriggerKind('reactive')}
-                  className={`rf-btn rf-btn-xs ${trigger.kind === 'reactive' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-                >
-                  {t('auto.reactive')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchTriggerKind('proactive')}
-                  className={`rf-btn rf-btn-xs ${trigger.kind === 'proactive' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-                >
-                  {t('auto.proactive')}
-                </button>
-              </div>
+              <SegmentedControl
+                size="xs"
+                ariaLabel={t('auto.triggerKind')}
+                value={trigger.kind}
+                onChange={switchTriggerKind}
+                options={[
+                  { value: 'reactive', label: t('auto.reactive') },
+                  { value: 'proactive', label: t('auto.proactive') },
+                ]}
+              />
             </div>
 
             {trigger.kind === 'reactive' ? (
@@ -269,18 +263,20 @@ export function AutomationBuilder({
                         onChangeTrigger({ ...trigger, within_ms: toMs(Number(e.target.value), win.unit) })
                       }
                     />
-                    <select
-                      className="rf-select w-20"
+                    <Select
+                      ariaLabel="Window unit"
+                      className="w-20 shrink-0"
                       value={win.unit}
-                      onChange={(e) =>
-                        onChangeTrigger({ ...trigger, within_ms: toMs(win.val, e.target.value as Unit) })
+                      onValueChange={(u) =>
+                        onChangeTrigger({ ...trigger, within_ms: toMs(win.val, u as Unit) })
                       }
-                    >
-                      <option value="ms">ms</option>
-                      <option value="s">s</option>
-                      <option value="m">m</option>
-                      <option value="h">h</option>
-                    </select>
+                      options={[
+                        { value: 'ms', label: 'ms' },
+                        { value: 's', label: 's' },
+                        { value: 'm', label: 'm' },
+                        { value: 'h', label: 'h' },
+                      ]}
+                    />
                   </div>
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 self-end pb-1.5 text-[12px] text-[var(--text-secondary)]">
@@ -332,18 +328,20 @@ export function AutomationBuilder({
                         onChangeTrigger({ ...trigger, within_ms: toMs(Number(e.target.value), win.unit) })
                       }
                     />
-                    <select
-                      className="rf-select w-20"
+                    <Select
+                      ariaLabel="Window unit"
+                      className="w-20 shrink-0"
                       value={win.unit}
-                      onChange={(e) =>
-                        onChangeTrigger({ ...trigger, within_ms: toMs(win.val, e.target.value as Unit) })
+                      onValueChange={(u) =>
+                        onChangeTrigger({ ...trigger, within_ms: toMs(win.val, u as Unit) })
                       }
-                    >
-                      <option value="ms">ms</option>
-                      <option value="s">s</option>
-                      <option value="m">m</option>
-                      <option value="h">h</option>
-                    </select>
+                      options={[
+                        { value: 'ms', label: 'ms' },
+                        { value: 's', label: 's' },
+                        { value: 'm', label: 'm' },
+                        { value: 'h', label: 'h' },
+                      ]}
+                    />
                   </div>
                 </div>
               </div>
@@ -370,22 +368,28 @@ export function AutomationBuilder({
               {actions.map((act, idx) => (
                 <div key={idx} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
                   <div className="mb-2 flex items-center justify-between gap-2">
-                    <select
-                      className="rf-select h-7 py-0 text-[11.5px]"
+                    <Select
+                      ariaLabel={t('auto.actionKind')}
+                      size="sm"
+                      className="min-w-[172px]"
                       value={act.kind}
-                      onChange={(e) => updateAction(idx, defaultAction(e.target.value as ActionSpec['kind'], deployments))}
-                    >
-                      <option value="log_alert">log_alert</option>
-                      <option value="webhook">webhook</option>
-                      <option value="trigger_deployment">trigger_deployment</option>
-                      <option value="cancel_flow_run">cancel_flow_run</option>
-                    </select>
+                      onValueChange={(k) =>
+                        updateAction(idx, defaultAction(k as ActionSpec['kind'], deployments))
+                      }
+                      options={[
+                        { value: 'log_alert', label: 'log_alert' },
+                        { value: 'webhook', label: 'webhook' },
+                        { value: 'trigger_deployment', label: 'trigger_deployment' },
+                        { value: 'cancel_flow_run', label: 'cancel_flow_run' },
+                      ]}
+                    />
                     <button
                       type="button"
                       disabled={actions.length <= 1}
                       onClick={() => onChangeActions(actions.filter((_, i) => i !== idx))}
-                      className="rf-btn rf-btn-danger rf-btn-xs"
+                      className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
                       aria-label="Remove action"
+                      title="Remove action"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -393,15 +397,17 @@ export function AutomationBuilder({
 
                   {act.kind === 'log_alert' && (
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <select
-                        className="rf-select"
+                      <Select
+                        ariaLabel={t('auto.actionLevel')}
+                        className="w-full"
                         value={act.level}
-                        onChange={(e) => updateAction(idx, { ...act, level: e.target.value })}
-                      >
-                        <option value="info">info</option>
-                        <option value="warn">warn</option>
-                        <option value="error">error</option>
-                      </select>
+                        onValueChange={(lvl) => updateAction(idx, { ...act, level: lvl })}
+                        options={[
+                          { value: 'info', label: 'info' },
+                          { value: 'warn', label: 'warn' },
+                          { value: 'error', label: 'error' },
+                        ]}
+                      />
                       <input
                         className="rf-input sm:col-span-2"
                         value={act.message}
@@ -478,18 +484,14 @@ export function AutomationBuilder({
 
                   {act.kind === 'trigger_deployment' && (
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <select
-                        className="rf-select"
+                      <Select
+                        ariaLabel={t('auto.actionDeployment')}
+                        className="w-full"
+                        placeholder="Select deployment…"
                         value={act.deployment_id}
-                        onChange={(e) => updateAction(idx, { ...act, deployment_id: e.target.value })}
-                      >
-                        <option value="">Select deployment…</option>
-                        {deployments.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name}
-                          </option>
-                        ))}
-                      </select>
+                        onValueChange={(id) => updateAction(idx, { ...act, deployment_id: id })}
+                        options={deployments.map((d) => ({ value: d.id, label: d.name }))}
+                      />
                       <input
                         className="rf-input font-mono-code"
                         value={act.name_prefix ?? ''}

@@ -23,7 +23,7 @@ import {
 import { formatDurationMs, runDurationMs, stateMeta } from '../../lib/format';
 import { useI18n } from '../../i18n';
 import { useWorkbench } from '../../context/WorkbenchContext';
-import { hasOpenRadixPopup } from '../ui/Primitives';
+import { hasOpenRadixPopup, SegmentedControl } from '../ui/Primitives';
 
 interface TaskNodeData extends Record<string, unknown> {
   task: TaskRun;
@@ -265,22 +265,32 @@ export function TaskDagCanvas({
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p className="m-0 text-[11.5px] text-[var(--text-muted)]">{t('drawer.dagHint')}</p>
       <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => setDirection('LR')}
-          className={`rf-btn rf-btn-xs ${direction === 'LR' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-        >
-          <ArrowRight className="h-3 w-3" />
-          <span>{t('drawer.layoutLR')}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setDirection('TB')}
-          className={`rf-btn rf-btn-xs ${direction === 'TB' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-        >
-          <ArrowDown className="h-3 w-3" />
-          <span>{t('drawer.layoutTB')}</span>
-        </button>
+        <SegmentedControl
+          size="xs"
+          ariaLabel="DAG layout direction"
+          value={direction}
+          onChange={setDirection}
+          options={[
+            {
+              value: 'LR',
+              label: (
+                <>
+                  <ArrowRight className="h-3 w-3" />
+                  <span>{t('drawer.layoutLR')}</span>
+                </>
+              ),
+            },
+            {
+              value: 'TB',
+              label: (
+                <>
+                  <ArrowDown className="h-3 w-3" />
+                  <span>{t('drawer.layoutTB')}</span>
+                </>
+              ),
+            },
+          ]}
+        />
         <button
           type="button"
           onClick={() => setFullscreen((f) => !f)}

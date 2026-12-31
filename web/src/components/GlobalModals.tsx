@@ -4,7 +4,7 @@ import { api, EMPTY_AUTH } from '../lib/api';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { AuthConfig } from '../types/api';
-import { CodeBlock, CopyButton, Modal } from './ui/Primitives';
+import { CodeBlock, CopyButton, Modal, SegmentedControl } from './ui/Primitives';
 
 export function AuthModal() {
   const { t } = useI18n();
@@ -59,24 +59,18 @@ export function AuthModal() {
           <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
             {t('auth.mode')}
           </label>
-          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-1">
-            {(['none', 'bearer', 'basic'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setDraft((d) => ({ ...d, mode: m }))}
-                className={`rf-btn rf-btn-sm ${
-                  draft.mode === m ? 'rf-btn-primary' : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:text-[var(--text)]'
-                }`}
-              >
-                {m === 'none'
-                  ? t('auth.modeNone')
-                  : m === 'bearer'
-                    ? t('auth.modeBearer')
-                    : t('auth.modeBasic')}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            fullWidth
+            size="sm"
+            ariaLabel={t('auth.mode')}
+            value={draft.mode}
+            onChange={(m) => setDraft((d) => ({ ...d, mode: m }))}
+            options={[
+              { value: 'none', label: t('auth.modeNone') },
+              { value: 'bearer', label: t('auth.modeBearer') },
+              { value: 'basic', label: t('auth.modeBasic') },
+            ]}
+          />
         </div>
 
         {draft.mode === 'bearer' && (

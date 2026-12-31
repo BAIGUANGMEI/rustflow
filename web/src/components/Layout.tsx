@@ -27,6 +27,7 @@ import { api } from '../lib/api';
 import { useI18n, type TranslationKey } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { RouteId } from '../types/api';
+import { Select } from './ui/Primitives';
 
 interface NavDef {
   id: RouteId;
@@ -179,7 +180,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <button
           type="button"
           onClick={() => setSidebarOpen(false)}
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-hover)] lg:hidden"
+          className="rf-btn rf-btn-ghost rf-btn-icon rf-btn-sm border-transparent lg:hidden"
           aria-label="Close navigation"
         >
           <X className="h-4 w-4" />
@@ -276,7 +277,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label={t('sidebar.collapse')}
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] lg:hidden"
+              className="rf-btn rf-btn-ghost rf-btn-icon bg-[var(--surface)] lg:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -303,27 +304,28 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </kbd>
             </button>
 
-            <select
+            <Select
               id="auto-refresh-select"
-              name="auto_refresh"
-              aria-label="Auto refresh interval"
-              value={refreshMs}
-              onChange={(e) => setRefreshMs(Number(e.target.value))}
-              className="rf-select hidden h-8 min-w-[68px] px-2.5 py-0 text-[12px] sm:block"
-            >
-              <option value={0}>{t('topbar.off')}</option>
-              <option value={3000}>3s</option>
-              <option value={5000}>5s</option>
-              <option value={15000}>15s</option>
-              <option value={30000}>30s</option>
-            </select>
+              ariaLabel="Auto refresh interval"
+              size="md"
+              value={String(refreshMs)}
+              onValueChange={(v) => setRefreshMs(Number(v))}
+              className="hidden min-w-[78px] sm:inline-flex"
+              options={[
+                { value: '0', label: t('topbar.off') },
+                { value: '3000', label: '3s' },
+                { value: '5000', label: '5s' },
+                { value: '15000', label: '15s' },
+                { value: '30000', label: '30s' },
+              ]}
+            />
 
             <button
               type="button"
               onClick={manualRefreshAll}
               title={t('topbar.refresh')}
               aria-label={t('topbar.refresh')}
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+              className="rf-btn rf-btn-ghost rf-btn-icon bg-[var(--surface)]"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${statsQuery.isFetching ? 'animate-spin' : ''}`} />
             </button>
@@ -331,9 +333,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className={`rf-btn rf-btn-sm h-8 ${
+              className={`rf-btn ${
                 authActive
-                  ? 'border-[var(--ok)]/40 bg-[var(--ok-soft)] text-[var(--ok)]'
+                  ? 'border-[var(--ok)]/40 bg-[var(--ok-soft)] text-[var(--ok)] hover:border-[var(--ok)]/60'
                   : 'rf-btn-ghost bg-[var(--surface)]'
               }`}
               title={t('auth.title')}
@@ -351,7 +353,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={toggleLang}
-              className="rf-btn rf-btn-ghost rf-btn-sm h-8 bg-[var(--surface)] font-medium"
+              className="rf-btn rf-btn-ghost bg-[var(--surface)] font-medium"
               title="Switch language"
             >
               {lang === 'en' ? '中文' : 'EN'}
@@ -362,7 +364,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               onClick={toggleTheme}
               title={t('topbar.theme')}
               aria-label={t('topbar.theme')}
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+              className="rf-btn rf-btn-ghost rf-btn-icon bg-[var(--surface)]"
             >
               {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </button>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { resolveSchemaProp, validateParamsAgainstSchema } from '../../lib/schemaForm';
 import { useI18n } from '../../i18n';
+import { SegmentedControl, Select } from '../ui/Primitives';
 
 export function SchemaParamForm({
   schema,
@@ -120,21 +121,17 @@ export function SchemaParamForm({
   return (
     <div className="flex flex-col gap-2.5">
       {entries.length > 0 && (
-        <div className="flex items-center justify-end gap-1">
-          <button
-            type="button"
-            onClick={() => switchMode('form')}
-            className={`rf-btn rf-btn-xs ${mode === 'form' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-          >
-            {t('btn.formMode')}
-          </button>
-          <button
-            type="button"
-            onClick={() => switchMode('json')}
-            className={`rf-btn rf-btn-xs ${mode === 'json' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-          >
-            {t('btn.jsonMode')}
-          </button>
+        <div className="flex items-center justify-end">
+          <SegmentedControl
+            size="xs"
+            ariaLabel="Parameter editor mode"
+            value={mode}
+            onChange={switchMode}
+            options={[
+              { value: 'form', label: t('btn.formMode') },
+              { value: 'json', label: t('btn.jsonMode') },
+            ]}
+          />
         </div>
       )}
 
@@ -158,28 +155,23 @@ export function SchemaParamForm({
                     {key}
                     {isReq && <span className="text-[var(--bad)]"> *</span>}
                   </label>
-                  <select
-                    className="rf-select"
-                    aria-label={key}
+                  <Select
+                    ariaLabel={key}
+                    className="w-full"
+                    placeholder={isReq ? 'Select…' : '—'}
                     value={matchesEnum ? serializedCur : ''}
-                    onChange={(e) => {
-                      if (e.target.value === '') updateField(key, undefined);
-                      else updateField(key, JSON.parse(e.target.value));
+                    onValueChange={(val) => {
+                      if (val === '') updateField(key, undefined);
+                      else updateField(key, JSON.parse(val));
                     }}
-                  >
-                    {isReq ? (
-                      <option value="" disabled>
-                        Select…
-                      </option>
-                    ) : (
-                      <option value="">—</option>
-                    )}
-                    {info.enumValues.map((ev) => (
-                      <option key={JSON.stringify(ev)} value={JSON.stringify(ev)}>
-                        {String(ev)}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      ...(!isReq ? [{ value: '', label: '—' }] : []),
+                      ...info.enumValues.map((ev) => ({
+                        value: JSON.stringify(ev),
+                        label: String(ev),
+                      })),
+                    ]}
+                  />
                 </div>
               );
             }

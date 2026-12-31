@@ -23,7 +23,15 @@ import {
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { ArtifactKind, LogEntry } from '../types/api';
-import { CodeBlock, EmptyState, IdChip, Modal, StateBadge } from './ui/Primitives';
+import {
+  CodeBlock,
+  EmptyState,
+  IdChip,
+  Modal,
+  SegmentedControl,
+  Select,
+  StateBadge,
+} from './ui/Primitives';
 import { TaskDagCanvas } from './dag/TaskDagCanvas';
 import { TaskGanttChart } from './dag/TaskGanttChart';
 import { LogConsole } from './logs/LogConsole';
@@ -253,16 +261,18 @@ export function RunDrawer() {
             <button
               type="button"
               onClick={() => void detailQ.refetch()}
-              className="rf-btn rf-btn-ghost rf-btn-sm"
+              className="rf-btn rf-btn-ghost rf-btn-sm rf-btn-icon"
               title={t('btn.refresh')}
+              aria-label={t('btn.refresh')}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${detailQ.isFetching ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
               onClick={() => setExpanded((e) => !e)}
-              className="rf-btn rf-btn-ghost rf-btn-sm hidden sm:inline-flex"
+              className="rf-btn rf-btn-ghost rf-btn-sm rf-btn-icon hidden sm:inline-flex"
               title={expanded ? t('btn.collapse') : t('btn.expand')}
+              aria-label={expanded ? t('btn.collapse') : t('btn.expand')}
             >
               {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
             </button>
@@ -270,7 +280,8 @@ export function RunDrawer() {
               type="button"
               onClick={closeRunDrawer}
               aria-label="Close drawer"
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+              title={t('btn.close')}
+              className="rf-btn rf-btn-ghost rf-btn-sm rf-btn-icon border-transparent"
             >
               <X className="h-4 w-4" />
             </button>
@@ -317,32 +328,41 @@ export function RunDrawer() {
                 <span className="text-[12px] font-medium text-[var(--text-secondary)]">
                   {taskRuns.length} task runs
                 </span>
-                <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setTasksMode('dag')}
-                    className={`rf-btn rf-btn-xs ${tasksMode === 'dag' ? 'rf-btn-primary' : 'border-transparent bg-transparent text-[var(--text-secondary)]'}`}
-                  >
-                    <GitFork className="h-3 w-3" />
-                    <span>{t('drawer.modeDag')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTasksMode('gantt')}
-                    className={`rf-btn rf-btn-xs ${tasksMode === 'gantt' ? 'rf-btn-primary' : 'border-transparent bg-transparent text-[var(--text-secondary)]'}`}
-                  >
-                    <GanttChart className="h-3 w-3" />
-                    <span>{t('drawer.modeGantt')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTasksMode('table')}
-                    className={`rf-btn rf-btn-xs ${tasksMode === 'table' ? 'rf-btn-primary' : 'border-transparent bg-transparent text-[var(--text-secondary)]'}`}
-                  >
-                    <Table2 className="h-3 w-3" />
-                    <span>{t('drawer.modeTable')}</span>
-                  </button>
-                </div>
+                <SegmentedControl
+                  size="xs"
+                  ariaLabel="Tasks view mode"
+                  value={tasksMode}
+                  onChange={setTasksMode}
+                  options={[
+                    {
+                      value: 'dag',
+                      label: (
+                        <>
+                          <GitFork className="h-3 w-3" />
+                          <span>{t('drawer.modeDag')}</span>
+                        </>
+                      ),
+                    },
+                    {
+                      value: 'gantt',
+                      label: (
+                        <>
+                          <GanttChart className="h-3 w-3" />
+                          <span>{t('drawer.modeGantt')}</span>
+                        </>
+                      ),
+                    },
+                    {
+                      value: 'table',
+                      label: (
+                        <>
+                          <Table2 className="h-3 w-3" />
+                          <span>{t('drawer.modeTable')}</span>
+                        </>
+                      ),
+                    },
+                  ]}
+                />
               </div>
 
               {tasksMode === 'dag' ? (
@@ -589,11 +609,12 @@ export function RunDrawer() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">Kind</label>
-              <select
-                className="rf-select w-full"
+              <Select
+                ariaLabel="Artifact kind"
+                className="w-full"
                 value={artKind}
-                onChange={(e) => {
-                  const k = e.target.value as ArtifactKind;
+                onValueChange={(val) => {
+                  const k = val as ArtifactKind;
                   setArtKind(k);
                   if (k === 'markdown') setArtData('# Report\n\n- status: ok');
                   else if (k === 'progress') setArtData('{\n  "progress": 65,\n  "description": "Running"\n}');
@@ -601,13 +622,14 @@ export function RunDrawer() {
                   else if (k === 'table') setArtData('[{"metric":"rows","value":1200}]');
                   else setArtData('{\n  "ok": true\n}');
                 }}
-              >
-                <option value="markdown">markdown</option>
-                <option value="table">table</option>
-                <option value="link">link</option>
-                <option value="progress">progress</option>
-                <option value="json">json</option>
-              </select>
+                options={[
+                  { value: 'markdown', label: 'markdown' },
+                  { value: 'table', label: 'table' },
+                  { value: 'link', label: 'link' },
+                  { value: 'progress', label: 'progress' },
+                  { value: 'json', label: 'json' },
+                ]}
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">Key</label>

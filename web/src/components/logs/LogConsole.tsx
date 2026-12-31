@@ -13,6 +13,7 @@ import type { LogEntry, TaskRun } from '../../types/api';
 import { formatClock } from '../../lib/format';
 import { useI18n } from '../../i18n';
 import { useWorkbench } from '../../context/WorkbenchContext';
+import { SegmentedControl, Select } from '../ui/Primitives';
 
 const LEVELS = ['ALL', 'DEBUG', 'INFO', 'WARN', 'ERROR'] as const;
 
@@ -143,32 +144,28 @@ export function LogConsole({
       {/* Controls bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {onLevelFilter &&
-            LEVELS.map((lvl) => (
-              <button
-                key={lvl}
-                type="button"
-                onClick={() => onLevelFilter(lvl)}
-                className={`rf-btn rf-btn-xs ${levelFilter === lvl ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-              >
-                {lvl}
-              </button>
-            ))}
+          {onLevelFilter && (
+            <SegmentedControl
+              size="xs"
+              ariaLabel="Log level filter"
+              value={levelFilter}
+              onChange={onLevelFilter}
+              options={LEVELS.map((lvl) => ({ value: lvl, label: lvl }))}
+            />
+          )}
 
           {tasks.length > 0 && onSelectTaskId && (
-            <select
-              aria-label="Filter by task"
+            <Select
+              ariaLabel="Filter by task"
+              size="sm"
               value={selectedTaskId}
-              onChange={(e) => onSelectTaskId(e.target.value)}
-              className="rf-select h-7 py-0 text-[11.5px]"
-            >
-              <option value="">{t('drawer.filterByTask')}</option>
-              {tasks.map((task) => (
-                <option key={task.id} value={task.id}>
-                  {task.name}
-                </option>
-              ))}
-            </select>
+              onValueChange={onSelectTaskId}
+              className="min-w-[136px]"
+              options={[
+                { value: '', label: t('drawer.filterByTask') },
+                ...tasks.map((task) => ({ value: task.id, label: task.name })),
+              ]}
+            />
           )}
 
           {onSearchChange && (
@@ -177,7 +174,7 @@ export function LogConsole({
               value={searchValue}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={t('logs.searchPlaceholder')}
-              className="rf-input h-7 w-48 py-0 text-[11.5px]"
+              className="rf-input h-7 min-h-7 w-48 py-0 text-[11.5px]"
             />
           )}
         </div>
@@ -190,7 +187,7 @@ export function LogConsole({
               className={`rf-btn rf-btn-xs ${
                 liveActive
                   ? 'border-[var(--ok)]/40 bg-[var(--ok-soft)] text-[var(--ok)]'
-                  : 'rf-btn-ghost'
+                  : 'rf-btn-toggle'
               }`}
             >
               <Radio className={`h-3 w-3 ${liveActive ? 'rf-pulse' : ''}`} />
@@ -200,7 +197,8 @@ export function LogConsole({
           <button
             type="button"
             onClick={() => setFollowTail((f) => !f)}
-            className={`rf-btn rf-btn-xs ${followTail ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
+            aria-pressed={followTail}
+            className={`rf-btn rf-btn-xs ${followTail ? 'rf-btn-toggle-active' : 'rf-btn-toggle'}`}
           >
             <ArrowDownToLine className="h-3 w-3" />
             <span>{t('label.liveTail')}</span>
@@ -208,7 +206,8 @@ export function LogConsole({
           <button
             type="button"
             onClick={() => setWrapLines((w) => !w)}
-            className={`rf-btn rf-btn-xs ${wrapLines ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
+            aria-pressed={wrapLines}
+            className={`rf-btn rf-btn-xs ${wrapLines ? 'rf-btn-toggle-active' : 'rf-btn-toggle'}`}
           >
             <WrapText className="h-3 w-3" />
             <span>{t('label.wrapLines')}</span>
@@ -222,7 +221,13 @@ export function LogConsole({
             <span>{t('btn.downloadLog')}</span>
           </button>
           {onClear && (
-            <button type="button" onClick={onClear} className="rf-btn rf-btn-ghost rf-btn-xs">
+            <button
+              type="button"
+              onClick={onClear}
+              title={t('btn.clear')}
+              aria-label={t('btn.clear')}
+              className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
+            >
               <Trash2 className="h-3 w-3" />
             </button>
           )}

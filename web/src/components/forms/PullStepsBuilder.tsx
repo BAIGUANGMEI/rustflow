@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Folder, GitBranch, Globe, HardDriveDownload, Plus, Trash2 } from 'lucide-react';
 import type { BlockDocument, PullStep } from '../../types/api';
 import { useI18n } from '../../i18n';
+import { SegmentedControl } from '../ui/Primitives';
 
 const STEP_KINDS: PullStep['kind'][] = [
   'git_clone',
@@ -121,22 +122,19 @@ export function PullStepsBuilder({
             );
           })}
         </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => !jsonErr && setMode('visual')}
-            className={`rf-btn rf-btn-xs ${mode === 'visual' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-          >
-            {t('btn.visualMode')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('json')}
-            className={`rf-btn rf-btn-xs ${mode === 'json' ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
-          >
-            {t('btn.jsonMode')}
-          </button>
-        </div>
+        <SegmentedControl
+          size="xs"
+          ariaLabel="Pull steps editor mode"
+          value={mode}
+          onChange={(next) => {
+            if (next === 'visual' && jsonErr) return;
+            setMode(next);
+          }}
+          options={[
+            { value: 'visual', label: t('btn.visualMode') },
+            { value: 'json', label: t('btn.jsonMode') },
+          ]}
+        />
       </div>
 
       {mode === 'json' ? (
@@ -178,7 +176,8 @@ export function PullStepsBuilder({
                       disabled={idx === 0}
                       onClick={() => moveStep(idx, -1)}
                       aria-label="Move up"
-                      className="rf-btn rf-btn-ghost rf-btn-xs"
+                      title="Move up"
+                      className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
                     >
                       <ArrowUp className="h-3 w-3" />
                     </button>
@@ -187,7 +186,8 @@ export function PullStepsBuilder({
                       disabled={idx === steps.length - 1}
                       onClick={() => moveStep(idx, 1)}
                       aria-label="Move down"
-                      className="rf-btn rf-btn-ghost rf-btn-xs"
+                      title="Move down"
+                      className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
                     >
                       <ArrowDown className="h-3 w-3" />
                     </button>
@@ -195,7 +195,8 @@ export function PullStepsBuilder({
                       type="button"
                       onClick={() => removeStep(idx)}
                       aria-label="Remove step"
-                      className="rf-btn rf-btn-danger rf-btn-xs"
+                      title="Remove step"
+                      className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
