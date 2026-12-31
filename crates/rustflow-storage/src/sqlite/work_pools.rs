@@ -65,7 +65,7 @@ impl SqliteStorage {
         // in a new statement without touching its settings or timestamp.
         self.get_work_pool_by_name(&cmd.name)
             .await?
-            .ok_or_else(|| RustflowError::NotFound {
+            .ok_or(RustflowError::NotFound {
                 entity: "work_pool",
                 id: cmd.name,
             })
