@@ -272,13 +272,14 @@ fn validate_array(
         ));
     }
     if obj.get("uniqueItems").and_then(Value::as_bool) == Some(true) {
-        let mut seen = Vec::with_capacity(items.len());
+        // Borrow the values so even nested objects are never cloned. A linear
+        // scan of all earlier items made distinct arrays quadratic to validate.
+        let mut seen = HashSet::with_capacity(items.len());
         for item in items {
-            if seen.contains(&item) {
+            if !seen.insert(item) {
                 errors.push(format!("{path}: array items must be unique"));
                 break;
             }
-            seen.push(item);
         }
     }
     if let Some(item_schema) = obj.get("items") {
@@ -478,6 +479,29 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn unique_items_compares_full_json_values_in_large_arrays() {
+        let schema = json!({"type": "array", "uniqueItems": true});
+        let mut items: Vec<_> = (0..8_000).map(Value::from).collect();
+        items.extend([
+            json!("0"),
+            json!(false),
+            json!(null),
+            json!({"a": [1], "b": 2}),
+        ]);
+        let mut value = Value::Array(items);
+        assert!(validate_parameters(&schema, &value).is_ok());
+        value
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"b": 2, "a": [1]}));
+        let err = validate_parameters(&schema, &value)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("array items must be unique"), "{err}");
+        assert!(validate_parameters(&json!({"uniqueItems": false}), &value).is_ok());
     }
 
     #[test]
