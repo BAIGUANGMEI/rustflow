@@ -1251,7 +1251,7 @@ async fn backfill_deployment(
         Err(err) => return error_response(err),
     };
 
-    let schedules = dep.effective_schedules();
+    let schedules = dep.effective_schedules_ref();
     if schedules.is_empty() {
         return error_response(RustflowError::InvalidInput(format!(
             "deployment `{}` has no schedule to backfill",
@@ -1266,7 +1266,7 @@ async fn backfill_deployment(
 
     let max_runs = req.max_runs.unwrap_or(50).clamp(1, 500);
     let mut merged_occurrences = std::collections::BTreeSet::new();
-    for schedule in &schedules {
+    for schedule in schedules {
         match upcoming_occurrences_anchored(
             schedule,
             req.start_time,
@@ -1361,50 +1361,54 @@ async fn list_upcoming_deployments(
         .coordinator
         .storage()
         .deployments()
-        .list_deployments(Pagination::new(500, 0))
+        .list_active_scheduled_deployments()
         .await
     {
         Ok(list) => list,
         Err(err) => return error_response(err),
     };
 
-    let mut items: Vec<(DateTime<Utc>, serde_json::Value)> = Vec::new();
-    for dep in deployments {
-        if dep.paused {
-            continue;
-        }
-        let schedules = dep.effective_schedules();
-        if schedules.is_empty() {
-            continue;
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for schedule in schedules {
-            let Ok(occ) =
-                upcoming_occurrences_anchored(&schedule, now, end, limit, Some(dep.created_at))
+    // Active deployments are oldest first. Preserve the previous newest-first
+    // tie break and coalesce matching rules only within the same deployment.
+    let mut slots = std::collections::BTreeMap::new();
+    for (index, dep) in deployments.iter().rev().enumerate() {
+        for schedule in dep.effective_schedules_ref() {
+            let Ok(occurrences) =
+                upcoming_occurrences_anchored(schedule, now, end, limit, Some(dep.created_at))
             else {
                 continue;
             };
-            for ts in occ {
-                if seen.insert(ts) {
-                    items.push((
-                        ts,
-                        json!({
-                            "deployment_id": dep.id,
-                            "deployment_name": dep.name,
-                            "flow_id": dep.flow_id,
-                            "work_pool_id": dep.work_pool_id,
-                            "work_queue_id": dep.work_queue_id,
-                            "scheduled_time": ts,
-                            "schedule": schedule,
-                        }),
-                    ));
+            for ts in occurrences {
+                let key = (ts, index);
+                // Results for a single schedule are ordered. Once we have enough
+                // earlier slots, this rule cannot contribute any more.
+                if slots.len() == limit
+                    && slots.last_key_value().is_some_and(|(last, _)| key >= *last)
+                {
+                    break;
+                }
+                slots.entry(key).or_insert((dep, schedule));
+                if slots.len() > limit {
+                    slots.pop_last();
                 }
             }
         }
     }
 
-    items.sort_by_key(|(ts, _)| *ts);
-    let upcoming: Vec<serde_json::Value> = items.into_iter().take(limit).map(|(_, v)| v).collect();
+    let upcoming: Vec<_> = slots
+        .into_iter()
+        .map(|((ts, _), (dep, schedule))| {
+            json!({
+                "deployment_id": dep.id,
+                "deployment_name": dep.name,
+                "flow_id": dep.flow_id,
+                "work_pool_id": dep.work_pool_id,
+                "work_queue_id": dep.work_queue_id,
+                "scheduled_time": ts,
+                "schedule": schedule,
+            })
+        })
+        .collect();
     (StatusCode::OK, Json(json!({ "upcoming": upcoming }))).into_response()
 }
 

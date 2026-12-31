@@ -379,10 +379,16 @@ impl Deployment {
     /// Returns active schedules, preferring `schedules` and falling back to legacy `schedule`.
     #[must_use]
     pub fn effective_schedules(&self) -> Vec<Schedule> {
-        if !self.schedules.is_empty() {
-            self.schedules.clone()
+        self.effective_schedules_ref().to_vec()
+    }
+
+    /// Borrows the configured rules, including a legacy single schedule if present.
+    #[must_use]
+    pub fn effective_schedules_ref(&self) -> &[Schedule] {
+        if self.schedules.is_empty() {
+            self.schedule.as_slice()
         } else {
-            self.schedule.iter().cloned().collect()
+            &self.schedules
         }
     }
 }

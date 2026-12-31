@@ -425,7 +425,7 @@ impl SchedulerService {
         until: DateTime<Utc>,
         pools_to_notify: &mut HashSet<WorkPoolId>,
     ) -> Result<usize> {
-        let schedules = dep.effective_schedules();
+        let schedules = dep.effective_schedules_ref();
         if schedules.is_empty() {
             return Ok(0);
         }
@@ -437,7 +437,7 @@ impl SchedulerService {
 
         // Step 1: Lookahead [now, now + lookahead] always runs first so catch-up never starves it.
         let mut merged_occurrences = BTreeSet::new();
-        for schedule in &schedules {
+        for schedule in schedules {
             match upcoming_occurrences_anchored(
                 schedule,
                 now,
@@ -507,7 +507,7 @@ impl SchedulerService {
                         MisfirePolicy::Skip => {}
                         MisfirePolicy::CatchUpLatest => {
                             let mut latest_ts: Option<DateTime<Utc>> = None;
-                            for schedule in &schedules {
+                            for schedule in schedules {
                                 match latest_occurrence_anchored(
                                     schedule,
                                     catchup_from,
@@ -546,7 +546,7 @@ impl SchedulerService {
                             runs_created += self
                                 .catch_up_all(
                                     dep,
-                                    &schedules,
+                                    schedules,
                                     catchup_from,
                                     now,
                                     pools_to_notify,

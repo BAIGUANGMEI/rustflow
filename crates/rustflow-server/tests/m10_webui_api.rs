@@ -173,6 +173,62 @@ async fn schedule_preview_honors_existing_anchors_and_expired_rrules() {
 }
 
 #[tokio::test]
+async fn upcoming_includes_older_deployments_and_only_deduplicates_within_each() {
+    let srv = M10TestServer::start(Vec::new()).await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("ops", "daily"))
+        .await
+        .unwrap();
+    let deployments = srv.storage.deployments();
+    let anchor = rustflow_core::now_utc() + chrono::Duration::minutes(1);
+    for name in ["first", "second"] {
+        let mut dep = UpsertDeployment::new(flow.id, name);
+        dep.schedules = vec![
+            Schedule::Interval {
+                seconds: 60,
+                anchor_time: Some(anchor),
+            },
+            Schedule::Interval {
+                seconds: 120,
+                anchor_time: Some(anchor),
+            },
+        ];
+        deployments.upsert_deployment(dep).await.unwrap();
+    }
+    // The two active schedules are older than the first page of manual deployments.
+    for i in 0..501 {
+        deployments
+            .upsert_deployment(UpsertDeployment::new(flow.id, format!("manual-{i}")))
+            .await
+            .unwrap();
+    }
+
+    let (status, _, raw) = srv
+        .http_raw(
+            Method::GET,
+            "/api/v1/deployments/upcoming?limit=3",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    let body: Value = serde_json::from_str(&raw).unwrap();
+    let runs = body["upcoming"].as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    assert_eq!(runs[0]["scheduled_time"], json!(anchor));
+    assert_eq!(runs[1]["scheduled_time"], json!(anchor));
+    assert_ne!(runs[0]["deployment_id"], runs[1]["deployment_id"]);
+    assert_eq!(
+        runs[2]["scheduled_time"],
+        json!(anchor + chrono::Duration::minutes(1))
+    );
+    assert!(runs.iter().all(|r| r["schedule"]["seconds"] == 60));
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn m10_upcoming_deployments_and_schedule_preview() {
     let srv = M10TestServer::start(Vec::new()).await;
 
