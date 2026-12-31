@@ -1125,6 +1125,14 @@ fn build_paths(
                 "summary": "Real-time SSE log stream",
                 "parameters": global_logs_params.iter()
                     .filter(|p| p["name"] != "limit" && p["name"] != "offset")
+                    .cloned()
+                    .chain([json!({
+                        "name": "report_gaps",
+                        "in": "query",
+                        "required": false,
+                        "description": "Opt in to an SSE gap event with {} data when the shared log buffer overruns. Reconcile with GET /api/v1/logs.",
+                        "schema": { "type": "boolean", "default": false }
+                    })])
                     .collect::<Vec<_>>(),
                 "responses": merge_responses(
                     json!({

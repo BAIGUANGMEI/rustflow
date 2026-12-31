@@ -12,6 +12,7 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use futures_util::StreamExt;
 use rustflow_core::{
     ApiKeyId, ArtifactFilter, ArtifactId, ArtifactKind, AuditLogFilter, BlockDocument, BlockType,
     CreateApiKeyRecord, CreateArtifact, FlowRunId, LogEntry, LogFilter, Pagination, Role,
@@ -20,14 +21,12 @@ use rustflow_core::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::auth::{AuthPrincipal, generate_api_key, hash_api_key};
 use crate::http::{HttpState, error_response};
-
-const LOG_SSE_BUFFER: usize = 256;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct LogsQuery {
@@ -39,6 +38,8 @@ pub(crate) struct LogsQuery {
     until: Option<DateTime<Utc>>,
     limit: Option<u32>,
     offset: Option<u32>,
+    #[serde(default)]
+    report_gaps: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -297,40 +298,40 @@ pub(crate) async fn stream_logs_sse(
     State(state): State<HttpState>,
     Query(q): Query<LogsQuery>,
 ) -> Response {
+    let report_gaps = q.report_gaps;
     let filter = match q.into_filter(None) {
         Ok(filter) => filter,
         Err(response) => return response,
     };
-    let mut rx = state.log_hub.subscribe();
-    let shutdown = state.shutdown.clone();
-    let (tx, out_rx) = mpsc::channel::<Result<SseEvent, Infallible>>(LOG_SSE_BUFFER);
+    log_stream_response(&state.log_hub, state.shutdown, filter, report_gaps)
+}
 
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                () = shutdown.cancelled() => break,
-                () = tx.closed() => break,
-                msg = rx.recv() => {
-                    let entry = match msg {
-                        Ok(e) => e,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    };
-                    if !matches_live_log(&filter, &entry) {
-                        continue;
-                    }
-                    let Ok(data) = serde_json::to_string(&entry) else {
-                        continue;
-                    };
-                    if tx.send(Ok(SseEvent::default().data(data))).await.is_err() {
-                        break;
-                    }
+fn log_stream_response(
+    hub: &crate::LogHub,
+    shutdown: CancellationToken,
+    filter: LogFilter,
+    report_gaps: bool,
+) -> Response {
+    // Poll the shared broadcast ring only as fast as HTTP can send. Slow
+    // connections must not each retain a second queue of serialized frames.
+    let events = BroadcastStream::new(hub.subscribe())
+        .filter_map(move |item| {
+            let event = match item {
+                Ok(entry) if matches_live_log(&filter, &entry) => {
+                    SseEvent::default().json_data(&entry).ok()
                 }
-            }
-        }
-    });
+                // Lag counts span the entire hub, not just this filter. Only
+                // tell opted-in consumers to reconcile against history.
+                Err(BroadcastStreamRecvError::Lagged(_)) if report_gaps => {
+                    Some(SseEvent::default().event("gap").data("{}"))
+                }
+                _ => None,
+            };
+            std::future::ready(event.map(Ok::<_, Infallible>))
+        })
+        .take_until(shutdown.cancelled_owned());
 
-    Sse::new(ReceiverStream::new(out_rx))
+    Sse::new(events)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response()
 }
@@ -1009,5 +1010,47 @@ pub(crate) async fn list_audit_logs(
             (StatusCode::OK, Json(json!({ "audit_logs": audit_logs }))).into_response()
         }
         Err(err) => error_response(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn slow_log_readers_can_detect_overflow_and_shutdown_discards_the_backlog() {
+        let hub = crate::LogHub::new(64);
+        let shutdown = CancellationToken::new();
+        let mut legacy =
+            log_stream_response(&hub, shutdown.clone(), LogFilter::default(), false).into_body();
+        let mut aware =
+            log_stream_response(&hub, shutdown.clone(), LogFilter::default(), true).into_body();
+        // Neither HTTP consumer reads until the shared ring overflows.
+        for i in 0..65 {
+            hub.publish(LogEntry {
+                id: Uuid::now_v7(),
+                flow_run_id: None,
+                task_run_id: None,
+                level: "INFO".into(),
+                message: format!("log-{i}"),
+                logger_name: "test".into(),
+                timestamp: now_utc(),
+            });
+        }
+        let gap = aware.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(gap, "event: gap\ndata: {}\n\n");
+        for body in [&mut legacy, &mut aware] {
+            let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            let payload = std::str::from_utf8(&data)
+                .unwrap()
+                .strip_prefix("data:")
+                .unwrap();
+            let entry: LogEntry = serde_json::from_str(payload).unwrap();
+            assert_eq!(entry.message, "log-1");
+        }
+        shutdown.cancel();
+        assert!(legacy.frame().await.is_none());
+        assert!(aware.frame().await.is_none());
     }
 }

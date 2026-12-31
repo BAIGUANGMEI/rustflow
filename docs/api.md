@@ -135,7 +135,11 @@ Role matrix: `viewer` (read-only), `operator` (read + operational writes), `admi
 | --- | --- | --- |
 | `GET /api/v1/logs` | `?flow_run_id&task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
 | `POST /api/v1/logs` | Single log item or `{ "logs": LogItem[] }` | `201 { "accepted": number }` |
-| `GET /api/v1/logs/stream` | `?flow_run_id&task_run_id&level&q&since&until` | `200 text/event-stream` (`LogEntry` JSON events) |
+| `GET /api/v1/logs/stream` | `?flow_run_id&task_run_id&level&q&since&until&report_gaps=false` | `200 text/event-stream` (`LogEntry` JSON events) |
+
+- `WARN` and `WARNING` match either spelling. The text filter `q` searches the message or logger name as a literal substring, ignoring ASCII case. Both RFC 3339 time bounds are inclusive at microsecond precision.
+- History is oldest first within a flow run and newest first across runs, with the log UUID breaking timestamp ties. Page with `offset` and `limit` (up to 1,000). REST ingestion generates new IDs on every request, including retries.
+- The SSE stream only includes new writes on the connected server. It has no replay cursor. With `report_gaps=true`, a slow consumer receives `event: gap` with `data: {}` if the shared buffer overruns. This can include unrelated records. Refresh history on a gap or reconnect and merge by ID. The default stream sends only log records.
 
 ### Artifacts
 
