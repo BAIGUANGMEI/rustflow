@@ -63,6 +63,21 @@ async fn concurrent_idempotent_inserts(
     left: Arc<dyn StorageBackend>,
     right: Arc<dyn StorageBackend>,
 ) {
+    let labels = json!({"team": "owner"});
+    let explicit = UpsertFlow::new("core", "registration-race").with_labels(labels.clone());
+    let (first, second, owner) = tokio::join!(
+        left.flows().get_or_create_flow("core", "registration-race"),
+        right
+            .flows()
+            .get_or_create_flow("core", "registration-race"),
+        right.flows().upsert_flow(explicit),
+    );
+    let owner = owner.unwrap();
+    assert_eq!(first.unwrap().id, owner.id);
+    assert_eq!(second.unwrap().id, owner.id);
+    assert_eq!(left.flows().get_flow(owner.id).await.unwrap(), owner);
+    assert_eq!(owner.labels, labels);
+
     let flow = left
         .flows()
         .upsert_flow(UpsertFlow::new("core", "idempotent-race"))
@@ -142,6 +157,21 @@ async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>)
         .expect("upsert existing flow");
     assert_eq!(flow1.id, flow2.id);
     assert_eq!(flow2.labels, json!({ "env": "prod" }));
+
+    let registered = backend
+        .flows()
+        .get_or_create_flow("analytics", "daily-etl")
+        .await
+        .unwrap();
+    assert_eq!(registered, flow2);
+    let other = backend
+        .flows()
+        .get_or_create_flow("other", "daily-etl")
+        .await
+        .unwrap();
+    assert_ne!(other.id, registered.id);
+    assert_eq!(other.labels, json!({}));
+    assert_eq!(backend.flows().get_flow(other.id).await.unwrap(), other);
 
     let fetched = backend
         .flows()

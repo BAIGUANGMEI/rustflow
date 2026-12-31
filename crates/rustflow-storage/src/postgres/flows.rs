@@ -47,6 +47,38 @@ impl FlowRepo for PostgresStorage {
         Ok(row_to_flow(&row))
     }
 
+    async fn get_or_create_flow(&self, namespace: &str, name: &str) -> Result<Flow> {
+        if let Some(flow) = self.get_flow_by_name(namespace, name).await? {
+            return Ok(flow);
+        }
+        let row = sqlx::query(
+            r#"
+            INSERT INTO flows (id, namespace, name, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $4)
+            ON CONFLICT (namespace, name) DO NOTHING
+            RETURNING id, namespace, name, labels, created_at, updated_at
+            "#,
+        )
+        .bind(FlowId::new().into_uuid())
+        .bind(namespace)
+        .bind(name)
+        .bind(now_utc())
+        .fetch_optional(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+        if let Some(row) = row {
+            return Ok(row_to_flow(&row));
+        }
+
+        // Read the winner of a concurrent insert in a fresh statement.
+        self.get_flow_by_name(namespace, name)
+            .await?
+            .ok_or_else(|| RustflowError::NotFound {
+                entity: "flow",
+                id: format!("{namespace}/{name}"),
+            })
+    }
+
     async fn get_flow(&self, id: FlowId) -> Result<Flow> {
         let row = sqlx::query(
             "SELECT id, namespace, name, labels, created_at, updated_at FROM flows WHERE id = $1",

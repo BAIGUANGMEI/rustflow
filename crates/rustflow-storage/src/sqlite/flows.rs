@@ -49,6 +49,38 @@ impl FlowRepo for SqliteStorage {
         row_to_flow(&row)
     }
 
+    async fn get_or_create_flow(&self, namespace: &str, name: &str) -> Result<Flow> {
+        if let Some(flow) = self.get_flow_by_name(namespace, name).await? {
+            return Ok(flow);
+        }
+        let row = sqlx::query(
+            r#"
+            INSERT INTO flows (id, namespace, name, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?4)
+            ON CONFLICT (namespace, name) DO NOTHING
+            RETURNING id, namespace, name, labels_json, created_at, updated_at
+            "#,
+        )
+        .bind(encode_uuid(FlowId::new().into_uuid()))
+        .bind(namespace)
+        .bind(name)
+        .bind(encode_ts(now_utc()))
+        .fetch_optional(self.write_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        if let Some(row) = row {
+            return row_to_flow(&row);
+        }
+
+        // Read the winner of a concurrent insert in a fresh statement.
+        self.get_flow_by_name(namespace, name)
+            .await?
+            .ok_or_else(|| RustflowError::NotFound {
+                entity: "flow",
+                id: format!("{namespace}/{name}"),
+            })
+    }
+
     async fn get_flow(&self, id: FlowId) -> Result<Flow> {
         let row = sqlx::query(
             "SELECT id, namespace, name, labels_json, created_at, updated_at FROM flows WHERE id = ?1",

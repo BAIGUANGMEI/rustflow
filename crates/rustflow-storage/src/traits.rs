@@ -82,6 +82,16 @@ pub trait FlowRepo: Send + Sync {
     /// Inserts or updates a flow keyed by `(namespace, name)`.
     async fn upsert_flow(&self, cmd: UpsertFlow) -> Result<Flow>;
 
+    /// Resolves a registration without modifying existing labels or timestamps.
+    /// Backends with concurrent writers should override this fallback with a
+    /// conflict-safe insert so a concurrent explicit update always wins.
+    async fn get_or_create_flow(&self, namespace: &str, name: &str) -> Result<Flow> {
+        match self.get_flow_by_name(namespace, name).await? {
+            Some(flow) => Ok(flow),
+            None => self.upsert_flow(UpsertFlow::new(namespace, name)).await,
+        }
+    }
+
     /// Retrieves a flow by its primary identifier.
     async fn get_flow(&self, id: FlowId) -> Result<Flow>;
 
