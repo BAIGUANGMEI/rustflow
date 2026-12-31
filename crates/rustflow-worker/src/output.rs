@@ -139,6 +139,19 @@ mod tests {
     }
 
     #[test]
+    fn caps_newline_free_output_and_flushes_the_last_fragment() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut out = OutputCapture::new(LogStream::Stdout, Some(tx));
+        out.push(&vec![b'x'; MAX_LINE_BYTES + 123]);
+        assert_eq!(out.pending.len(), 123);
+        assert_eq!(rx.try_recv().unwrap().line.len(), MAX_LINE_BYTES);
+        assert_eq!(out.dropped, 0);
+        assert_eq!(out.finish().len(), TAIL_BYTES);
+        assert_eq!(rx.try_recv().unwrap().line.len(), 123);
+        assert!(rx.is_closed());
+    }
+
+    #[test]
     fn output_is_independent_of_input_chunk_boundaries() {
         let long = format!(
             "{}\r🚀{}",

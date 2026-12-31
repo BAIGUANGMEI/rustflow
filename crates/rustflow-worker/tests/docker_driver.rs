@@ -69,3 +69,44 @@ async fn docker_driver_runs_container_captures_logs_and_cleans_up() {
     assert_eq!(fail_report.exit_code, Some(7));
     assert!(fail_report.stderr_tail.contains("boom"));
 }
+
+#[tokio::test]
+#[ignore = "Requires running Docker daemon with python:3.12-slim available"]
+async fn docker_streams_large_records_without_losing_fragment_boundaries() {
+    use rustflow_worker::LogStream;
+    let driver = DockerDriver::connect_local(None).unwrap();
+    let job = RenderedJob {
+        command: vec![
+            "python".into(),
+            "-c".into(),
+            r#"import sys
+sys.stdout.buffer.write(b'x' * 65536 + b'\n' + b'a' * 65534 + '雪🚀-out'.encode() + b'\n')
+sys.stderr.buffer.write(b'b' * 65533 + '🚀-err'.encode())"#
+                .into(),
+        ],
+        working_dir: None,
+        env: HashMap::new(),
+        image: Some("python:3.12-slim".into()),
+        network_mode: Some("none".into()),
+        namespace: None,
+        service_account: None,
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let report = driver
+        .execute_with_logs(job, CancellationToken::new(), Some(tx))
+        .await
+        .unwrap();
+    assert!(report.success);
+    assert!(report.stdout_tail.ends_with("雪🚀-out\n"));
+    assert!(report.stderr_tail.ends_with("🚀-err"));
+    let (mut out, mut err) = (String::new(), String::new());
+    while let Some(entry) = rx.recv().await {
+        assert!(!entry.line.is_empty() && entry.line.len() <= 65_536);
+        match entry.stream {
+            LogStream::Stdout => out.push_str(&entry.line),
+            LogStream::Stderr => err.push_str(&entry.line),
+        }
+    }
+    assert!(out == format!("{}{}雪🚀-out", "x".repeat(65_536), "a".repeat(65_534)));
+    assert!(err == format!("{}🚀-err", "b".repeat(65_533)));
+}
