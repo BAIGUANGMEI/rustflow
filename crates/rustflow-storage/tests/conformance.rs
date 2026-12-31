@@ -19,7 +19,7 @@ use rustflow_core::{
     UpsertWorkPool, UpsertWorkQueue, WorkPoolId, now_utc,
 };
 use rustflow_storage::{
-    PostgresStorage, ScheduledTrigger, SqliteStorage, StorageBackend, WorkClaim,
+    FlowRunCreation, PostgresStorage, ScheduledTrigger, SqliteStorage, StorageBackend, WorkClaim,
     plan_deployment_run,
 };
 use serde_json::json;
@@ -55,7 +55,76 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_deployment_claim(backend.clone()).await;
     conformance_deployment_collisions(backend.clone()).await;
     conformance_automation_dedup_and_saturated_queue_claiming(backend.clone()).await;
-    conformance_atomic_reactive_trigger_and_event_dedup(backend).await;
+    conformance_atomic_reactive_trigger_and_event_dedup(backend.clone()).await;
+    concurrent_idempotent_inserts(backend.clone(), backend).await;
+}
+
+async fn concurrent_idempotent_inserts(
+    left: Arc<dyn StorageBackend>,
+    right: Arc<dyn StorageBackend>,
+) {
+    let flow = left
+        .flows()
+        .upsert_flow(UpsertFlow::new("core", "idempotent-race"))
+        .await
+        .unwrap();
+    let barrier = Arc::new(tokio::sync::Barrier::new(16));
+    let mut tasks = JoinSet::new();
+    for i in 0..16 {
+        let storage = if i % 2 == 0 {
+            left.clone()
+        } else {
+            right.clone()
+        };
+        let barrier = barrier.clone();
+        let mut cmd = CreateFlowRun::new(flow.id, format!("attempt-{i}"), RunState::pending());
+        cmd.idempotency_key = Some("shared-creation-key".into());
+        tasks.spawn(async move {
+            barrier.wait().await;
+            storage
+                .flow_runs()
+                .create_flow_run_with_outcome(cmd)
+                .await
+                .unwrap()
+        });
+    }
+    let mut created = 0;
+    let mut results = HashSet::new();
+    while let Some(task) = tasks.join_next().await {
+        let outcome = task.unwrap();
+        created += usize::from(matches!(outcome, FlowRunCreation::Created(_)));
+        let run = outcome.into_run();
+        results.insert((run.id, run.name));
+    }
+    assert_eq!(created, 1);
+    assert_eq!(results.len(), 1);
+    let run_id = results.into_iter().next().unwrap().0;
+    let transitions = left
+        .flow_runs()
+        .list_state_transitions(RunKind::Flow, run_id.into_uuid())
+        .await
+        .unwrap();
+    assert_eq!(transitions.len(), 1);
+    // Missing keys never deduplicate.
+    for _ in 0..2 {
+        let cmd = CreateFlowRun::new(flow.id, "without-key", RunState::pending());
+        assert!(matches!(
+            left.flow_runs()
+                .create_flow_run_with_outcome(cmd)
+                .await
+                .unwrap(),
+            FlowRunCreation::Created(_)
+        ));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_independent_writers_share_idempotency() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("idempotency.db");
+    let left = Arc::new(SqliteStorage::connect(&path, 2, 5000, true).await.unwrap());
+    let right = Arc::new(SqliteStorage::connect(&path, 2, 5000, false).await.unwrap());
+    concurrent_idempotent_inserts(left, right).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {

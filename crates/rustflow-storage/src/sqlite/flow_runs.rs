@@ -19,7 +19,7 @@ use super::codec::{
     decode_json, decode_ts, decode_uuid, encode_json, encode_ts, encode_uuid, map_sqlx_err,
 };
 use crate::query::FlowRunsCol;
-use crate::traits::{FlowRunRepo, WorkClaim};
+use crate::traits::{FlowRunCreation, FlowRunRepo, WorkClaim};
 use crate::{ScheduledTrigger, SupersededRun};
 
 fn opt_uuid(raw: Option<String>, column: &str) -> Result<Option<Uuid>> {
@@ -114,29 +114,11 @@ fn row_to_transition(row: &SqliteRow) -> Result<StateTransition> {
 #[async_trait]
 impl FlowRunRepo for SqliteStorage {
     async fn create_flow_run(&self, cmd: CreateFlowRun) -> Result<FlowRun> {
+        Ok(self.create_flow_run_with_outcome(cmd).await?.into_run())
+    }
+
+    async fn create_flow_run_with_outcome(&self, cmd: CreateFlowRun) -> Result<FlowRunCreation> {
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
-
-        if let Some(ref key) = cmd.idempotency_key {
-            let existing = sqlx::query(
-                r#"
-                SELECT
-                    id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
-                    idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
-                FROM flow_runs
-                WHERE idempotency_key = ?1
-                "#,
-            )
-            .bind(key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_sqlx_err)?;
-
-            if let Some(row) = existing {
-                tx.commit().await.map_err(map_sqlx_err)?;
-                return row_to_flow_run(&row);
-            }
-        }
 
         let now = encode_ts(now_utc());
         let id = FlowRunId::new();
@@ -147,7 +129,9 @@ impl FlowRunRepo for SqliteStorage {
         let start_time = (cmd.initial_state.state_type == StateType::Running).then_some(now);
         let end_time = cmd.initial_state.state_type.is_terminal().then_some(now);
 
-        let row = sqlx::query(
+        // Start with the write. A read-then-write transaction can lose its
+        // snapshot if a second SQLite connection wins the same insert.
+        let inserted = sqlx::query(
             r#"
             INSERT INTO flow_runs (
                 id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
@@ -155,6 +139,7 @@ impl FlowRunRepo for SqliteStorage {
                 idempotency_key, scheduled_start_time, start_time, end_time, skip_late_expiration, version, created_at, updated_at
             )
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?20, 1, ?19, ?19)
+            ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
             RETURNING
                 id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
@@ -181,9 +166,29 @@ impl FlowRunRepo for SqliteStorage {
         .bind(end_time)
         .bind(now)
         .bind(i64::from(cmd.skip_late_expiration))
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(map_sqlx_err)?;
+
+        let Some(row) = inserted else {
+            let row = sqlx::query(
+                r#"
+                SELECT
+                    id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                    name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
+                    idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
+                FROM flow_runs
+                WHERE idempotency_key = ?1
+                "#,
+            )
+            .bind(&cmd.idempotency_key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+
+            tx.commit().await.map_err(map_sqlx_err)?;
+            return row_to_flow_run(&row).map(FlowRunCreation::Existing);
+        };
 
         sqlx::query(
             r#"
@@ -204,7 +209,7 @@ impl FlowRunRepo for SqliteStorage {
         .map_err(map_sqlx_err)?;
 
         tx.commit().await.map_err(map_sqlx_err)?;
-        row_to_flow_run(&row)
+        row_to_flow_run(&row).map(FlowRunCreation::Created)
     }
 
     async fn get_flow_run(&self, id: FlowRunId) -> Result<FlowRun> {

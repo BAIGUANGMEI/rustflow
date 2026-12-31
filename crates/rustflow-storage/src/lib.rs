@@ -19,7 +19,7 @@ pub use factory::open_storage;
 pub use postgres::PostgresStorage;
 pub use sqlite::SqliteStorage;
 pub use traits::{
-    ArtifactRepo, AutomationRepo, BlockRepo, DeploymentRepo, EventRepo, FlowRepo, FlowRunRepo,
-    GovernanceRepo, LeaseRepo, LogRepo, StorageBackend, TaskRunRepo, VariableRepo, WorkClaim,
-    WorkPoolRepo, WorkQueueRepo, WorkerRepo,
+    ArtifactRepo, AutomationRepo, BlockRepo, DeploymentRepo, EventRepo, FlowRepo, FlowRunCreation,
+    FlowRunRepo, GovernanceRepo, LeaseRepo, LogRepo, StorageBackend, TaskRunRepo, VariableRepo,
+    WorkClaim, WorkPoolRepo, WorkQueueRepo, WorkerRepo,
 };

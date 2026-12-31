@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{PostgresStorage, map_pg_err};
 use crate::query::FlowRunsCol;
-use crate::traits::{FlowRunRepo, WorkClaim};
+use crate::traits::{FlowRunCreation, FlowRunRepo, WorkClaim};
 use crate::{ScheduledTrigger, SupersededRun};
 
 const COUNT_ACTIVE_FOR_WORKER: &str = "SELECT COUNT(*) FROM flow_runs WHERE worker_id = $1 AND state_type IN ('pending', 'running', 'cancelling')";
@@ -146,6 +146,10 @@ fn row_to_transition(row: &PgRow) -> Result<StateTransition> {
 #[async_trait]
 impl FlowRunRepo for PostgresStorage {
     async fn create_flow_run(&self, cmd: CreateFlowRun) -> Result<FlowRun> {
+        Ok(self.create_flow_run_with_outcome(cmd).await?.into_run())
+    }
+
+    async fn create_flow_run_with_outcome(&self, cmd: CreateFlowRun) -> Result<FlowRunCreation> {
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
 
         let now = now_utc();
@@ -154,85 +158,45 @@ impl FlowRunRepo for PostgresStorage {
         let start_time = (cmd.initial_state.state_type == StateType::Running).then_some(now);
         let end_time = cmd.initial_state.state_type.is_terminal().then_some(now);
 
-        let inserted = if cmd.idempotency_key.is_some() {
-            sqlx::query(
-                r#"
-                INSERT INTO flow_runs (
-                    id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
-                    idempotency_key, scheduled_start_time, start_time, end_time, skip_late_expiration, version, created_at, updated_at
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $20, 1, $19, $19)
-                ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
-                RETURNING
-                    id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
-                    idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
-                "#,
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO flow_runs (
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
+                idempotency_key, scheduled_start_time, start_time, end_time, skip_late_expiration, version, created_at, updated_at
             )
-            .bind(id)
-            .bind(cmd.flow_id.into_uuid())
-            .bind(cmd.deployment_id.map(|v| v.into_uuid()))
-            .bind(cmd.work_pool_id.map(|v| v.into_uuid()))
-            .bind(cmd.work_queue_id.map(|v| v.into_uuid()))
-            .bind(cmd.parent_task_run_id.map(|v| v.into_uuid()))
-            .bind(cmd.root_flow_run_id.map(|v| v.into_uuid()))
-            .bind(&cmd.name)
-            .bind(cmd.initial_state.state_type.as_str())
-            .bind(&cmd.initial_state.name)
-            .bind(&cmd.initial_state.message)
-            .bind(&cmd.initial_state.data_ref)
-            .bind(&cmd.initial_state.details)
-            .bind(&cmd.parameters)
-            .bind(&cmd.idempotency_key)
-            .bind(scheduled_start_time)
-            .bind(start_time)
-            .bind(end_time)
-            .bind(now)
-            .bind(cmd.skip_late_expiration)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_pg_err)?
-        } else {
-            let row = sqlx::query(
-                r#"
-                INSERT INTO flow_runs (
-                    id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
-                    idempotency_key, scheduled_start_time, start_time, end_time, skip_late_expiration, version, created_at, updated_at
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $20, 1, $19, $19)
-                RETURNING
-                    id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
-                    name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
-                    idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
-                "#,
-            )
-            .bind(id)
-            .bind(cmd.flow_id.into_uuid())
-            .bind(cmd.deployment_id.map(|v| v.into_uuid()))
-            .bind(cmd.work_pool_id.map(|v| v.into_uuid()))
-            .bind(cmd.work_queue_id.map(|v| v.into_uuid()))
-            .bind(cmd.parent_task_run_id.map(|v| v.into_uuid()))
-            .bind(cmd.root_flow_run_id.map(|v| v.into_uuid()))
-            .bind(&cmd.name)
-            .bind(cmd.initial_state.state_type.as_str())
-            .bind(&cmd.initial_state.name)
-            .bind(&cmd.initial_state.message)
-            .bind(&cmd.initial_state.data_ref)
-            .bind(&cmd.initial_state.details)
-            .bind(&cmd.parameters)
-            .bind(&cmd.idempotency_key)
-            .bind(scheduled_start_time)
-            .bind(start_time)
-            .bind(end_time)
-            .bind(now)
-            .bind(cmd.skip_late_expiration)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_pg_err)?;
-            Some(row)
-        };
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $20, 1, $19, $19)
+            ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+            RETURNING
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
+                idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
+            "#,
+        )
+        .bind(id)
+        .bind(cmd.flow_id.into_uuid())
+        .bind(cmd.deployment_id.map(|v| v.into_uuid()))
+        .bind(cmd.work_pool_id.map(|v| v.into_uuid()))
+        .bind(cmd.work_queue_id.map(|v| v.into_uuid()))
+        .bind(cmd.parent_task_run_id.map(|v| v.into_uuid()))
+        .bind(cmd.root_flow_run_id.map(|v| v.into_uuid()))
+        .bind(&cmd.name)
+        .bind(cmd.initial_state.state_type.as_str())
+        .bind(&cmd.initial_state.name)
+        .bind(&cmd.initial_state.message)
+        .bind(&cmd.initial_state.data_ref)
+        .bind(&cmd.initial_state.details)
+        .bind(&cmd.parameters)
+        .bind(&cmd.idempotency_key)
+        .bind(scheduled_start_time)
+        .bind(start_time)
+        .bind(end_time)
+        .bind(now)
+        .bind(cmd.skip_late_expiration)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+        let created = inserted.is_some();
 
         let row = match inserted {
             Some(row) => {
@@ -274,7 +238,12 @@ impl FlowRunRepo for PostgresStorage {
         };
 
         tx.commit().await.map_err(map_pg_err)?;
-        row_to_flow_run(&row)
+        let run = row_to_flow_run(&row)?;
+        Ok(if created {
+            FlowRunCreation::Created(run)
+        } else {
+            FlowRunCreation::Existing(run)
+        })
     }
 
     async fn get_flow_run(&self, id: FlowRunId) -> Result<FlowRun> {

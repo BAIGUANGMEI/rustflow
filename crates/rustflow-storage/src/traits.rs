@@ -148,11 +148,41 @@ pub struct WorkClaim {
     pub max_active: Option<u32>,
 }
 
+/// Only the creator should count the new run or publish its initial lifecycle event.
+#[derive(Debug)]
+pub enum FlowRunCreation {
+    Created(FlowRun),
+    Existing(FlowRun),
+}
+
+impl FlowRunCreation {
+    #[must_use]
+    pub fn into_run(self) -> FlowRun {
+        match self {
+            Self::Created(run) | Self::Existing(run) => run,
+        }
+    }
+}
+
 /// Flow run persistence, atomic CAS transitions, and worker claiming.
 #[async_trait]
 pub trait FlowRunRepo: Send + Sync {
     /// Creates a flow run. If `idempotency_key` matches an existing run, returns that run.
     async fn create_flow_run(&self, cmd: CreateFlowRun) -> Result<FlowRun>;
+
+    /// Distinguishes the winning insert from an idempotent replay. Built-in
+    /// backends do this atomically. Custom backends can override this fallback
+    /// to distinguish racing inserts in addition to sequential retries.
+    async fn create_flow_run_with_outcome(&self, cmd: CreateFlowRun) -> Result<FlowRunCreation> {
+        if let Some(key) = &cmd.idempotency_key
+            && let Some(run) = self.get_flow_run_by_idempotency_key(key).await?
+        {
+            return Ok(FlowRunCreation::Existing(run));
+        }
+        self.create_flow_run(cmd)
+            .await
+            .map(FlowRunCreation::Created)
+    }
 
     /// Retrieves a flow run by its primary identifier.
     async fn get_flow_run(&self, id: FlowRunId) -> Result<FlowRun>;
