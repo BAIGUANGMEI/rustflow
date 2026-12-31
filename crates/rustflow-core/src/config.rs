@@ -622,8 +622,8 @@ orphan_pending_action = "crash"
 orphan_running_action = "requeue"
 max_orphan_requeues = 5
 "#;
-        let figment =
-            Figment::from(Serialized::defaults(RustflowConfig::default())).merge(Toml::string(toml_str));
+        let figment = Figment::from(Serialized::defaults(RustflowConfig::default()))
+            .merge(Toml::string(toml_str));
         let cfg = RustflowConfig::load_from_figment(figment).expect("valid config");
         assert_eq!(cfg.scheduler.poll_interval_secs, 2);
         assert_eq!(cfg.scheduler.lookahead_secs, 120);

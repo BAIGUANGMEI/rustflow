@@ -57,7 +57,9 @@ impl From<&ReaperSettings> for ReaperConfig {
                 i64::try_from(s.worker_stale_after_secs.max(1)).unwrap_or(60),
             ),
             startup_grace: Duration::seconds(i64::try_from(s.startup_grace_secs).unwrap_or(60)),
-            pending_timeout: Duration::seconds(i64::try_from(s.pending_timeout_secs).unwrap_or(120)),
+            pending_timeout: Duration::seconds(
+                i64::try_from(s.pending_timeout_secs).unwrap_or(120),
+            ),
             orphan_pending_action: s.orphan_pending_action,
             orphan_running_action: s.orphan_running_action,
             max_orphan_requeues: s.max_orphan_requeues,
@@ -464,17 +466,29 @@ mod tests {
         };
         let r_inherit = storage
             .flow_runs()
-            .create_flow_run(mk_run("inherit-late", dep_inherit.id, now - Duration::seconds(120)))
+            .create_flow_run(mk_run(
+                "inherit-late",
+                dep_inherit.id,
+                now - Duration::seconds(120),
+            ))
             .await
             .unwrap();
         let r_never = storage
             .flow_runs()
-            .create_flow_run(mk_run("never-late", dep_never.id, now - Duration::seconds(600)))
+            .create_flow_run(mk_run(
+                "never-late",
+                dep_never.id,
+                now - Duration::seconds(600),
+            ))
             .await
             .unwrap();
         let r_short = storage
             .flow_runs()
-            .create_flow_run(mk_run("short-late", dep_short.id, now - Duration::seconds(45)))
+            .create_flow_run(mk_run(
+                "short-late",
+                dep_short.id,
+                now - Duration::seconds(45),
+            ))
             .await
             .unwrap();
 
@@ -489,15 +503,30 @@ mod tests {
         assert_eq!(summary.expired_scheduled_runs, 2);
 
         assert_eq!(
-            storage.flow_runs().get_flow_run(r_inherit.id).await.unwrap().state_type,
+            storage
+                .flow_runs()
+                .get_flow_run(r_inherit.id)
+                .await
+                .unwrap()
+                .state_type,
             StateType::Cancelled
         );
         assert_eq!(
-            storage.flow_runs().get_flow_run(r_short.id).await.unwrap().state_type,
+            storage
+                .flow_runs()
+                .get_flow_run(r_short.id)
+                .await
+                .unwrap()
+                .state_type,
             StateType::Cancelled
         );
         assert_eq!(
-            storage.flow_runs().get_flow_run(r_never.id).await.unwrap().state_type,
+            storage
+                .flow_runs()
+                .get_flow_run(r_never.id)
+                .await
+                .unwrap()
+                .state_type,
             StateType::Scheduled
         );
     }
@@ -547,7 +576,10 @@ mod tests {
         }));
 
         // First recovery: requeue back to Scheduled with requeue_count=1.
-        let s1 = reaper.tick(now_utc() + Duration::seconds(60)).await.unwrap();
+        let s1 = reaper
+            .tick(now_utc() + Duration::seconds(60))
+            .await
+            .unwrap();
         assert_eq!(s1.orphan_runs_requeued, 1);
         assert_eq!(s1.orphan_runs_crashed, 0);
         let after_requeue = storage.flow_runs().get_flow_run(run.id).await.unwrap();
@@ -563,11 +595,19 @@ mod tests {
             .unwrap();
         assert_eq!(claimed.len(), 1);
 
-        let s2 = reaper.tick(now_utc() + Duration::seconds(180)).await.unwrap();
+        let s2 = reaper
+            .tick(now_utc() + Duration::seconds(180))
+            .await
+            .unwrap();
         assert_eq!(s2.orphan_runs_requeued, 0);
         assert_eq!(s2.orphan_runs_crashed, 1);
         assert_eq!(
-            storage.flow_runs().get_flow_run(run.id).await.unwrap().state_type,
+            storage
+                .flow_runs()
+                .get_flow_run(run.id)
+                .await
+                .unwrap()
+                .state_type,
             StateType::Crashed
         );
     }
@@ -634,7 +674,12 @@ mod tests {
         assert_eq!(s.workers_marked_offline, 1);
         assert_eq!(s.orphan_runs_crashed, 1);
         assert_eq!(
-            storage.flow_runs().get_flow_run(run.id).await.unwrap().state_type,
+            storage
+                .flow_runs()
+                .get_flow_run(run.id)
+                .await
+                .unwrap()
+                .state_type,
             StateType::Crashed
         );
         assert_eq!(*notified.lock().unwrap(), vec![pool.id]);
@@ -703,7 +748,12 @@ mod tests {
         assert_eq!(s.workers_marked_offline, 0);
         assert_eq!(s.orphan_runs_crashed, 1);
         assert_eq!(
-            storage.flow_runs().get_flow_run(run.id).await.unwrap().state_type,
+            storage
+                .flow_runs()
+                .get_flow_run(run.id)
+                .await
+                .unwrap()
+                .state_type,
             StateType::Crashed
         );
     }
@@ -760,15 +810,26 @@ mod tests {
             .unwrap();
 
         let reaper = LeaseReaperService::new(storage.clone(), ReaperConfig::default());
-        let s_grace = reaper.tick_with_worker_liveness(now_utc(), false).await.unwrap();
+        let s_grace = reaper
+            .tick_with_worker_liveness(now_utc(), false)
+            .await
+            .unwrap();
         assert_eq!(s_grace.workers_marked_offline, 0);
         assert_eq!(s_grace.orphan_runs_crashed, 0);
         assert_eq!(
-            storage.flow_runs().get_flow_run(run.id).await.unwrap().state_type,
+            storage
+                .flow_runs()
+                .get_flow_run(run.id)
+                .await
+                .unwrap()
+                .state_type,
             StateType::Running
         );
 
-        let s_after = reaper.tick_with_worker_liveness(now_utc(), true).await.unwrap();
+        let s_after = reaper
+            .tick_with_worker_liveness(now_utc(), true)
+            .await
+            .unwrap();
         assert_eq!(s_after.workers_marked_offline, 1);
         assert_eq!(s_after.orphan_runs_crashed, 1);
     }

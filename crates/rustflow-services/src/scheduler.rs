@@ -155,7 +155,9 @@ impl SchedulerService {
                     CollisionStrategy::CancelOld => {
                         let to_cancel = (active.len() as i64 + 1 - limit).max(0) as usize;
                         for old_run in active.into_iter().take(to_cancel) {
-                            let reason = "superseded by newer scheduled run (collision_strategy=cancel_old)".to_string();
+                            let reason =
+                                "superseded by newer scheduled run (collision_strategy=cancel_old)"
+                                    .to_string();
                             let target_state = if old_run.state_type == StateType::Running {
                                 RunState::cancelling().with_message(&reason)
                             } else {
@@ -872,7 +874,8 @@ mod tests {
             .list_flow_runs(&Default::default(), Pagination::new(20, 0))
             .await
             .unwrap();
-        let mut scheduled_times: Vec<_> = runs.iter().filter_map(|r| r.scheduled_start_time).collect();
+        let mut scheduled_times: Vec<_> =
+            runs.iter().filter_map(|r| r.scheduled_start_time).collect();
         scheduled_times.sort();
         assert_eq!(
             scheduled_times,
