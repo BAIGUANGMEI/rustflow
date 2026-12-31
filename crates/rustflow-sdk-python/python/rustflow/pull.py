@@ -29,6 +29,29 @@ MAX_ARCHIVE_FILES = 10_000
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
 
+def _download_limits(step: dict[str, Any]) -> tuple[int, int]:
+    def limit(name: str, ceiling: int) -> int:
+        value = step.get(name)
+        if value is None:
+            return ceiling
+        if type(value) is not int or not 1 <= value <= ceiling:
+            raise RustflowError(f"{name} must be an integer between 1 and {ceiling}")
+        return value
+
+    return limit("max_bytes", MAX_ARCHIVE_DOWNLOAD_BYTES), limit("max_files", MAX_ARCHIVE_FILES)
+
+
+def _with_limits(
+    step: dict[str, Any], max_bytes: Optional[int], max_files: Optional[int]
+) -> dict[str, Any]:
+    if max_bytes is not None:
+        step["max_bytes"] = max_bytes
+    if max_files is not None:
+        step["max_files"] = max_files
+    _download_limits(step)
+    return step
+
+
 def git_clone_step(
     repository: str,
     *,
@@ -56,6 +79,8 @@ def s3_pull_step(
     s3_bucket_block: Optional[str] = None,
     credentials_block: Optional[str] = None,
     directory: Optional[str] = None,
+    max_bytes: Optional[int] = None,
+    max_files: Optional[int] = None,
 ) -> dict[str, Any]:
     step: dict[str, Any] = {"kind": "s3_pull", "prefix": prefix}
     if bucket:
@@ -66,7 +91,7 @@ def s3_pull_step(
         step["credentials_block"] = credentials_block
     if directory:
         step["directory"] = directory
-    return step
+    return _with_limits(step, max_bytes, max_files)
 
 
 def http_archive_step(
@@ -76,6 +101,7 @@ def http_archive_step(
     directory: Optional[str] = None,
     allow_private_network: bool = False,
     max_bytes: Optional[int] = None,
+    max_files: Optional[int] = None,
 ) -> dict[str, Any]:
     step: dict[str, Any] = {"kind": "http_archive", "url": url}
     if credentials_block:
@@ -84,9 +110,7 @@ def http_archive_step(
         step["directory"] = directory
     if allow_private_network:
         step["allow_private_network"] = True
-    if max_bytes is not None:
-        step["max_bytes"] = int(max_bytes)
-    return step
+    return _with_limits(step, max_bytes, max_files)
 
 
 def set_working_directory_step(directory: str) -> dict[str, Any]:
@@ -337,23 +361,23 @@ def _safe_extract_tar(
                     out.write(chunk)
 
 
-def _extract_archive_bytes(data: bytes, hint: str, target_dir: Path) -> bool:
+def _extract_archive_bytes(data: bytes, hint: str, target_dir: Path, *, max_files: int) -> bool:
     path_low = urllib.parse.urlparse(hint).path.lower()
     if path_low.endswith(".zip"):
-        _safe_extract_zip(data, target_dir)
+        _safe_extract_zip(data, target_dir, max_files=max_files)
         return True
     if path_low.endswith((".tar.gz", ".tgz", ".tar")):
-        _safe_extract_tar(data, target_dir)
+        _safe_extract_tar(data, target_dir, max_files=max_files)
         return True
     if zipfile.is_zipfile(io.BytesIO(data)):
-        _safe_extract_zip(data, target_dir)
+        _safe_extract_zip(data, target_dir, max_files=max_files)
         return True
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:*"):
             pass
     except (tarfile.TarError, EOFError, OSError):
         return False
-    _safe_extract_tar(data, target_dir)
+    _safe_extract_tar(data, target_dir, max_files=max_files)
     return True
 
 
@@ -489,14 +513,12 @@ def _exec_http_archive(
     api_key: Optional[str],
     workspace: Optional[str] = None,
 ) -> Path:
+    max_download_bytes, max_files = _download_limits(step)
     url = str(step.get("url") or "").strip()
     allow_private = bool(step.get("allow_private_network")) or (
         os.environ.get("RUSTFLOW_ALLOW_PRIVATE_PULL") == "1"
     )
     _validate_pull_url(url, allow_private=allow_private)
-    max_download_bytes = int(step.get("max_bytes") or MAX_ARCHIVE_DOWNLOAD_BYTES)
-    if max_download_bytes <= 0:
-        raise RustflowError("http_archive max_bytes must be > 0")
 
     directory = step.get("directory")
     creds_block = step.get("credentials_block")
@@ -523,7 +545,7 @@ def _exec_http_archive(
     try:
         with opener.open(req, timeout=120) as resp:
             while True:
-                chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)
+                chunk = resp.read(min(_DOWNLOAD_CHUNK_BYTES, max_download_bytes - len(buf) + 1))
                 if not chunk:
                     break
                 buf.extend(chunk)
@@ -537,7 +559,7 @@ def _exec_http_archive(
             msg = msg.replace(secret, "***")
         raise RustflowError(msg) from exc
 
-    if not _extract_archive_bytes(bytes(buf), url, dest):
+    if not _extract_archive_bytes(bytes(buf), url, dest, max_files=max_files):
         raise RustflowError(f"unsupported archive format for {url!r} (expected .zip or .tar.gz/.tgz)")
     return dest
 
@@ -551,6 +573,7 @@ def _exec_s3_pull(
     s3_client: Any = None,
     workspace: Optional[str] = None,
 ) -> Path:
+    max_download_bytes, max_files = _download_limits(step)
     bucket_name = step.get("bucket")
     prefix = str(step.get("prefix") or "")
     region: Optional[str] = None
@@ -599,13 +622,6 @@ def _exec_s3_pull(
     dest = _resolve_within(root, directory) if directory else cwd
     dest.mkdir(parents=True, exist_ok=True)
 
-    max_download_bytes = int(step.get("max_bytes") or MAX_ARCHIVE_DOWNLOAD_BYTES)
-    if max_download_bytes <= 0:
-        raise RustflowError("s3_pull max_bytes must be > 0")
-    max_files = int(step.get("max_files") or MAX_ARCHIVE_FILES)
-    if max_files <= 0:
-        raise RustflowError("s3_pull max_files must be > 0")
-
     def _read_body_capped(body: Any, remaining_budget: int, label: str) -> bytes:
         buf = bytearray()
         with closing(body):
@@ -624,7 +640,7 @@ def _exec_s3_pull(
     if prefix.lower().endswith((".zip", ".tar.gz", ".tgz", ".tar")):
         obj = client.get_object(Bucket=bucket_name, Key=prefix)
         data = _read_body_capped(obj["Body"], max_download_bytes, f"object {prefix!r}")
-        if not _extract_archive_bytes(data, prefix, dest):
+        if not _extract_archive_bytes(data, prefix, dest, max_files=max_files):
             raise RustflowError(f"unsupported archive format for s3 key {prefix!r}")
         return dest
 

@@ -2,13 +2,16 @@
 
 import io
 from pathlib import Path
+import tarfile
 from typing import Any
+import urllib.request
 import zipfile
 
 import pytest
 
-from rustflow import execute_pull_steps, s3_pull_step
+from rustflow import execute_pull_steps, http_archive_step, s3_pull_step
 from rustflow.exceptions import RustflowError
+from rustflow.pull import MAX_ARCHIVE_DOWNLOAD_BYTES, MAX_ARCHIVE_FILES
 
 
 def _zip(**files: bytes) -> bytes:
@@ -127,3 +130,74 @@ def test_working_directory_step_rejects_regular_files(tmp_path: Path) -> None:
         execute_pull_steps([set_working_directory_step("missing")], base_dir=tmp_path)
     (tmp_path / "jobs").mkdir()
     assert execute_pull_steps([set_working_directory_step("jobs")], base_dir=tmp_path) == tmp_path / "jobs"
+
+
+@pytest.mark.parametrize("kind", ["http_archive", "s3_pull"])
+@pytest.mark.parametrize("field,ceiling", [
+    ("max_bytes", MAX_ARCHIVE_DOWNLOAD_BYTES),
+    ("max_files", MAX_ARCHIVE_FILES),
+])
+def test_step_limits_are_positive_bounded_integers(kind, field, ceiling, tmp_path, monkeypatch):
+    def helper(value):
+        kwargs = {field: value}
+        if kind == "http_archive":
+            return http_archive_step("https://example.org/src.zip", **kwargs)
+        return s3_pull_step(bucket="b", **kwargs)
+
+    def no_request(*args, **kwargs):
+        pytest.fail("invalid limits must fail before any download")
+
+    monkeypatch.setattr("rustflow.pull._validate_pull_url", no_request)
+    client = S3({})
+    monkeypatch.setattr(client, "list_objects_v2", no_request)
+    assert field not in helper(None)
+    for value in (1, ceiling):
+        assert helper(value)[field] == value
+    for value in (False, True, "1", 0, 1.0, -1, ceiling + 1):
+        with pytest.raises(RustflowError, match=field):
+            helper(value)
+        with pytest.raises(RustflowError, match=field):
+            execute_pull_steps([{**helper(None), field: value}], base_dir=tmp_path, s3_client=client)
+
+
+@pytest.mark.parametrize("kind", ["http_archive", "s3_pull"])
+@pytest.mark.parametrize("ext", [".zip", ".tar.gz"])
+def test_download_steps_apply_archive_entry_limit(kind, ext, tmp_path, monkeypatch):
+    if ext == ".zip":
+        data = _zip(a=b"x", b=b"y")
+    else:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+            for name in ("a", "b"):
+                member = tarfile.TarInfo(name)
+                member.size = 1
+                archive.addfile(member, io.BytesIO(b"x"))
+        data = buf.getvalue()
+    key = f"app{ext}"
+    client = S3({key: data})
+    if kind == "s3_pull":
+        step = s3_pull_step(bucket="b", prefix=key, max_files=1)
+    else:
+        class Opener:
+            def open(self, *args, **kwargs):
+                return io.BytesIO(data)
+
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *args: Opener())
+        step = http_archive_step(
+            f"https://example.org/{key}", allow_private_network=True, max_files=1
+        )
+    with pytest.raises(RustflowError, match="maximum file count"):
+        execute_pull_steps([step], base_dir=tmp_path / "over", s3_client=client)
+    assert not (tmp_path / "over/b").exists()
+    step["max_files"] = 2
+    step["max_bytes"] = len(data)
+    execute_pull_steps([step], base_dir=tmp_path / "ok", s3_client=client)
+    assert (tmp_path / "ok/b").is_file()
+
+
+def test_s3_file_limit_counts_files_across_the_whole_step(tmp_path: Path) -> None:
+    client = S3({"src/a": b"1", "src/b": b"2"})
+    step = s3_pull_step(bucket="b", prefix="src", max_files=1)
+    with pytest.raises(RustflowError, match="maximum file count"):
+        execute_pull_steps([step], base_dir=tmp_path, s3_client=client)
+    assert len(client.bodies) == 1
