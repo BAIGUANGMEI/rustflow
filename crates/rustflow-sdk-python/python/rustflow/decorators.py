@@ -318,6 +318,34 @@ def _http_json(
         raise RustflowError(f"HTTP {method} {url} failed ({exc.code}): {raw}") from exc
 
 
+def _check_pull_limit_support(
+    endpoint: str, steps: list[dict[str, Any]]
+) -> dict[int, dict[str, Any]]:
+    """Legacy servers silently drop limits. Check before the first write."""
+    requested: dict[int, dict[str, Any]] = {}
+    for index, step in enumerate(steps):
+        limits = {k: step[k] for k in ("max_bytes", "max_files") if step.get(k) is not None}
+        if limits:
+            requested[index] = {"kind": step["kind"], **limits}
+    if not requested:
+        return {}
+
+    # This public endpoint describes supported fields even for backported servers.
+    try:
+        _, spec = _http_json("GET", f"{endpoint}/openapi.json", None)
+        variants = spec["components"]["schemas"]["PullStep"]["oneOf"]
+        fields = {
+            variant["properties"]["kind"]["const"]: variant["properties"]
+            for variant in variants
+        }
+    except (KeyError, TypeError, json.JSONDecodeError, OSError, RustflowError) as exc:
+        raise RustflowError("Cannot verify server support for pull limits via /openapi.json") from exc
+    for step in requested.values():
+        if not step.keys() <= fields.get(step["kind"], {}).keys():
+            raise RustflowError("Upgrade the server before registering a deployment with pull limits")
+    return requested
+
+
 def _infer_entrypoint(
     fn: Any, pull_steps: Optional[list[dict[str, Any]]] = None
 ) -> tuple[Optional[str], Optional[str]]:
@@ -471,6 +499,7 @@ def _register_deployment(
         schedules=schedules,
         timezone_name=timezone_name,
     )
+    requested_limits = _check_pull_limit_support(endpoint, pull_steps or [])
     _, flow_resp = _http_json(
         "POST",
         f"{endpoint}/api/v1/flows",
@@ -581,7 +610,18 @@ def _register_deployment(
         },
         workspace=workspace,
     )
-    return dep_resp["deployment"], work_pool_id, work_queue_id
+    deployment = dep_resp["deployment"]
+    saved = deployment.get("pull_steps") or []
+    for i, required in requested_limits.items():
+        if (
+            not isinstance(saved, list) or i >= len(saved)
+            or not isinstance(saved[i], dict) or not required.items() <= saved[i].items()
+        ):
+            raise RustflowError(
+                "Deployment was saved without the requested pull limits. "
+                "Review the deployment and upgrade all servers before running it."
+            )
+    return deployment, work_pool_id, work_queue_id
 
 
 def _flow_parameters_json(

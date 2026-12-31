@@ -112,3 +112,46 @@ def test_invalid_routing_names_are_rejected_before_writes(monkeypatch, method, n
     monkeypatch.setattr(decorators, "_http_json", lambda *a, **kw: pytest.fail("unexpected HTTP"))
     with pytest.raises(RustflowError, match=field):
         getattr(sample, method)(name, work_pool=pool, entrypoint="job.py:sample")
+
+
+@pytest.mark.parametrize("method", ["deploy", "serve"])
+@pytest.mark.parametrize("available", [True, False])
+def test_limited_pull_requires_server_support_before_writes(monkeypatch, method, available):
+    @flow
+    def sample():
+        pass
+
+    def legacy(method, url, *args, **kwargs):
+        assert method == "GET" and url.endswith("/openapi.json")
+        if not available:
+            raise OSError("not reachable")
+        return 200, {"components": {"schemas": {"PullStep": {"oneOf": [{
+            "properties": {"kind": {"const": "s3_pull"}, "bucket": {"type": "string"}}
+        }]}}}}
+
+    monkeypatch.setattr(decorators, "_http_json", legacy)
+    with pytest.raises(RustflowError, match="server.*pull limits"):
+        getattr(sample, method)(
+            "limited", work_pool="jobs", entrypoint="jobs.py:sample",
+            pull_steps=[{"kind": "s3_pull", "bucket": "b", "max_files": 2}],
+        )
+
+
+def test_different_backend_dropping_pull_limits_is_reported(monkeypatch, rustflow_server):
+    @flow(api_url=rustflow_server)
+    def sample():
+        pass
+
+    request = decorators._http_json
+
+    def mixed(method, url, *args, **kwargs):
+        if method == "POST" and url.endswith("/deployments"):
+            kwargs["body"]["pull_steps"] = [{"kind": "s3_pull", "bucket": "b"}]
+        return request(method, url, *args, **kwargs)
+
+    monkeypatch.setattr(decorators, "_http_json", mixed)
+    with pytest.raises(RustflowError, match="saved.*pull limits"):
+        sample.deploy(
+            "limited", work_pool="jobs", entrypoint="jobs.py:sample",
+            pull_steps=[{"kind": "s3_pull", "bucket": "b", "max_files": 2}],
+        )
