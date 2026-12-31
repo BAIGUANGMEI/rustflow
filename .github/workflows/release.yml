@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version label for dry-run artifacts (does not publish a GitHub Release)"
+        required: false
+        default: "v0.1.0-dryrun"
 
 permissions:
   contents: write
@@ -12,6 +18,8 @@ jobs:
   build-cli:
     name: Build CLI (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_VERSION: ${{ inputs.tag || github.ref_name }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,22 +40,36 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
-        run: cargo build --release -p rustflow-cli --features docker,kubernetes --target ${{ matrix.target }}
+        run: cargo build --release --locked -p rustflow-cli --features docker,kubernetes,rustflow-messaging/nats --target ${{ matrix.target }}
+      - name: Smoke test binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: ./target/${{ matrix.target }}/release/rustflow version
+      - name: Smoke test binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\target\${{ matrix.target }}\release\rustflow.exe version
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/rustflow" dist/
-          tar -czf "rustflow-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" -C dist rustflow
-          sha256sum "rustflow-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" > "rustflow-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256"
+          archive="rustflow-${RELEASE_VERSION}-${{ matrix.target }}.tar.gz"
+          tar -czf "$archive" -C dist rustflow
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$archive" > "${archive}.sha256"
+          else
+            shasum -a 256 "$archive" > "${archive}.sha256"
+          fi
       - name: Package archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\rustflow.exe" dist\
-          $zip = "rustflow-${{ github.ref_name }}-${{ matrix.target }}.zip"
+          $zip = "rustflow-$($env:RELEASE_VERSION)-${{ matrix.target }}.zip"
           Compress-Archive -Path dist\rustflow.exe -DestinationPath $zip
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  $zip" | Out-File -Encoding ascii "$zip.sha256"
@@ -55,27 +77,75 @@ jobs:
         with:
           name: rustflow-${{ matrix.target }}
           path: |
-            rustflow-${{ github.ref_name }}-${{ matrix.target }}.tar.gz*
-            rustflow-${{ github.ref_name }}-${{ matrix.target }}.zip*
+            rustflow-${{ env.RELEASE_VERSION }}-${{ matrix.target }}.tar.gz*
+            rustflow-${{ env.RELEASE_VERSION }}-${{ matrix.target }}.zip*
 
   build-python-wheel:
-    name: Build Python SDK Wheel
-    runs-on: ubuntu-latest
+    name: Build Python SDK Wheel (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: PyO3/maturin-action@v1
         with:
-          working-directory: crates/rustflow-sdk-python
-          args: --release --out dist --compatibility manylinux_2_28
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "crates/rustflow-sdk-python -> target"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install maturin
+        run: python -m pip install --upgrade pip maturin
+      - name: Build wheel
+        working-directory: crates/rustflow-sdk-python
+        run: maturin build --release --target ${{ matrix.target }} --out dist
+      - name: Smoke test wheel (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv .wheel-test
+          .wheel-test/bin/python -m pip install --no-deps crates/rustflow-sdk-python/dist/*.whl
+          .wheel-test/bin/python -c "import rustflow; assert 'flow' in rustflow.__all__; print(rustflow.__file__)"
+          cd crates/rustflow-sdk-python/dist
+          for whl in *.whl; do
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$whl" > "${whl}.sha256"
+            else
+              shasum -a 256 "$whl" > "${whl}.sha256"
+            fi
+          done
+      - name: Smoke test wheel (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m venv .wheel-test
+          $whl = Get-ChildItem -Path crates\rustflow-sdk-python\dist -Filter "*.whl" | Select-Object -First 1
+          .\.wheel-test\Scripts\python.exe -m pip install --no-deps $whl.FullName
+          .\.wheel-test\Scripts\python.exe -c "import rustflow; assert 'flow' in rustflow.__all__; print(rustflow.__file__)"
+          Get-ChildItem -Path crates\rustflow-sdk-python\dist -Filter "*.whl" | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)" | Out-File -Encoding ascii "$($_.FullName).sha256"
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: python-wheels
+          name: python-wheel-${{ matrix.target }}
           path: crates/rustflow-sdk-python/dist/*
 
   publish-release:
     name: Publish GitHub Release
     needs: [build-cli, build-python-wheel]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -86,3 +156,4 @@ jobs:
         with:
           files: artifacts/*
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
