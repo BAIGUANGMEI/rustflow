@@ -226,7 +226,7 @@ export function CommandPalette() {
         hint: p.pool_type,
         icon: <Server className="h-4 w-4" />,
         run: () => {
-          navigate('pools');
+          navigate('pools', { poolName: p.name });
           close();
         },
         keywords: `${p.name} ${p.pool_type}`,

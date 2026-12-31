@@ -86,6 +86,12 @@ function loadRefreshMs(): number {
   return 5000;
 }
 
+interface NavigationOptions {
+  runId?: string | null;
+  runsPreset?: RunsNavPreset;
+  poolName?: string;
+}
+
 interface WorkbenchContextValue {
   theme: Theme;
   toggleTheme: () => void;
@@ -99,7 +105,8 @@ interface WorkbenchContextValue {
   timeZoneOffset: string;
   setTimeZone: (tz: string) => void;
   route: RouteId;
-  navigate: (route: RouteId, opts?: { runId?: string | null; runsPreset?: RunsNavPreset }) => void;
+  navigate: (route: RouteId, opts?: NavigationOptions) => void;
+  selectedPoolName: string | undefined;
   runsPreset: RunsNavPreset | null;
   clearRunsPreset: () => void;
   drawerRunId: string | null;
@@ -151,6 +158,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [route, setRoute] = useState<RouteId>(() => parseHashRoute().route);
   const [drawerRunId, setDrawerRunId] = useState<string | null>(() => parseHashRoute().runId);
   const [runsPreset, setRunsPreset] = useState<RunsNavPreset | null>(null);
+  const [selectedPoolName, setSelectedPoolName] = useState<string>();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [metricsModalOpen, setMetricsModalOpen] = useState(false);
@@ -226,6 +234,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setMetricsModalOpen(false);
       setWebhookModalOpen(false);
       setRunsPreset(null);
+      setSelectedPoolName(undefined);
       // Preserve a deep link when initially signing in to its workspace.
       if (drawerRunIdRef.current && (auth.workspace !== next.workspace || auth.mode !== 'none')) {
         setDrawerRunId(null);
@@ -248,8 +257,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const navigate = useCallback(
-    (nextRoute: RouteId, opts?: { runId?: string | null; runsPreset?: RunsNavPreset }) => {
+    (nextRoute: RouteId, opts?: NavigationOptions) => {
       setRoute(nextRoute);
+      setSelectedPoolName(nextRoute === 'pools' ? opts?.poolName : undefined);
       if (opts?.runsPreset) {
         setRunsPreset(opts.runsPreset);
       }
@@ -295,6 +305,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     const onHash = () => {
       const parsed = parseHashRoute();
       setRoute(parsed.route);
+      setSelectedPoolName(undefined);
       setDrawerRunId(parsed.runId);
     };
     window.addEventListener('hashchange', onHash);
@@ -489,6 +500,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setTimeZone,
       route,
       navigate,
+      selectedPoolName,
       runsPreset,
       clearRunsPreset,
       drawerRunId,
@@ -537,6 +549,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       route,
       runsPreset,
       selectedEventId,
+      selectedPoolName,
       setAuth,
       setRefreshMs,
       setSuppressAutoAuthModal,

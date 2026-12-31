@@ -1369,6 +1369,82 @@ describe('WebUI interactive components', () => {
     fetchSpy.mockRestore();
   });
 
+  it('WorkPoolsView polls details only for the current page and resolves exact palette selections', async () => {
+    const pools = Array.from({ length: 7 }, (_, i) => ({
+      id: String(i), name: i === 6 ? 'zone / red+blue' : 'pool-' + i, pool_type: 'process',
+      base_job_template: {}, paused: false, created_at: '', updated_at: '',
+    }));
+    const urls: URL[] = [];
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost');
+      urls.push(url);
+      if (url.pathname.endsWith('/stream')) return pendingSseResponse(init?.signal);
+      if (url.pathname.endsWith('/work-pools')) {
+        const q = url.searchParams;
+        const start = Number(q.get('offset'));
+        const end = start + Number(q.get('limit'));
+        const filtered = q.has('name') ? pools.filter((p) => p.name === q.get('name')) : pools;
+        return Response.json({ work_pools: filtered.slice(start, end) });
+      }
+      return Response.json({ workers: [], work_queues: [], events: [] });
+    });
+    const details = () => urls.filter((u) => /\/(workers|queues)$/.test(u.pathname));
+    function Harness() {
+      const { setCommandPaletteOpen } = useWorkbench();
+      return <>
+        <button onClick={() => setCommandPaletteOpen(true)}>Search pools</button>
+        <CommandPalette />
+        <WorkPoolsView />
+      </>;
+    }
+    try {
+      withProviders(<Harness />);
+      await screen.findByText('pool-4');
+      expect(screen.queryByText('pool-5')).toBeNull();
+      await waitFor(() => expect(details()).toHaveLength(10));
+      expect(details().some((u) => u.pathname.includes('/5/'))).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await screen.findByText('pool-5');
+      expect(screen.queryByText('pool-0')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+      await waitFor(() => expect(details()).toHaveLength(14));
+      fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+      await screen.findByText('pool-0');
+      fireEvent.click(screen.getByText('Search pools'));
+      const palette = within(await screen.findByRole('dialog'));
+      fireEvent.change(palette.getByRole('textbox'), { target: { value: 'red+blue' } });
+      fireEvent.click(await palette.findByText('zone / red+blue'));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await screen.findByText('zone / red+blue');
+      expect(urls.some((u) => u.searchParams.get('name') === 'zone / red+blue')).toBe(true);
+      expect(screen.queryByText('pool-5')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'All pools' }));
+      await screen.findByText('pool-0');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('WorkPoolsView does not report a failed worker request as an empty pool', async () => {
+    const spy = mockJsonFetch({
+      '/api/v1/work-pools/1/queues': { work_queues: [] },
+      '/api/v1/work-pools': { work_pools: [{ id: '1', name: 'retry-pool', pool_type: 'process' }] },
+    });
+    const workers = vi.spyOn(api, 'listWorkers').mockRejectedValueOnce(new Error('Worker query failed'))
+      .mockResolvedValue({ workers: [] });
+    try {
+      withProviders(<WorkPoolsView />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('Worker query failed');
+      expect(screen.queryByText('No workers registered in this pool yet.')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await screen.findByText('No workers registered in this pool yet.');
+      expect(workers).toHaveBeenCalledTimes(2);
+    } finally {
+      workers.mockRestore();
+      spy.mockRestore();
+    }
+  });
+
   it('WorkPoolsView renders draining and offline worker statuses accurately even with recent heartbeats', async () => {
     const freshIso = new Date().toISOString();
     const fetchSpy = mockJsonFetch({

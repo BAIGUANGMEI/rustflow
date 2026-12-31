@@ -326,18 +326,21 @@ export const api = {
     }),
 
   // Work Pools, Queues, Workers
-  listWorkPools: (limit = 100) =>
-    apiRequest<{ work_pools: WorkPool[] }>(`/api/v1/work-pools?limit=${limit}`),
+  listWorkPools: (limit = 100, offset = 0, name?: string, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (name !== undefined) query.set('name', name);
+    return apiRequest<{ work_pools: WorkPool[] }>(`/api/v1/work-pools?${query}`, { signal });
+  },
   upsertWorkPool: (payload: {
     name: string;
     pool_type: string;
     base_job_template: Record<string, unknown>;
     paused: boolean;
   }) => apiRequest<{ work_pool: WorkPool }>('/api/v1/work-pools', { method: 'POST', body: payload }),
-  listWorkers: (poolId: string) =>
-    apiRequest<{ workers: Worker[] }>(`/api/v1/work-pools/${encodeURIComponent(poolId)}/workers`),
-  listWorkQueues: (poolId: string) =>
-    apiRequest<{ work_queues: WorkQueue[] }>(`/api/v1/work-pools/${encodeURIComponent(poolId)}/queues`),
+  listWorkers: (poolId: string, signal?: AbortSignal) =>
+    apiRequest<{ workers: Worker[] }>(`/api/v1/work-pools/${encodeURIComponent(poolId)}/workers`, { signal }),
+  listWorkQueues: (poolId: string, signal?: AbortSignal) =>
+    apiRequest<{ work_queues: WorkQueue[] }>(`/api/v1/work-pools/${encodeURIComponent(poolId)}/queues`, { signal }),
   upsertWorkQueue: (
     poolId: string,
     payload: {

@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Server, Trash2 } from 'lucide-react';
 import { api, shouldPausePoll } from '../lib/api';
 import { formatRelTime } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { WorkPool, WorkQueue } from '../types/api';
+import { PageNav } from '../components/ui/PageNav';
 import {
   CodeBlock,
   ConfirmModal,
@@ -15,6 +16,8 @@ import {
   Select,
   SwitchToggle,
 } from '../components/ui/Primitives';
+
+const PAGE_SIZE = 5;
 
 const POOL_PRESETS: Record<string, Record<string, unknown>> = {
   process: {
@@ -36,19 +39,24 @@ const POOL_PRESETS: Record<string, Record<string, unknown>> = {
 export function WorkPoolsView() {
   const { t, lang } = useI18n();
   const queryClient = useQueryClient();
-  const { refreshMs, authModalOpen, navigate, toast } = useWorkbench();
+  const { refreshMs, authModalOpen, navigate, selectedPoolName, toast } = useWorkbench();
+  const [pageStart, setPageStart] = useState(0);
+  const focused = selectedPoolName !== undefined;
+  const offset = focused ? 0 : pageStart;
 
   const poolsQ = useQuery({
-    queryKey: ['work-pools'],
-    queryFn: () => api.listWorkPools(100),
-    placeholderData: keepPreviousData,
+    queryKey: ['work-pools', 'page', offset, selectedPoolName],
+    queryFn: ({ signal }) => api.listWorkPools(focused ? 1 : PAGE_SIZE + 1, offset, selectedPoolName, signal),
   });
 
-  const pools = poolsQ.data?.work_pools ?? [];
+  // The extra row decides whether another page exists. Only poll the visible rows.
+  const rows = poolsQ.data?.work_pools ?? [];
+  const pools = focused ? rows.filter((pool) => pool.name === selectedPoolName) : rows.slice(0, PAGE_SIZE);
+  const hasNext = !focused && rows.length > PAGE_SIZE;
   const workerQueries = useQueries({
     queries: pools.map((p) => ({
       queryKey: ['workers', p.id],
-      queryFn: () => api.listWorkers(p.id),
+      queryFn: ({ signal }: { signal: AbortSignal }) => api.listWorkers(p.id, signal),
       refetchInterval: (query: { state: { error: unknown } }) =>
         shouldPausePoll(authModalOpen, query.state.error)
           ? false
@@ -60,7 +68,7 @@ export function WorkPoolsView() {
   const queueQueries = useQueries({
     queries: pools.map((p) => ({
       queryKey: ['work-queues', p.id],
-      queryFn: () => api.listWorkQueues(p.id),
+      queryFn: ({ signal }: { signal: AbortSignal }) => api.listWorkQueues(p.id, signal),
       refetchInterval: (query: { state: { error: unknown } }) =>
         shouldPausePoll(authModalOpen, query.state.error)
           ? false
@@ -111,9 +119,10 @@ export function WorkPoolsView() {
         paused: pPaused,
       });
     },
-    onSuccess: () => {
+    onSuccess: ({ work_pool }) => {
       toast(t('label.saved'), 'ok');
       setPoolModalOpen(false);
+      if (!editingPool) navigate('pools', { poolName: work_pool.name });
       queryClient.invalidateQueries({ queryKey: ['work-pools'] });
       queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
@@ -202,9 +211,21 @@ export function WorkPoolsView() {
       {poolsQ.error && (
         <QueryErrorBanner error={poolsQ.error} onRetry={() => void poolsQ.refetch()} />
       )}
-      <div className="flex items-center justify-between">
-        <div className="text-[12.5px] text-[var(--text-muted)]">
-          {pools.length} {t('ov.poolsCount')}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+          {focused ? (
+            <button type="button" className="rf-btn rf-btn-ghost rf-btn-sm" onClick={() => navigate('pools')}>
+              {t('label.allPools')}
+            </button>
+          ) : (
+            <PageNav offset={offset} pageSize={PAGE_SIZE} hasNext={hasNext} onChange={setPageStart} />
+          )}
+          {poolsQ.data && (
+            <span>
+              {(hasNext || offset > 0) && `${t('label.onPage')} · `}
+              {pools.length} {t('ov.poolsCount')}
+            </span>
+          )}
         </div>
         <button type="button" className="rf-btn rf-btn-primary rf-btn-sm" onClick={() => openPoolModal(null)}>
           <Plus className="h-3.5 w-3.5" />
@@ -212,7 +233,9 @@ export function WorkPoolsView() {
         </button>
       </div>
 
-      {pools.length === 0 ? (
+      {poolsQ.isPending ? (
+        <div role="status" className="p-4 text-[var(--text-muted)]">{t('label.loading')}</div>
+      ) : !poolsQ.data ? null : pools.length === 0 ? (
         <div className="rf-card">
           <EmptyState icon={<Server className="h-5 w-5" />} message={t('pools.empty')} />
         </div>
@@ -283,9 +306,14 @@ export function WorkPoolsView() {
                 {/* Queues */}
                 <div className="flex flex-col gap-2 lg:col-span-5">
                   <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    {t('pools.queues')} ({queues.length})
+                    {t('pools.queues')} ({queueQueries[idx]?.data ? queues.length : '—'})
                   </div>
-                  {queues.length === 0 ? (
+                  {queueQueries[idx]?.error && (
+                    <QueryErrorBanner error={queueQueries[idx].error} onRetry={() => void queueQueries[idx].refetch()} />
+                  )}
+                  {queueQueries[idx]?.isPending ? (
+                    <span className="text-[12px] text-[var(--text-muted)]">{t('label.loading')}</span>
+                  ) : !queueQueries[idx]?.data ? null : queues.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
                       {t('pools.noQueues')}
                     </div>
@@ -356,9 +384,14 @@ export function WorkPoolsView() {
                 {/* Workers */}
                 <div className="flex flex-col gap-2 lg:col-span-4">
                   <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    {t('pools.workers')} ({workers.length})
+                    {t('pools.workers')} ({workerQueries[idx]?.data ? workers.length : '—'})
                   </div>
-                  {workers.length === 0 ? (
+                  {workerQueries[idx]?.error && (
+                    <QueryErrorBanner error={workerQueries[idx].error} onRetry={() => void workerQueries[idx].refetch()} />
+                  )}
+                  {workerQueries[idx]?.isPending ? (
+                    <span className="text-[12px] text-[var(--text-muted)]">{t('label.loading')}</span>
+                  ) : !workerQueries[idx]?.data ? null : workers.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
                       {t('pools.noWorkers')}
                     </div>
