@@ -1053,6 +1053,46 @@ def flow(
     return decorator
 
 
+def _wait_intervals(session: Any, seconds: float, reason: str) -> typing.Iterator[float]:
+    # is_cancelled reads the native token updated by the gRPC signal stream.
+    # Use a monotonic deadline and keep both sync and async delays interruptible.
+    deadline = time.monotonic() + seconds
+    while True:
+        if session.is_cancelled():
+            raise FlowCancelledError(reason)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        yield min(remaining, 0.1)
+
+
+def _cancel_task(session: Any, task_run_id: str, version: int, message: str) -> None:
+    try:
+        session.propose_task_state(task_run_id, version, "cancelled", message, None, "{}")
+    except Exception:
+        pass  # Preserve the original cancellation.
+
+
+def _wait_task(session: Any, task_run_id: str, version: int, seconds: float, reason: str) -> None:
+    try:
+        for interval in _wait_intervals(session, seconds, reason):
+            time.sleep(interval)
+    except (FlowCancelledError, asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+        _cancel_task(session, task_run_id, version, reason)
+        raise
+
+
+async def _wait_task_async(
+    session: Any, task_run_id: str, version: int, seconds: float, reason: str
+) -> None:
+    try:
+        for interval in _wait_intervals(session, seconds, reason):
+            await asyncio.sleep(interval)
+    except (FlowCancelledError, asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+        await _cleanup(asyncio.to_thread(_cancel_task, session, task_run_id, version, reason))
+        raise
+
+
 def _negotiate_running(
     session: Any,
     task_run_id: str,
@@ -1252,23 +1292,10 @@ def task(
                             lease_guard = extra
                             break
                         if marker is _CONCURRENCY_DELAY:
-                            if session.is_cancelled():
-                                try:
-                                    await asyncio.shield(
-                                        asyncio.to_thread(
-                                            session.propose_task_state,
-                                            task_run_id,
-                                            version,
-                                            "cancelled",
-                                            "cancelled while awaiting concurrency slot",
-                                            None,
-                                            "{}",
-                                        )
-                                    )
-                                except BaseException:
-                                    pass
-                                raise FlowCancelledError("cancelled while awaiting concurrency slot")
-                            await asyncio.sleep(float(extra))
+                            await _wait_task_async(
+                                session, task_run_id, version, float(extra),
+                                "cancelled while awaiting concurrency slot",
+                            )
                             continue
                         return marker
 
@@ -1333,23 +1360,10 @@ def task(
                             exc,
                         )
                         if should_retry:
-                            if session.is_cancelled():
-                                try:
-                                    await asyncio.shield(
-                                        asyncio.to_thread(
-                                            session.propose_task_state,
-                                            task_run_id,
-                                            version,
-                                            "cancelled",
-                                            "cancelled while awaiting retry",
-                                            None,
-                                            "{}",
-                                        )
-                                    )
-                                except BaseException:
-                                    pass
-                                raise FlowCancelledError("cancelled while awaiting retry") from exc
-                            await asyncio.sleep(wait_s)
+                            await _wait_task_async(
+                                session, task_run_id, version, wait_s,
+                                "cancelled while awaiting retry",
+                            )
                             continue
                         raise
                     else:
@@ -1440,20 +1454,10 @@ def task(
                             lease_guard = extra
                             break
                         if marker is _CONCURRENCY_DELAY:
-                            if session.is_cancelled():
-                                try:
-                                    session.propose_task_state(
-                                        task_run_id,
-                                        version,
-                                        "cancelled",
-                                        "cancelled while awaiting concurrency slot",
-                                        None,
-                                        "{}",
-                                    )
-                                except Exception:
-                                    pass
-                                raise FlowCancelledError("cancelled while awaiting concurrency slot")
-                            time.sleep(float(extra))
+                            _wait_task(
+                                session, task_run_id, version, float(extra),
+                                "cancelled while awaiting concurrency slot",
+                            )
                             continue
                         return marker
 
@@ -1499,20 +1503,10 @@ def task(
                             exc,
                         )
                         if should_retry:
-                            if session.is_cancelled():
-                                try:
-                                    session.propose_task_state(
-                                        task_run_id,
-                                        version,
-                                        "cancelled",
-                                        "cancelled while awaiting retry",
-                                        None,
-                                        "{}",
-                                    )
-                                except Exception:
-                                    pass
-                                raise FlowCancelledError("cancelled while awaiting retry") from exc
-                            time.sleep(wait_s)
+                            _wait_task(
+                                session, task_run_id, version, wait_s,
+                                "cancelled while awaiting retry",
+                            )
                             continue
                         raise
                     else:

@@ -182,3 +182,80 @@ def test_cached_string_is_not_a_concurrency_delay(rustflow_server: str, tmp_path
         result = sync_flow()
     assert result == ("DELAY", "DELAY")
     assert calls == [1]
+
+
+def _wait_for_task(api_url: str, state: str) -> str:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        _, runs = _http_json("GET", f"{api_url}/api/v1/flow-runs?limit=1")
+        if runs["flow_runs"]:
+            run_id = runs["flow_runs"][0]["id"]
+            _, detail = _http_json("GET", f"{api_url}/api/v1/flow-runs/{run_id}")
+            if any(t["state_type"] == state for t in detail["task_runs"]):
+                return run_id
+        time.sleep(0.02)
+    raise AssertionError(f"no task reached {state}")
+
+
+@pytest.mark.parametrize("phase", ["retry", "capacity"])
+def test_local_cancel_settles_async_task_during_wait(rustflow_server: str, phase: str) -> None:
+    if phase == "capacity":
+        _http_json("POST", f"{rustflow_server}/api/v1/concurrency-limits",
+                   {"tag": "busy", "max_slots": 1, "active": True})
+
+    @task(name="waiting", retries=1, retry_delay_seconds=30,
+          concurrency_tag="busy" if phase == "capacity" else None,
+          concurrency_slots=2, concurrency_retry_after_seconds=30)
+    async def waiting():
+        raise RuntimeError("retry me")
+
+    @flow(name="cancel-wait", api_url=rustflow_server)
+    async def sample():
+        return await waiting()
+
+    async def cancel() -> str:
+        running = asyncio.create_task(sample())
+        state = "awaiting_retry" if phase == "retry" else "pending"
+        run_id = await asyncio.to_thread(_wait_for_task, rustflow_server, state)
+        await asyncio.sleep(0.05)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(running, timeout=3)
+        return run_id
+
+    run_id = asyncio.run(cancel())
+    _, detail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}")
+    assert detail["flow_run"]["state_type"] == "cancelled"
+    assert [t["state_type"] for t in detail["task_runs"]] == ["cancelled"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_remote_cancel_interrupts_retry_backoff(rustflow_server: str, asynchronous: bool) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from rustflow import FlowCancelledError
+
+    calls = []
+
+    def fail():
+        calls.append(1)
+        raise ValueError("retry me")
+
+    async def fail_async():
+        fail()
+
+    failing = task(name="remote-wait", retries=1, retry_delay_seconds=4)(
+        fail_async if asynchronous else fail
+    )
+    run = flow(name="remote-cancel", api_url=rustflow_server)(failing)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(lambda: asyncio.run(run()) if asynchronous else run())
+        run_id = _wait_for_task(rustflow_server, "awaiting_retry")
+        time.sleep(0.05)
+        _http_json("POST", f"{rustflow_server}/api/v1/flow-runs/{run_id}/cancel", {"reason": "stop"})
+        with pytest.raises(FlowCancelledError):
+            future.result(timeout=2)
+
+    assert calls == [1]
+    _, detail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}")
+    assert detail["flow_run"]["state_type"] == "cancelled"
+    assert [t["state_type"] for t in detail["task_runs"]] == ["cancelled"]
