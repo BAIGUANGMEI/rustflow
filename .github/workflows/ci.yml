@@ -33,6 +33,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --workspace
       - run: cargo test --locked -p rustflow-worker --all-features
+      - name: Verify Docker worker output and cancellation against the local daemon
+        run: |
+          docker pull python:3.12-slim
+          cargo test --locked -p rustflow-worker --all-features --test docker_driver -- --ignored
 
   test-postgres:
     name: PostgreSQL 17 Conformance
