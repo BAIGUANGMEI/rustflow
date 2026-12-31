@@ -1,0 +1,66 @@
+"""Regression tests for submitted work and cancellation around flow shutdown."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+
+import pytest
+
+from rustflow import flow, task
+from rustflow_test_support import http_json as _http_json
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_flow_exit_drains_unawaited_dependency_chain(rustflow_server: str, asynchronous: bool) -> None:
+    """Shutdown must leave the pool open for callbacks waiting on dependencies."""
+    from rustflow import get_flow_context
+
+    trace = []
+    ready = threading.Event()
+
+    @task(name="first")
+    def first() -> int:
+        assert ready.wait(timeout=3)
+        time.sleep(0.05)
+        trace.append("first")
+        return 20
+
+    @task(name="add-one")
+    def add_one(value: int) -> int:
+        trace.append("add")
+        return value + 1
+
+    @task(name="publish")
+    def publish(value: int) -> int:
+        trace.append("publish")
+        return value * 2
+
+    def submit_chain():
+        source = first.submit()
+        mid = add_one.submit(source)
+        last = publish.submit(mid, wait_for=[source, mid])
+        ready.set()
+        return get_flow_context().flow_run_id, last
+
+    if asynchronous:
+        @flow(name="async-drain", namespace="audit", api_url=rustflow_server, max_workers=1)
+        async def async_flow():
+            return submit_chain()
+
+        run_id, final = asyncio.run(async_flow())
+    else:
+        @flow(name="sync-drain", namespace="audit", api_url=rustflow_server, max_workers=1)
+        def sync_flow():
+            return submit_chain()
+
+        run_id, final = sync_flow()
+
+    assert final.done()
+    assert final.result(timeout=1) == 42
+    assert trace == ["first", "add", "publish"]
+    _, detail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}")
+    assert detail["flow_run"]["state_type"] == "completed"
+    assert len(detail["task_runs"]) == 3
+    assert {row["state_type"] for row in detail["task_runs"]} == {"completed"}

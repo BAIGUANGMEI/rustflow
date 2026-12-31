@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from threading import Condition
 from typing import Any, Optional
 
 from .exceptions import RustflowError
@@ -51,10 +52,31 @@ class FlowRunContext:
     workspace: Optional[str] = None
     result_store: Any = None
     executor: Optional[ThreadPoolExecutor] = None
+    _pending_submissions: int = field(default=0, init=False, repr=False, compare=False)
+    _drained: Condition = field(default_factory=Condition, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.root_flow_run_id:
             self.root_flow_run_id = self.flow_run_id
+
+    def _track_submission(self, future: Future[Any]) -> None:
+        # Include tasks still waiting for their last upstream dependency. They
+        # have a future but have not yet entered the executor's work queue.
+        with self._drained:
+            self._pending_submissions += 1
+        future.add_done_callback(self._submission_done)
+
+    def _submission_done(self, future: Future[Any]) -> None:
+        with self._drained:
+            self._pending_submissions -= 1
+            if not self._pending_submissions:
+                self._drained.notify_all()
+
+    def _shutdown_executor(self) -> None:
+        with self._drained:
+            self._drained.wait_for(lambda: not self._pending_submissions)
+        if self.executor is not None:
+            self.executor.shutdown(wait=True)
 
 
 @dataclass

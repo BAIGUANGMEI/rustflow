@@ -535,7 +535,7 @@ def _bind_started_session(
     parent_flow: Optional[FlowRunContext],
     result_store: Optional[ResultStore],
     pool_workers: int,
-) -> tuple[Any, FlowRunContext, Any, Any, ThreadPoolExecutor]:
+) -> tuple[Any, FlowRunContext, Any, Any]:
     resolved_store = (
         result_store
         or (parent_flow.result_store if parent_flow is not None else None)
@@ -555,7 +555,7 @@ def _bind_started_session(
     ctx_token = _current_flow.set(flow_ctx)
     # Clear override while executing the flow body so nested subflows create their own child runs.
     override_token = _attach_flow_override.set(None)
-    return session, flow_ctx, ctx_token, override_token, executor
+    return session, flow_ctx, ctx_token, override_token
 
 
 def _start_session(
@@ -570,7 +570,7 @@ def _start_session(
     max_workers: int,
     *,
     workspace: Optional[str] = None,
-) -> tuple[Any, FlowRunContext, Any, Any, ThreadPoolExecutor, dict[str, Any]]:
+) -> tuple[Any, FlowRunContext, Any, Any, dict[str, Any]]:
     start_kwargs, parent_flow, rstore, pool_workers, effective_kwargs = _prepare_session_args(
         fn,
         flow_name,
@@ -587,10 +587,10 @@ def _start_session(
         session = _native.NativeFlowSession.start(**start_kwargs)
     except RuntimeError as exc:
         raise RustflowError(str(exc)) from exc
-    session, flow_ctx, ctx_token, override_token, executor = _bind_started_session(
+    session, flow_ctx, ctx_token, override_token = _bind_started_session(
         session, start_kwargs, parent_flow, rstore, pool_workers
     )
-    return session, flow_ctx, ctx_token, override_token, executor, effective_kwargs
+    return session, flow_ctx, ctx_token, override_token, effective_kwargs
 
 
 def flow(
@@ -630,7 +630,7 @@ def flow(
                     )
                 except RuntimeError as exc:
                     raise RustflowError(str(exc)) from exc
-                session, _ctx, ctx_token, ov_token, executor = _bind_started_session(
+                session, flow_ctx, ctx_token, ov_token = _bind_started_session(
                     raw_session, start_kwargs, parent_flow, rstore, pool_workers
                 )
                 def _shield_sync(fn_call: Any, *a: Any, **kw: Any) -> Any:
@@ -654,21 +654,21 @@ def flow(
                         result = await fn(*args, **call_kwargs)
                 except (FlowCancelledError, asyncio.CancelledError) as exc:
                     try:
-                        await _shield_sync(executor.shutdown, wait=True)
+                        await _shield_sync(flow_ctx._shutdown_executor)
                     except BaseException:
                         pass
                     await _finish_shielded("cancelled", str(exc) or type(exc).__name__)
                     raise
                 except BaseException as exc:
                     try:
-                        await _shield_sync(executor.shutdown, wait=True)
+                        await _shield_sync(flow_ctx._shutdown_executor)
                     except BaseException:
                         pass
                     term_state = "cancelled" if session.is_cancelled() else "failed"
                     await _finish_shielded(term_state, str(exc))
                     raise
                 else:
-                    await asyncio.to_thread(executor.shutdown, wait=True)
+                    await asyncio.to_thread(flow_ctx._shutdown_executor)
                     if session.is_cancelled():
                         await _finish_shielded("cancelled", "cancelled during execution")
                         raise FlowCancelledError("flow run was cancelled")
@@ -683,21 +683,21 @@ def flow(
 
             @functools.wraps(fn)
             def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-                session, _ctx, ctx_token, ov_token, executor, call_kwargs = _start_session(
+                session, flow_ctx, ctx_token, ov_token, call_kwargs = _start_session(
                     fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers, workspace=workspace
                 )
                 try:
                     with attach_logging_bridge():
                         result = fn(*args, **call_kwargs)
                 except FlowCancelledError as exc:
-                    executor.shutdown(wait=True)
+                    flow_ctx._shutdown_executor()
                     try:
                         session.finish("cancelled", str(exc))
                     except Exception:
                         pass
                     raise
                 except BaseException as exc:
-                    executor.shutdown(wait=True)
+                    flow_ctx._shutdown_executor()
                     try:
                         if session.is_cancelled():
                             session.finish("cancelled", str(exc))
@@ -707,7 +707,7 @@ def flow(
                         pass
                     raise
                 else:
-                    executor.shutdown(wait=True)
+                    flow_ctx._shutdown_executor()
                     if session.is_cancelled():
                         session.finish("cancelled", "cancelled during execution")
                         raise FlowCancelledError("flow run was cancelled")
@@ -1591,12 +1591,12 @@ def task(
 
             if not pending_underlying:
                 fut._future = flow_ctx.executor.submit(_run_in_thread)
+                flow_ctx._track_submission(fut._future)
                 return fut
 
-            from concurrent.futures import Future as _ConcurrentFuture
-
-            outer: _ConcurrentFuture[Any] = _ConcurrentFuture()
+            outer: Future[Any] = Future()
             fut._future = outer
+            flow_ctx._track_submission(outer)
             gate_lock = threading.Lock()
             remaining = [len(pending_underlying)]
             dispatched = [False]
@@ -1609,7 +1609,7 @@ def task(
                 except BaseException as exc:
                     outer.set_exception(exc)
 
-            def _on_upstream_done(done_fut: _ConcurrentFuture[Any]) -> None:
+            def _on_upstream_done(done_fut: Future[Any]) -> None:
                 with gate_lock:
                     if dispatched[0]:
                         return
