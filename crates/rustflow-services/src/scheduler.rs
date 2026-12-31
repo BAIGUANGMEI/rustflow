@@ -1,6 +1,6 @@
 //! Idempotent deployment scheduler generating upcoming `Scheduled` flow runs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
@@ -100,6 +100,7 @@ impl SchedulerService {
             deployments_evaluated: deployments.len(),
             runs_created: 0,
         };
+        let mut pools_to_notify: HashSet<WorkPoolId> = HashSet::new();
 
         for dep in deployments {
             let schedules = dep.effective_schedules();
@@ -136,25 +137,18 @@ impl SchedulerService {
                 .take(self.config.max_runs_per_deployment)
             {
                 let idempotency_key = format!("schedule:{}:{}", dep.id, ts.timestamp_micros());
-                let existed = self
+                if let Some(existing) = self
                     .storage
                     .flow_runs()
-                    .list_flow_runs(
-                        &rustflow_core::FlowRunFilter {
-                            deployment_id: Some(dep.id),
-                            scheduled_before: Some(ts),
-                            ..Default::default()
-                        },
-                        rustflow_core::Pagination::new(100, 0),
-                    )
-                    .await
-                    .map(|runs| {
-                        runs.iter()
-                            .any(|r| r.idempotency_key.as_deref() == Some(idempotency_key.as_str()))
-                    })
-                    .unwrap_or(false);
-
-                if existed {
+                    .get_flow_run_by_idempotency_key(&idempotency_key)
+                    .await?
+                {
+                    if ts <= now
+                        && existing.state_type == StateType::Scheduled
+                        && let Some(pool_id) = existing.work_pool_id
+                    {
+                        pools_to_notify.insert(pool_id);
+                    }
                     continue;
                 }
 
@@ -169,9 +163,11 @@ impl SchedulerService {
                         match dep.collision_strategy {
                             CollisionStrategy::Enqueue => {}
                             CollisionStrategy::CancelNew => {
-                                initial_state = RunState::cancelled().with_message(
+                                let mut cancelled = RunState::cancelled().with_message(
                                     "deployment concurrency limit reached (collision_strategy=cancel_new)",
                                 );
+                                cancelled.scheduled_time = Some(ts);
+                                initial_state = cancelled;
                             }
                             CollisionStrategy::CancelOld => {
                                 let to_cancel = (active.len() as i64 + 1 - limit).max(0) as usize;
@@ -230,10 +226,16 @@ impl SchedulerService {
                 if ts <= now
                     && run.state_type == StateType::Scheduled
                     && let Some(pool_id) = run.work_pool_id
-                    && let Some(ref notify) = self.work_notifier
                 {
-                    notify(pool_id);
+                    pools_to_notify.insert(pool_id);
                 }
+            }
+        }
+
+        // Also wake pools that already have overdue lookahead-created runs ready to claim.
+        if let Some(ref notify) = self.work_notifier {
+            for pool_id in pools_to_notify {
+                notify(pool_id);
             }
         }
 
@@ -258,5 +260,219 @@ impl SchedulerService {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use rustflow_core::{Schedule, UpsertDeployment, UpsertFlow, UpsertWorkPool};
+    use rustflow_storage::SqliteStorage;
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn cancel_new_deduplicates_across_repeated_ticks() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "cancel-new"))
+            .await
+            .unwrap();
+        let pool = storage
+            .work_pools()
+            .upsert_work_pool(UpsertWorkPool::new("sched-pool", "process"))
+            .await
+            .unwrap();
+        let anchor = now_utc() - Duration::seconds(5);
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                work_pool_id: Some(pool.id),
+                name: "cn-dep".to_string(),
+                schedule: Some(Schedule::Interval {
+                    seconds: 60,
+                    anchor_time: Some(anchor),
+                }),
+                concurrency_limit: Some(1),
+                collision_strategy: CollisionStrategy::CancelNew,
+                ..UpsertDeployment::new(flow.id, "cn-dep")
+            })
+            .await
+            .unwrap();
+
+        // Active run blocks new scheduled runs under CancelNew.
+        storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: Some(dep.id),
+                work_pool_id: Some(pool.id),
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "active-run".to_string(),
+                initial_state: RunState::running(),
+                parameters: json!({}),
+                idempotency_key: None,
+            })
+            .await
+            .unwrap();
+
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                poll_interval: StdDuration::from_secs(5),
+                lookahead: Duration::seconds(60),
+                max_runs_per_deployment: 10,
+            },
+        );
+        let now = anchor + Duration::seconds(50);
+        let s1 = scheduler.tick(now).await.unwrap();
+        assert_eq!(s1.runs_created, 1);
+
+        let s2 = scheduler.tick(now).await.unwrap();
+        assert_eq!(s2.runs_created, 0);
+    }
+
+    #[tokio::test]
+    async fn cancel_old_does_not_cancel_active_run_after_100_newer_runs() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "cancel-old-many"))
+            .await
+            .unwrap();
+        let pool = storage
+            .work_pools()
+            .upsert_work_pool(UpsertWorkPool::new("co-pool", "process"))
+            .await
+            .unwrap();
+        let anchor = now_utc() - Duration::seconds(10);
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                work_pool_id: Some(pool.id),
+                name: "co-dep".to_string(),
+                schedule: Some(Schedule::Interval {
+                    seconds: 300,
+                    anchor_time: Some(anchor),
+                }),
+                concurrency_limit: Some(1),
+                collision_strategy: CollisionStrategy::CancelOld,
+                ..UpsertDeployment::new(flow.id, "co-dep")
+            })
+            .await
+            .unwrap();
+
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                poll_interval: StdDuration::from_secs(5),
+                lookahead: Duration::seconds(60),
+                max_runs_per_deployment: 10,
+            },
+        );
+        let tick_at = anchor + Duration::seconds(280);
+        let s1 = scheduler.tick(tick_at).await.unwrap();
+        assert_eq!(s1.runs_created, 1);
+
+        // Insert 105 newer runs to push the scheduled slot past page 1 (limit=100).
+        for i in 0..105 {
+            storage
+                .flow_runs()
+                .create_flow_run(CreateFlowRun {
+                    flow_id: flow.id,
+                    deployment_id: Some(dep.id),
+                    work_pool_id: Some(pool.id),
+                    work_queue_id: None,
+                    parent_task_run_id: None,
+                    root_flow_run_id: None,
+                    name: format!("filler-{i}"),
+                    initial_state: RunState::completed(),
+                    parameters: json!({}),
+                    idempotency_key: None,
+                })
+                .await
+                .unwrap();
+        }
+        let active = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: Some(dep.id),
+                work_pool_id: Some(pool.id),
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "live-run".to_string(),
+                initial_state: RunState::running(),
+                parameters: json!({}),
+                idempotency_key: None,
+            })
+            .await
+            .unwrap();
+
+        let s2 = scheduler.tick(tick_at).await.unwrap();
+        assert_eq!(s2.runs_created, 0);
+        let still_running = storage.flow_runs().get_flow_run(active.id).await.unwrap();
+        assert_eq!(still_running.state_type, StateType::Running);
+    }
+
+    #[tokio::test]
+    async fn lookahead_created_run_notifies_work_pool_when_due() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "wakeup"))
+            .await
+            .unwrap();
+        let pool = storage
+            .work_pools()
+            .upsert_work_pool(UpsertWorkPool::new("wake-pool", "process"))
+            .await
+            .unwrap();
+        let t0 = now_utc();
+        let due_at = t0 + Duration::seconds(10);
+        storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                work_pool_id: Some(pool.id),
+                name: "wake-dep".to_string(),
+                schedule: Some(Schedule::Interval {
+                    seconds: 300,
+                    anchor_time: Some(due_at),
+                }),
+                ..UpsertDeployment::new(flow.id, "wake-dep")
+            })
+            .await
+            .unwrap();
+
+        let notified = Arc::new(Mutex::new(Vec::new()));
+        let notified_clone = notified.clone();
+        let scheduler = SchedulerService::new(
+            storage,
+            SchedulerConfig {
+                poll_interval: StdDuration::from_secs(5),
+                lookahead: Duration::seconds(30),
+                max_runs_per_deployment: 5,
+            },
+        )
+        .with_work_notifier(Arc::new(move |pid| {
+            notified_clone.lock().unwrap().push(pid);
+        }));
+
+        let s1 = scheduler.tick(t0).await.unwrap();
+        assert_eq!(s1.runs_created, 1);
+        assert!(notified.lock().unwrap().is_empty());
+
+        let s2 = scheduler.tick(due_at).await.unwrap();
+        assert_eq!(s2.runs_created, 0);
+        assert_eq!(*notified.lock().unwrap(), vec![pool.id]);
     }
 }

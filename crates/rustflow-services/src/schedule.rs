@@ -116,27 +116,43 @@ fn evaluate_interval(
     let step_secs = i64::try_from(seconds).map_err(|_| {
         RustflowError::InvalidInput(format!("interval seconds overflow: {seconds}"))
     })?;
-    let step = Duration::seconds(step_secs);
     let step_us = step_secs.checked_mul(1_000_000).ok_or_else(|| {
         RustflowError::InvalidInput(format!("interval seconds overflow in micros: {seconds}"))
+    })?;
+    let step = Duration::try_seconds(step_secs).ok_or_else(|| {
+        RustflowError::InvalidInput(format!("interval seconds out of range: {seconds}"))
     })?;
 
     let anchor = truncate_micros(anchor_time.or(default_anchor).unwrap_or(from_utc));
     let mut current = if anchor >= from_utc {
         anchor
     } else {
-        let delta_us = from_utc.timestamp_micros() - anchor.timestamp_micros();
-        let steps = (delta_us + step_us - 1) / step_us;
-        let offset_secs = steps.checked_mul(step_secs).ok_or_else(|| {
-            RustflowError::InvalidInput("interval anchor alignment overflow".to_string())
-        })?;
-        anchor + Duration::seconds(offset_secs)
+        let delta_us = i128::from(from_utc.timestamp_micros()) - i128::from(anchor.timestamp_micros());
+        let step_us_i128 = i128::from(step_us);
+        let steps_i128 = (delta_us + step_us_i128 - 1) / step_us_i128;
+        let offset_secs = i64::try_from(steps_i128)
+            .ok()
+            .and_then(|s| s.checked_mul(step_secs))
+            .ok_or_else(|| {
+                RustflowError::InvalidInput("interval anchor alignment overflow".to_string())
+            })?;
+        let offset_dur = match Duration::try_seconds(offset_secs) {
+            Some(d) => d,
+            None => return Ok(Vec::new()),
+        };
+        let Some(aligned) = anchor.checked_add_signed(offset_dur) else {
+            return Ok(Vec::new());
+        };
+        aligned
     };
 
     let mut results = Vec::new();
     while results.len() < max_runs && current <= until_utc {
         results.push(truncate_micros(current));
-        current += step;
+        let Some(next) = current.checked_add_signed(step) else {
+            break;
+        };
+        current = next;
     }
     Ok(results)
 }
@@ -155,7 +171,14 @@ fn evaluate_rrule(
     let full_spec = if rrule_expr.contains("DTSTART") {
         rrule_expr.to_string()
     } else {
-        let anchor_utc = truncate_micros(default_anchor.unwrap_or(from_utc));
+        let anchor_utc = if let Some(anchor) = default_anchor {
+            truncate_micros(anchor)
+        } else if from_utc.timestamp_subsec_nanos() > 0 {
+            let secs = from_utc.timestamp();
+            DateTime::from_timestamp(secs.saturating_add(1), 0).unwrap_or(from_utc)
+        } else {
+            from_utc
+        };
         let start_local = anchor_utc.with_timezone(&tz);
         let dtstart = start_local.format("%Y%m%dT%H%M%S");
         let normalized = rrule_expr.strip_prefix("RRULE:").unwrap_or(rrule_expr);
@@ -354,5 +377,47 @@ mod tests {
         .expect("rrule window b");
         assert_eq!(near_a, expected);
         assert_eq!(near_b, expected);
+    }
+
+    #[test]
+    fn interval_handles_extreme_seconds_without_panicking() {
+        let anchor = Utc.with_ymd_and_hms(2026, 12, 30, 0, 0, 0).unwrap();
+        let from = anchor + Duration::seconds(10);
+        let until = Utc.with_ymd_and_hms(2030, 1, 1, 0, 0, 0).unwrap();
+
+        for seconds in [u64::MAX, i64::MAX as u64] {
+            let sched = Schedule::Interval {
+                seconds,
+                anchor_time: Some(anchor),
+            };
+            assert!(upcoming_occurrences(&sched, from, until, 5).is_err());
+        }
+
+        let large_align = Schedule::Interval {
+            seconds: 9_223_372_036_854,
+            anchor_time: Some(anchor),
+        };
+        let res = upcoming_occurrences(&large_align, from, until, 5).expect("no overflow panic");
+        assert!(res.is_empty());
+
+        let exact_anchor = Schedule::Interval {
+            seconds: 9_000_000_000_000,
+            anchor_time: Some(anchor),
+        };
+        let occ = upcoming_occurrences(&exact_anchor, anchor, until, 2).expect("no loop panic");
+        assert_eq!(occ, vec![anchor]);
+    }
+
+    #[test]
+    fn rrule_with_subsecond_from_keeps_first_occurrence() {
+        let from = DateTime::from_timestamp(1_767_052_800, 500_000_000).unwrap();
+        let until = from + Duration::days(10);
+        let sched = Schedule::RRule {
+            rrule: "FREQ=DAILY;COUNT=4".to_string(),
+            timezone: "UTC".to_string(),
+        };
+        let occ = upcoming_occurrences(&sched, from, until, 10).expect("rrule subsecond");
+        assert_eq!(occ.len(), 4);
+        assert!(occ.iter().all(|ts| *ts >= from));
     }
 }
