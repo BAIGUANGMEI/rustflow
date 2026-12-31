@@ -2,6 +2,20 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.2.2] - 2026-12-31
+
+### Deployment execution
+- `execute_entrypoint()` applies the working directory to imports and relative files, restores local modules and search paths after each call, and resolves qualified names and package-relative imports. Two deployments with the same module names can run in sequence without reusing the first deployment's code.
+- Deployments that pull their code infer relative entrypoints. Specify the path explicitly if the remote checkout has a different layout. The SDK validates deployment options such as intervals and concurrency limits before registration.
+
+### Flow parameters
+- Flow and subflow history now includes supplied positional arguments. The runner and `flow.serve()` bind positional-only parameters and accept arrays for `*args`.
+- Enum values and Pydantic v2 models use their JSON representation. Nested, recursive and same-name models keep distinct schemas. Invalid enum and model conversions stop before user code starts.
+
+### Schedules and upgrades
+- The server accepts both `rrule` and the legacy `r_rule` spelling. HTTP responses use `rrule`. Stored records keep the legacy encoding. No new migration since v0.2.1.
+- Upgrade servers first, then the Python SDK and workers. Restart `flow.serve()` and re-register deployments to refresh saved paths and schemas. Direct calls to `execute_entrypoint()` in one interpreter are serialized because Python shares its current directory and import state across threads. Use process workers to run different code directories in parallel.
+
 ## [0.2.1] - 2026-12-31
 
 ### Scheduling and retries
