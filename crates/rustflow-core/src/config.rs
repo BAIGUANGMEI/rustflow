@@ -172,6 +172,8 @@ pub struct ServerConfig {
     pub basic_auth: Vec<BasicUserConfig>,
     #[serde(default)]
     pub secret_key: Option<String>,
+    #[serde(default)]
+    pub allow_private_webhooks: bool,
 }
 
 impl Default for ServerConfig {
@@ -185,6 +187,7 @@ impl Default for ServerConfig {
             scoped_keys: Vec::new(),
             basic_auth: Vec::new(),
             secret_key: None,
+            allow_private_webhooks: false,
         }
     }
 }

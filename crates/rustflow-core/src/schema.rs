@@ -69,7 +69,7 @@ fn validate_node(
     instance: &Value,
     path: &str,
     depth: usize,
-    active_refs: &mut HashSet<String>,
+    active_refs: &mut HashSet<(String, String)>,
     errors: &mut Vec<String>,
 ) {
     if depth > MAX_VALIDATION_DEPTH {
@@ -81,13 +81,14 @@ fn validate_node(
     };
 
     if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
-        if active_refs.contains(ref_str) {
+        let ref_key = (ref_str.to_string(), path.to_string());
+        if active_refs.contains(&ref_key) {
             return;
         }
         if let Some(target) = resolve_local_ref(root, ref_str) {
-            active_refs.insert(ref_str.to_string());
+            active_refs.insert(ref_key.clone());
             validate_node(root, target, instance, path, depth + 1, active_refs, errors);
-            active_refs.remove(ref_str);
+            active_refs.remove(&ref_key);
         } else {
             errors.push(format!("{path}: unresolved schema $ref `{ref_str}`"));
         }
@@ -248,7 +249,7 @@ fn validate_array(
     items: &[Value],
     path: &str,
     depth: usize,
-    active_refs: &mut HashSet<String>,
+    active_refs: &mut HashSet<(String, String)>,
     errors: &mut Vec<String>,
 ) {
     let len = items.len() as u64;
@@ -298,7 +299,7 @@ fn validate_object(
     map: &Map<String, Value>,
     path: &str,
     depth: usize,
-    active_refs: &mut HashSet<String>,
+    active_refs: &mut HashSet<(String, String)>,
     errors: &mut Vec<String>,
 ) {
     if let Some(required) = obj.get("required").and_then(Value::as_array) {
@@ -500,10 +501,28 @@ mod tests {
                         "name": {"type": "string"},
                         "next": {"$ref": "#/$defs/Node"}
                     }
+                },
+                "Loop": {
+                    "$ref": "#/$defs/Loop"
                 }
             },
             "$ref": "#/$defs/Node"
         });
         assert!(validate_parameters(&schema, &json!({"name": "root"})).is_ok());
+        assert!(
+            validate_parameters(&schema, &json!({"name": "root", "next": {"name": "child"}}))
+                .is_ok()
+        );
+        let nested_err =
+            validate_parameters(&schema, &json!({"name": "root", "next": {"name": 123}}))
+                .unwrap_err()
+                .to_string();
+        assert!(nested_err.contains("$.next.name"), "{nested_err}");
+
+        let direct_cycle = json!({
+            "$defs": { "Loop": { "$ref": "#/$defs/Loop" } },
+            "$ref": "#/$defs/Loop"
+        });
+        assert!(validate_parameters(&direct_cycle, &json!({})).is_ok());
     }
 }

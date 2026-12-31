@@ -651,6 +651,9 @@ pub enum TriggerSpec {
     },
 }
 
+/// Maximum allowed trigger evaluation window (`within_ms`): 365 days.
+pub const MAX_TRIGGER_WITHIN_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+
 impl TriggerSpec {
     /// Validates trigger invariants before persisting or evaluating an automation.
     pub fn validate(&self) -> Result<()> {
@@ -676,6 +679,11 @@ impl TriggerSpec {
                         "reactive trigger within_ms must be >= 1".to_string(),
                     ));
                 }
+                if *within_ms > MAX_TRIGGER_WITHIN_MS {
+                    return Err(RustflowError::InvalidInput(format!(
+                        "reactive trigger within_ms must be <= {MAX_TRIGGER_WITHIN_MS}"
+                    )));
+                }
                 Ok(())
             }
             Self::Proactive {
@@ -698,6 +706,11 @@ impl TriggerSpec {
                     return Err(RustflowError::InvalidInput(
                         "proactive trigger within_ms must be >= 1".to_string(),
                     ));
+                }
+                if *within_ms > MAX_TRIGGER_WITHIN_MS {
+                    return Err(RustflowError::InvalidInput(format!(
+                        "proactive trigger within_ms must be <= {MAX_TRIGGER_WITHIN_MS}"
+                    )));
                 }
                 Ok(())
             }
@@ -1046,6 +1059,24 @@ mod tests {
             within_ms: 1000,
         };
         assert!(bad_proactive.validate().is_err());
+
+        let too_large_reactive = TriggerSpec::Reactive {
+            event_name_prefix: "rustflow.x".to_string(),
+            resource_kind: None,
+            resource_id: None,
+            threshold: 1,
+            within_ms: MAX_TRIGGER_WITHIN_MS + 1,
+            group_by_resource: false,
+        };
+        assert!(too_large_reactive.validate().is_err());
+
+        let max_u64_proactive = TriggerSpec::Proactive {
+            after_event_prefix: "a".to_string(),
+            expect_event_prefix: "b".to_string(),
+            resource_kind: None,
+            within_ms: u64::MAX,
+        };
+        assert!(max_u64_proactive.validate().is_err());
     }
 
     #[test]
