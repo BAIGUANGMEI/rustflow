@@ -11,7 +11,7 @@ use rustflow_core::{
     MisfirePolicy, Result, RunState, SchedulerSettings, StateType, WorkPoolId, now_utc,
     validate_parameters,
 };
-use rustflow_storage::{ScheduledTrigger, StorageBackend, plan_deployment_run};
+use rustflow_storage::{FlowRunCreation, ScheduledTrigger, StorageBackend, plan_deployment_run};
 use tokio_util::sync::CancellationToken;
 
 use crate::schedule::{latest_occurrence_anchored, upcoming_occurrences_anchored};
@@ -242,7 +242,16 @@ impl SchedulerService {
             skip_late_expiration: false,
         };
 
-        let run = self.storage.flow_runs().create_flow_run(cmd).await?;
+        // Another scheduler or a manual backfill can win the insert between
+        // the idempotency check and this write. Only the winner uses a slot
+        // from this tick's creation budget.
+        let outcome = self
+            .storage
+            .flow_runs()
+            .create_flow_run_with_outcome(cmd)
+            .await?;
+        let created = matches!(outcome, FlowRunCreation::Created(_));
+        let run = outcome.into_run();
         if is_due {
             evaluated_due_ids.insert(run.id);
             if run.state_type == StateType::Scheduled
@@ -251,7 +260,7 @@ impl SchedulerService {
                 pools_to_notify.insert(pool_id);
             }
         }
-        Ok(true)
+        Ok(created)
     }
 
     async fn tick_deployment(
@@ -1567,6 +1576,51 @@ mod tests {
             );
             assert_eq!(notified.load(std::sync::atomic::Ordering::SeqCst), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn overlapping_scheduler_ticks_count_only_the_winning_insert() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("ns", "tick-race"))
+            .await
+            .unwrap();
+        let now = now_utc();
+        let due = now + Duration::seconds(5);
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                schedule: Some(Schedule::Interval {
+                    seconds: 600,
+                    anchor_time: Some(due),
+                }),
+                misfire_policy: MisfirePolicy::Skip,
+                ..UpsertDeployment::new(flow.id, "shared-slot")
+            })
+            .await
+            .unwrap();
+        let scheduler = SchedulerService::new(storage.clone(), SchedulerConfig::default());
+        let (a, b, c, d) = tokio::join!(
+            scheduler.tick(now),
+            scheduler.tick(now),
+            scheduler.tick(now),
+            scheduler.tick(now),
+        );
+        let created: usize = [a, b, c, d]
+            .into_iter()
+            .map(|tick| tick.unwrap().runs_created)
+            .sum();
+        assert_eq!(created, 1);
+        let key = format!("schedule:{}:{}", dep.id, due.timestamp_micros());
+        let run = storage
+            .flow_runs()
+            .get_flow_run_by_idempotency_key(&key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.state_type, StateType::Scheduled);
+        assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 0);
     }
 
     #[tokio::test]
