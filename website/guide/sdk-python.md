@@ -102,9 +102,9 @@ loaded = PostgresConnector.load("analytics-dw", api_url="http://127.0.0.1:4200")
 ## Result Stores, Variables & Parameter Schemas
 
 - **`LocalResultStore` / `S3ResultStore`**: persist task outputs and automatically hydrate cached hits instead of returning raw `CachedResult(data_ref)` pointers.
-- **Variables & Secrets**: `get_variable(key)`, `set_variable(key, value, secret=...)`, and `delete_variable(key)` call the control-plane Variables API (encrypted with AES-256-GCM at rest when `server.secret_key` is set).
+- **Variables & Secrets**: `get_variable(key)`, `set_variable(key, value, is_secret=...)`, and `delete_variable(key)` call the control-plane Variables API (encrypted with AES-256-GCM at rest when `server.secret_key` is set).
 - **`build_parameter_schema(fn)`**: introspects Python type annotations (`str`, `int`, `float`, `bool`, `list`, `dict`, `Optional`, `Literal`, `Enum`, and Pydantic `BaseModel`) into JSON Schema stored on deployments and enforced server-side.
-- **`flow.serve(...)`**: registers a deployment (including `schedules`, `concurrency_limit`, `collision_strategy`, `entrypoint`, `working_dir`, and `pull_steps`) and runs an atomic concurrent `PollWork` loop with `ThreadPoolExecutor`.
+- **`flow.serve(...)`**: registers a deployment (including `schedules`, `concurrency_limit`, `collision_strategy`, `misfire_policy`, `catchup_window_secs`, `late_run_expiration_secs`, `entrypoint`, `working_dir`, and `pull_steps`) and runs an atomic concurrent `PollWork` loop with `ThreadPoolExecutor`.
 
 ## Deployment Closed Loop, `pull_steps` & Live Worker Streaming (M8–M9)
 
@@ -119,22 +119,26 @@ def nightly_etl(env: str = "prod"):
 
 # Registers the deployment and exits immediately
 nightly_etl.deploy(
-    name="nightly-prod",
-    work_pool_name="py-process",
+    "nightly-prod",
+    work_pool="py-process",
     cron="0 2 * * *",
     entrypoint="flows/etl.py:nightly_etl",
     pull_steps=[
         git_clone_step("https://github.com/org/flows.git", branch="main"),
         set_working_directory_step("pipelines"),
     ],
-    api_url="http://127.0.0.1:4200",
+    misfire_policy="catch_up_latest",
+    catchup_window_secs=600,
+    late_run_expiration_secs=1800,
+    deploy_api_url="http://127.0.0.1:4200",
 )
 ```
 
 Execute a deployment entrypoint directly from the CLI (useful for CI/debugging or custom container images):
 
 ```bash
-python -m rustflow execute flows/etl.py:nightly_etl \
+python -m rustflow execute \
+  --entrypoint flows/etl.py:nightly_etl \
   --parameters '{"env":"staging"}' \
   --pull-steps '[{"kind":"git_clone","repository":"https://github.com/org/flows.git","branch":"main"}]'
 ```

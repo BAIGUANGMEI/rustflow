@@ -102,7 +102,7 @@ loaded = PostgresConnector.load("analytics-dw", api_url="http://127.0.0.1:4200")
 - **`LocalResultStore` / `S3ResultStore`**：持久化任务结果并在命中缓存时自动反序列化回填，避免直接返回裸 `CachedResult(data_ref)`。
 - **Variables 与加密密钥**：`get_variable`、`set_variable`、`delete_variable` 对接控制面变量 API（配置 `server.secret_key` 时自动启用 AES-256-GCM 静态加密）。
 - **`build_parameter_schema(fn)`**：支持 `str`、`int`、`float`、`bool`、`list`、`dict`、`Optional`、`Literal`、`Enum` 与 Pydantic `BaseModel`，自动生成部署 JSON Schema 并在服务端强制校验。
-- **`flow.serve(...)`**：注册并托管部署（支持多 `schedules`、`concurrency_limit`、`collision_strategy`、`entrypoint`、`working_dir` 与 `pull_steps`），底层采用原子 `PollWork` 与 `ThreadPoolExecutor` 并发执行。
+- **`flow.serve(...)`**：注册并托管部署（支持多 `schedules`、`concurrency_limit`、`collision_strategy`、`misfire_policy`、`catchup_window_secs`、`late_run_expiration_secs`、`entrypoint`、`working_dir` 与 `pull_steps`），底层采用原子 `PollWork` 与 `ThreadPoolExecutor` 并发执行。
 
 ## 部署闭环、`pull_steps` 与 Worker 实时日志流（M8–M9）
 
@@ -117,22 +117,26 @@ def nightly_etl(env: str = "prod"):
 
 # 注册 Deployment 后立即退出
 nightly_etl.deploy(
-    name="nightly-prod",
-    work_pool_name="py-process",
+    "nightly-prod",
+    work_pool="py-process",
     cron="0 2 * * *",
     entrypoint="flows/etl.py:nightly_etl",
     pull_steps=[
         git_clone_step("https://github.com/org/flows.git", branch="main"),
         set_working_directory_step("pipelines"),
     ],
-    api_url="http://127.0.0.1:4200",
+    misfire_policy="catch_up_latest",
+    catchup_window_secs=600,
+    late_run_expiration_secs=1800,
+    deploy_api_url="http://127.0.0.1:4200",
 )
 ```
 
 也可直接通过命令行运行入口脚本（便于 CI 校验或自定义容器启动）：
 
 ```bash
-python -m rustflow execute flows/etl.py:nightly_etl \
+python -m rustflow execute \
+  --entrypoint flows/etl.py:nightly_etl \
   --parameters '{"env":"staging"}' \
   --pull-steps '[{"kind":"git_clone","repository":"https://github.com/org/flows.git","branch":"main"}]'
 ```

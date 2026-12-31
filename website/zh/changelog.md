@@ -2,7 +2,13 @@
 
 以下内容与仓库根目录 `CHANGELOG.md` 保持一致。
 
-## [0.1.0] — 2026-12-30
+## [0.1.0] — 2026-12-31
+
+### M11 — 重启韧性、展示时区、运行阶段分组、Radix UI 原语与全栈审计加固
+- **错失补偿与逾期过期（`0008` 迁移）**：新增 `MisfirePolicy`（`skip` | `catch_up_latest` | `catch_up_all`）、`catchup_window_secs`、`late_run_expiration_secs` 及 `[scheduler]` 配置（`poll_interval_secs`、`lookahead_secs`、`max_runs_per_deployment`、`default_catchup_window_secs`、`default_late_run_expiration_secs`）。
+- **Worker 会话追踪、孤儿任务恢复与优雅排空**：新增 `workers.session_id`、`flow_runs.worker_id` / `worker_session_id`、`[reaper]` 恢复策略（`startup_grace_secs`、`pending_timeout_secs`、`orphan_pending_action`、`orphan_running_action`、`max_orphan_requeues`）、`StreamWork` 背压重入队、Worker `--drain-timeout-secs` 优雅关机（`draining` / `offline` 状态）及 `m11_resilience_recovery` 集成测试。
+- **Web UI 时区切换、运行阶段与 Radix UI 原语**：新增全局展示时区切换器（`Local` / `UTC` / IANA 时区）、`Active` / `Upcoming` / `Past` 运行阶段徽章与分组视图（含实时倒计时）、部署错失/过期策略配置与 `draining` Worker 状态徽章，并将表单下拉与开关升级为 Radix UI 原语（`@radix-ui/react-select`、`@radix-ui/react-switch`）。
+- **全栈审计加固**：修复 SQLite/PostgreSQL 存储、核心服务、服务端鉴权/SSE、Worker（Process/Docker/K8s）驱动、Python SDK（`pull_steps`、ResultStore、日志桥接、任务取消）与 Web UI 的多项边界缺陷。
 
 ### M10 — 现代化内嵌 React 19 + TypeScript + Vite + Tailwind 工作台升级
 - **前端工程架构（`web/`）**：用模块化 **React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + `@xyflow/react`** SPA 替换原 4,433 行单文件 JS 原型，经确定性单包构建（`scripts/sync-embedded.mjs`）同步至零 CDN 内嵌资源（`crates/rustflow-server/src/ui/{index.html,app.css,app.js}`，保留 `docs.html`）。纯 `cargo build` 无需 Node。

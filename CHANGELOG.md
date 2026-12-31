@@ -2,9 +2,14 @@
 
 All notable changes to `rustflow` are documented in this file.
 
-## [0.1.0] - 2026-12-30
+## [0.1.0] - 2026-12-31
 
 ### Added
+- **M11 — Restart Resilience, Display Timezone, Run-Phase UX, Radix UI Primitives & Full-Stack Hardening**:
+  - **Misfire Catch-Up & Late-Run Expiration (`0008` migrations)**: Added `MisfirePolicy` (`skip` | `catch_up_latest` | `catch_up_all`), `catchup_window_secs`, `late_run_expiration_secs`, and `[scheduler]` config (`poll_interval_secs`, `lookahead_secs`, `max_runs_per_deployment`, `default_catchup_window_secs`, `default_late_run_expiration_secs`).
+  - **Worker Session Tracking, Orphan Recovery & Graceful Drain**: Added `workers.session_id`, `flow_runs.worker_id` / `worker_session_id`, `[reaper]` recovery settings (`startup_grace_secs`, `pending_timeout_secs`, `orphan_pending_action`, `orphan_running_action`, `max_orphan_requeues`), `StreamWork` backpressure requeue, worker `--drain-timeout-secs` graceful shutdown (`draining` / `offline` status), and `m11_resilience_recovery` integration tests.
+  - **Web UI Timezone, Run Phases & Radix UI Primitives**: Added configurable display timezone switcher (`Local` / `UTC` / IANA zones), `Active` / `Upcoming` / `Past` flow run phase badges & grouped sections with live countdowns, deployment misfire/recovery controls & draining worker status badges, and Radix UI (`@radix-ui/react-select`, `@radix-ui/react-switch`) form controls.
+  - **Full-Stack Audit Hardening**: Fixed cross-layer edge cases across SQLite/PostgreSQL storage, services, server auth/SSE, worker process/Docker/K8s drivers, Python SDK (`pull_steps`, result store, logging bridge, task cancellation), and Web UI.
 - **M10 — Embedded React 19 + TypeScript + Vite + Tailwind Workbench Upgrade**:
   - **Frontend Architecture (`web/`)**: Replaced the 4,433-line vanilla JS prototype with a modular **React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + `@xyflow/react`** SPA under `web/`, compiled via deterministic single-bundle build (`scripts/sync-embedded.mjs`) into zero-CDN embedded assets (`crates/rustflow-server/src/ui/{index.html,app.css,app.js}`, preserving `docs.html`). Pure `cargo build` requires no Node toolchain.
   - **Schedule Helper Endpoints & OpenAPI 3.1**: Added `GET /api/v1/deployments/upcoming` (merged, deduplicated, pause-skipped sorted schedule feed) and `POST /api/v1/schedules/preview` (validation + next-N occurrence preview), documented in `openapi.rs` and covered by `crates/rustflow-server/tests/m10_webui_api.rs` (including Basic Auth SSE verification).

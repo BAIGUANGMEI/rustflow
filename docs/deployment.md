@@ -123,6 +123,14 @@ Scrape `GET /metrics` (`text/plain; version=0.0.4`):
 - `rustflow_automations_triggered_total`
 - `rustflow_webhook_requests_total`
 
-## 5. Graceful Shutdown
+## 5. Restart Resilience & Graceful Drain
 
-Send `SIGTERM` / `Ctrl+C` to stop accepting new connections, cancel open SSE and gRPC streams via the shared `CancellationToken`, and drain `SchedulerService`, `LeaseReaperService`, and `AutomationEngine`.
+- **Misfire Catch-Up & Late-Run Expiration (`[scheduler]` + per-deployment settings)**:
+  - Configure `poll_interval_secs` (default `5`), `lookahead_secs` (default `60`), `max_runs_per_deployment` (default `10`), `default_catchup_window_secs` (default `300`), and `default_late_run_expiration_secs` (default `0`, disabled).
+  - Each deployment sets `misfire_policy` (`skip` | `catch_up_latest` | `catch_up_all`), optional `catchup_window_secs`, and optional `late_run_expiration_secs`.
+- **Orphan Run Recovery (`[reaper]`)**:
+  - Configure `interval_secs` (default `5`), `worker_stale_after_secs` (default `60`), `startup_grace_secs` (default `60`), `pending_timeout_secs` (default `120`), `orphan_pending_action` (default `requeue`), `orphan_running_action` (default `crash`), and `max_orphan_requeues` (default `3`).
+  - Workers emit `draining` / `offline` heartbeats and are tracked by `session_id`, so restarted or offline worker orphans are safely requeued or marked `Crashed` without interrupting healthy workers during startup grace.
+- **Graceful Shutdown**:
+  - Send `SIGTERM` / `Ctrl+C` to stop accepting new connections, cancel open SSE and gRPC streams via the shared `CancellationToken`, and drain `SchedulerService`, `LeaseReaperService`, and `AutomationEngine`.
+  - Workers accept `--drain-timeout-secs` (default `30`, env `RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS`) to let in-flight runs finish before cancelling them.

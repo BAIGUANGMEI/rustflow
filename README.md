@@ -47,9 +47,9 @@ Inspired by Prefect's code-first ergonomics—engineered for both **single-binar
 | **Single Binary, Single Port** | Serves gRPC (`OrchestrationService`, `WorkerService`, `EventService` over `h2c`), HTTP/JSON REST, SSE streams, Prometheus `/metrics`, OpenAPI `/docs`, and the embedded Web UI on one TCP port |
 | **Dual Storage Engines** | **SQLite WAL** (physical single-writer + concurrent read-only pool split) and **PostgreSQL 17** (native `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`), sharing a 10-scenario conformance suite |
 | **Sub-Microsecond Rule Pipeline** | Pure, I/O-free `RulePipeline` enforcing terminal-state guards, cancellation propagation, cache hits, concurrency gates, and exponential retry backoff—verified with `proptest` |
-| **Scheduling, Queues & Decay** | Cron (`chrono-tz`), anchored Interval, and RRule schedules; multi-schedule deployments with `concurrency_limit` & collision strategies (`enqueue` / `cancel_new` / `cancel_old`); priority **Work Queues**; fractional token-bucket `slot_decay_per_second`; JSON Schema parameter validation |
+| **Scheduling, Queues & Decay** | Cron (`chrono-tz`), anchored Interval, and RRule schedules; multi-schedule deployments with `concurrency_limit`, collision strategies (`enqueue` / `cancel_new` / `cancel_old`), `misfire_policy` (`skip` / `catch_up_latest` / `catch_up_all`), and late-run expiration; priority **Work Queues**; fractional token-bucket `slot_decay_per_second`; JSON Schema parameter validation |
 | **Python Closed Loop (M8–M9)** | PyO3 `flow.deploy()` (no daemon required), atomic concurrent `flow.serve()`, `python -m rustflow execute`, declarative `pull_steps` (`git_clone`, `s3_pull`, `http_archive`, `set_working_directory`), and real-time Worker child `stdout`/`stderr` log streaming over gRPC `StreamLogs` |
-| **Hybrid Push+Pull Workers** | Low-latency `WorkNotifyHub` push notifications with 250 ms pull fallback, live cancel-signal termination, MiniJinja `base_job_template` rendering, and pluggable **Process**, **Docker**, and **Kubernetes** (`--features kubernetes`) drivers |
+| **Hybrid Push+Pull Workers** | Low-latency `WorkNotifyHub` push notifications with 250 ms pull fallback, live cancel-signal termination, worker session tracking & orphan run recovery, graceful drain (`--drain-timeout-secs`), MiniJinja `base_job_template` rendering, and pluggable **Process**, **Docker**, and **Kubernetes** (`--features kubernetes`) drivers |
 | **Event-Driven Automations** | Durable-before-fanout `EventIngestor`; sliding-window **Reactive** triggers and `DelayQueue`-backed **Proactive** SLA timers with crash recovery, firing deployments, cancellations, HTTP/HTTPS webhooks, or log alerts |
 | **Governance & Observability** | **Artifacts** (`markdown`, `table`, `link`, `progress`, `json`), interactive **Task DAG** topology, global live SSE **Logs**, typed AES-256-GCM encrypted **Blocks** & **Variables**, **RBAC** (`Admin`/`Operator`/`Viewer`), Basic Auth / scoped DB API keys, **Workspaces**, and **Audit Logs** |
 | **Graceful Shutdown & Safety** | Shared `CancellationToken` drains SSE, gRPC streams, and background services cleanly; outbound HTTPS webhooks use `rustls` + `webpki-roots`; workspace enforces `unsafe_code = "forbid"` |
@@ -63,9 +63,9 @@ Start the server and open `http://127.0.0.1:4200/` for the zero-CDN **Orchestrat
 ![rustflow Slide-Over Run Inspector with Interactive Task DAG](docs/assets/webui-inspector.png)
 
 - **12 Views, Zero-Flicker Data Layer**: View-scoped TanStack Query fetching with `keepPreviousData` and fetch-based SSE (`Bearer`, `Basic Auth`, and `X-Rustflow-Workspace` headers) across Monitor (`Overview`, `Flow Runs`, `Artifacts`, `Global Logs`, `Event Stream`) and Operate (`Flows & Deployments`, `Work Pools`, `Concurrency`, `Automations`, `Blocks`, `Variables & Secrets`, `Access & Audit`).
-- **Overview & Flow Runs**: Time-window selector (`1H / 6H / 24H / 7D / ALL`), stacked execution throughput chart, clickable **State Distribution Donut**, **Run Duration Timeline**, **Upcoming Scheduled Runs** (`GET /api/v1/deployments/upcoming`), pool health summary, and Flow Runs multi-facet filtering (`Flow`, `Deployment`, `Work Pool`, cascaded `Work Queue`) with **multi-select bulk cancel**.
+- **Overview & Flow Runs**: Time-window selector (`1H / 6H / 24H / 7D / ALL`), configurable display **timezone switcher** (`Local` / `UTC` / IANA), stacked execution throughput chart, clickable **State Distribution Donut**, **Run Duration Timeline**, **Upcoming Scheduled Runs** (`GET /api/v1/deployments/upcoming`), pool health summary (with `draining` / `offline` worker badges), and Flow Runs **Active / Upcoming / Past** phase grouping, multi-facet filtering (`Flow`, `Deployment`, `Work Pool`, cascaded `Work Queue`), and **multi-select bulk cancel**.
 - **Run Inspector & Interactive DAG**: Expandable slide-over drawer featuring an interactive `@xyflow/react` **Task DAG** (pan/zoom, fullscreen, `LR`/`TB` layout toggle, upstream/downstream lineage highlight, MiniMap for ≥8 nodes), **Task Gantt**, **Follow Tail Log Console**, safe GFM **Markdown/Table/Link/Progress/JSON Artifacts** (`marked` + `DOMPurify`), state transition deltas, and subflows.
-- **Visual Builders & Access Control**: Top-level **Artifacts Gallery**; Deployment modal with **visual `Pull Steps` builder** and live **Next 5 Scheduled Runs Preview** (`POST /api/v1/schedules/preview`); **visual Automation Trigger/Action builder** with presets; schema-driven dynamic trigger forms; and **Open / API Key (Bearer) / Basic Auth** modal alongside Workspaces, API Keys, and Audit Logs.
+- **Visual Builders & Access Control**: Top-level **Artifacts Gallery**; Deployment modal with **visual `Pull Steps` builder**, **misfire/recovery policies**, and live **Next 5 Scheduled Runs Preview** (`POST /api/v1/schedules/preview`); **visual Automation Trigger/Action builder** with presets; Radix UI select/switch controls and schema-driven dynamic trigger forms; and **Open / API Key (Bearer) / Basic Auth** modal alongside Workspaces, API Keys, and Audit Logs.
 
 ## Architecture
 
@@ -193,12 +193,13 @@ Deploy to a worker pool with declarative `pull_steps` (workers execute `python -
 from rustflow import git_clone_step
 
 pipeline.deploy(
-    name="nightly-etl",
-    work_pool_name="py-process",
+    "nightly-etl",
+    work_pool="py-process",
     cron="0 2 * * *",
     entrypoint="flows/etl.py:pipeline",
     pull_steps=[git_clone_step("https://github.com/org/flows.git", branch="main")],
-    api_url="http://127.0.0.1:4200",
+    misfire_policy="catch_up_latest",
+    deploy_api_url="http://127.0.0.1:4200",
 )
 ```
 
@@ -234,8 +235,8 @@ let exec = FlowRunner::run(
 ### 3. Start Workers Across Execution Drivers
 
 ```bash
-# Local subprocess worker
-rustflow worker start --pool py-process --api-url http://127.0.0.1:4200
+# Local subprocess worker (drains in-flight runs up to 30s on SIGTERM/Ctrl+C)
+rustflow worker start --pool py-process --api-url http://127.0.0.1:4200 --drain-timeout-secs 30
 
 # Docker container worker (`docker` feature enabled by default)
 rustflow worker start --pool docker-pool --driver docker \
@@ -338,6 +339,7 @@ cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --form
 - [x] **M8** — Python closed loop: `POST /api/v1/flows`, Deployment `entrypoint`/`working_dir`, `python -m rustflow execute` with stdlib `logging` bridge & parameter coercion, `flow.deploy(...)`, atomic concurrent `flow.serve(...)`, and live Worker cancel-signal termination
 - [x] **M9** — Deployment `pull_steps` (`git_clone`, `s3_pull`, `http_archive`, `set_working_directory` with Block credentials & Zip Slip guards) and real-time Worker child `stdout`/`stderr` line streaming over gRPC `StreamLogs` into SSE & Run Logs
 - [x] **M10** — Modern embedded Web UI workbench (`web/` React 19 + TypeScript + Vite 6 + Tailwind v4 + TanStack Query v5 + `@xyflow/react`): 12 views incl. Artifacts Gallery, interactive Task DAG, `Ctrl/Cmd+K` Command Palette, visual `Pull Steps` & `Automations` builders, live schedule preview API (`GET /api/v1/deployments/upcoming`, `POST /api/v1/schedules/preview`), multi-facet run filtering & bulk cancel, Basic + Bearer fetch-SSE auth, Vitest suite, and CI `web-ui` job
+- [x] **M11** — Restart resilience (`misfire_policy`, `catchup_window_secs`, `late_run_expiration_secs`, `[scheduler]`/`[reaper]` config, worker session tracking, orphan run recovery, `StreamWork` backpressure requeue, `--drain-timeout-secs` graceful drain), configurable display timezone, `Active` / `Upcoming` / `Past` run-phase grouping, Radix UI form primitives, and full-stack audit hardening
 
 ## Documentation
 

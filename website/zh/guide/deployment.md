@@ -27,6 +27,22 @@ busy_timeout_ms = 5000
 backend = "in_memory"
 channel_capacity = 4096
 
+[scheduler]
+poll_interval_secs = 5
+lookahead_secs = 60
+max_runs_per_deployment = 10
+default_catchup_window_secs = 300
+default_late_run_expiration_secs = 0
+
+[reaper]
+interval_secs = 5
+worker_stale_after_secs = 60
+startup_grace_secs = 60
+pending_timeout_secs = 120
+orphan_pending_action = "requeue" # "requeue" | "crash"
+orphan_running_action = "crash"   # "requeue" | "crash"
+max_orphan_requeues = 3
+
 [observability]
 log_level = "info"
 log_format = "pretty" # "pretty" | "json"
@@ -106,7 +122,13 @@ rustflow worker start \
 - **静态密钥加密**：配置 `server.secret_key` 后，`is_secret = true` 的变量及 Block 的 `secret_fields` 自动使用 AES-256-GCM 加密存储。
 - **多活进程角色**：使用 `--role api` 部署无状态 API 副本，使用 `--role background` 部署调度/回收/自动化后台副本；取消信号通过 `EventBroker` 跨节点中继。
 
-## 5. Prometheus 关键指标
+## 5. 重启韧性与优雅排空
+
+- **错失补偿策略（`[scheduler]` 与部署级配置）**：支持 `skip`、`catch_up_latest` 与 `catch_up_all`，并通过 `catchup_window_secs`（默认 `300s`）与可选 `late_run_expiration_secs`（`0` 表示不过期）控制补跑窗口。调度器优先生成未来前瞻运行，避免补偿积压饿死正常计划。
+- **孤儿任务恢复（`[reaper]`）**：通过 `workers.session_id` 追踪每次 Worker 会话，并在服务启动后的 `startup_grace_secs`（默认 `60s`）宽限期内暂缓恢复判定；失联 `pending` 运行默认 `requeue`（上限 `max_orphan_requeues = 3`），失联 `running` 运行默认 `crash`。
+- **Worker 优雅排空**：通过 `--drain-timeout-secs <秒>`（默认 `30`，环境变量 `RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS`）配置退出等待时间；收到 `SIGTERM` / `Ctrl+C` 后先上报 `draining`，待在途任务收尾后再置为 `offline`。
+
+## 6. Prometheus 关键指标
 
 抓取代价极低的 `GET /metrics`（`text/plain; version=0.0.4`）：
 

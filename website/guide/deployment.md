@@ -27,6 +27,22 @@ busy_timeout_ms = 5000
 backend = "in_memory"
 channel_capacity = 4096
 
+[scheduler]
+poll_interval_secs = 5
+lookahead_secs = 60
+max_runs_per_deployment = 10
+default_catchup_window_secs = 300
+default_late_run_expiration_secs = 0
+
+[reaper]
+interval_secs = 5
+worker_stale_after_secs = 60
+startup_grace_secs = 60
+pending_timeout_secs = 120
+orphan_pending_action = "requeue" # "requeue" | "crash"
+orphan_running_action = "crash"   # "requeue" | "crash"
+max_orphan_requeues = 3
+
 [observability]
 log_level = "info"
 log_format = "pretty" # "pretty" | "json"
@@ -115,7 +131,13 @@ Ensure the worker's ServiceAccount has RBAC permissions for `batch/jobs` (`creat
 - **At-Rest Secret Encryption**: Set `server.secret_key` to enable AES-256-GCM encryption for secret Variables (`is_secret = true`) and typed Block `secret_fields`.
 - **Multi-Active Process Roles**: Run dedicated `--role api` replicas behind a load balancer and `--role background` replicas for scheduler, reaper, and automation duties; cancellation signals relay across nodes over `EventBroker`.
 
-## 5. Prometheus Metrics
+## 5. Restart Resilience & Graceful Drain
+
+- **Misfire Policy (`[scheduler]` & per-deployment)**: Supports `skip`, `catch_up_latest`, and `catch_up_all`, bounded by `catchup_window_secs` (default `300s`) and optional `late_run_expiration_secs` (`0` = disabled). Lookahead runs are scheduled first so catch-up bursts never starve upcoming ticks.
+- **Orphan Run Recovery (`[reaper]`)**: Tracks each worker by `session_id` and pauses recovery during `startup_grace_secs` (default `60s`). Pending orphans default to `requeue` (up to `max_orphan_requeues = 3`), and running orphans default to `crash`.
+- **Worker Graceful Drain**: Start workers with `--drain-timeout-secs <seconds>` (default `30`, env `RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS`). On `SIGTERM` / `Ctrl+C`, the worker reports `draining`, waits for active runs to complete, and transitions to `offline`.
+
+## 6. Prometheus Metrics
 
 Scrape `GET /metrics` (`text/plain; version=0.0.4`):
 

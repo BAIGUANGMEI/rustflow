@@ -45,6 +45,22 @@ channel_capacity = 4096
 # url = "nats://127.0.0.1:4222"
 # stream_name = "RUSTFLOW_EVENTS"
 
+[scheduler]
+poll_interval_secs = 5
+lookahead_secs = 60
+max_runs_per_deployment = 10
+default_catchup_window_secs = 300
+default_late_run_expiration_secs = 0
+
+[reaper]
+interval_secs = 5
+worker_stale_after_secs = 60
+startup_grace_secs = 60
+pending_timeout_secs = 120
+orphan_pending_action = "requeue" # "requeue" | "crash"
+orphan_running_action = "crash"   # "requeue" | "crash"
+max_orphan_requeues = 3
+
 [observability]
 log_level = "info"
 log_format = "pretty" # "pretty" | "json"
