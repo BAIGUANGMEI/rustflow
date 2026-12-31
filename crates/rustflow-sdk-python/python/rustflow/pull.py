@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from contextlib import closing
+from contextlib import closing, contextmanager
 import http.client
 import io
 import ipaddress
@@ -13,12 +13,13 @@ import socket
 import ssl
 import subprocess
 import tarfile
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, BinaryIO, Iterator, Optional
 
 from .blocks import AwsCredentials, S3Bucket, SecretCredential
 from .exceptions import RustflowError
@@ -320,6 +321,34 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(
             _make_pinned_https_connection(pinned_ip), req, context=self._context
         )
+
+
+def _copy_download(body: Any, output: BinaryIO, limit: int, label: str) -> int:
+    """Stream up to the budget and read at most one extra byte to detect overflow."""
+    written = 0
+    while True:
+        chunk = body.read(min(_DOWNLOAD_CHUNK_BYTES, limit - written + 1))
+        if not chunk:
+            return written
+        written += len(chunk)
+        if written > limit:
+            raise RustflowError(f"{label} exceeds maximum size ({limit} bytes)")
+        output.write(chunk)
+
+
+@contextmanager
+def _atomic_output(target: Path) -> Iterator[BinaryIO]:
+    """Keep the previous file intact until the new file has been closed successfully."""
+    temp = tempfile.NamedTemporaryFile(dir=target.parent, prefix=".rustflow-", delete=False)
+    try:
+        with temp:
+            yield temp
+        if os.name == "posix" and target.is_file():
+            os.chmod(temp.name, target.stat().st_mode & 0o777)
+        os.replace(temp.name, target)
+    except BaseException:
+        Path(temp.name).unlink(missing_ok=True)
+        raise
 
 
 def _safe_extract_zip(
@@ -738,11 +767,11 @@ def _exec_s3_pull(
                 rel = Path(key).name
             out_path = _resolve_within(dest, rel)
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            obj = client.get_object(Bucket=bucket_name, Key=key)
             remaining = max_download_bytes - total_bytes
-            data = _read_body_capped(obj["Body"], remaining, f"prefix {prefix!r}")
-            total_bytes += len(data)
-            out_path.write_bytes(data)
+            with _atomic_output(out_path) as out:
+                obj = client.get_object(Bucket=bucket_name, Key=key)
+                with closing(obj["Body"]) as body:
+                    total_bytes += _copy_download(body, out, remaining, f"s3_pull prefix {prefix!r}")
         if token is None:
             break
     return dest

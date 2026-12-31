@@ -201,3 +201,55 @@ def test_s3_file_limit_counts_files_across_the_whole_step(tmp_path: Path) -> Non
     with pytest.raises(RustflowError, match="maximum file count"):
         execute_pull_steps([step], base_dir=tmp_path, s3_client=client)
     assert len(client.bodies) == 1
+
+
+@pytest.mark.parametrize("failure", ["interrupted", "overflow", "none"])
+def test_s3_prefix_file_is_replaced_only_after_complete_download(tmp_path, failure):
+    target = tmp_path / "job"
+    target.write_bytes(b"previous")
+
+    class StreamingBody(io.BytesIO):
+        def read(self, n: int = -1) -> bytes:
+            assert 0 < n <= 64 * 1024
+            # The old file stays available until the stream has been consumed.
+            assert target.read_bytes() == b"previous"
+            if self.tell() and failure == "interrupted":
+                raise OSError("disconnected")
+            return super().read(n)
+
+    class Client(S3):
+        def get_object(self, *, Bucket, Key):
+            self.bodies.append(StreamingBody(self.objects[Key]))
+            return {"Body": self.bodies[-1]}
+
+    payload = b"x" * 100_000
+    client = Client({"src/job": payload})
+    step = s3_pull_step(bucket="b", prefix="src", max_bytes=len(payload) - int(failure == "overflow"))
+    if failure != "none":
+        with pytest.raises(OSError if failure == "interrupted" else RustflowError):
+            execute_pull_steps([step], base_dir=tmp_path, s3_client=client)
+        assert target.read_bytes() == b"previous"
+    else:
+        execute_pull_steps([step], base_dir=tmp_path, s3_client=client)
+        assert target.read_bytes() == payload
+    assert list(tmp_path.iterdir()) == [target]
+    assert client.bodies[0].closed
+
+
+def test_replacement_failure_keeps_existing_file_and_removes_staging_file(tmp_path, monkeypatch):
+    target = tmp_path / "job"
+    target.write_bytes(b"old")
+
+    def reject(source, destination):
+        assert Path(source).read_bytes() == b"new"
+        assert destination == target
+        raise PermissionError("in use")
+
+    monkeypatch.setattr("rustflow.pull.os.replace", reject)
+    with pytest.raises(PermissionError, match="in use"):
+        execute_pull_steps(
+            [s3_pull_step(bucket="b", prefix="src")], base_dir=tmp_path,
+            s3_client=S3({"src/job": b"new"}),
+        )
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
