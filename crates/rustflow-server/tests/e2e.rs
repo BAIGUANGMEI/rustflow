@@ -123,6 +123,149 @@ impl TestServer {
 }
 
 #[tokio::test]
+async fn e2e_retry_budget_survives_transitions_without_an_attempt_override() {
+    use rustflow_core::{CreateFlowRun, CreateTaskRun, StateType, UpsertFlow};
+
+    let server = TestServer::start().await;
+    let client = server.client().await;
+    let flow = server
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("e2e", "retry"))
+        .await
+        .unwrap();
+    let run = server
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun::new(flow.id, "retry", RunState::running()))
+        .await
+        .unwrap();
+    let task = server
+        .storage
+        .task_runs()
+        .create_task_run(CreateTaskRun::new(
+            run.id,
+            "child",
+            "child",
+            RunState::running(),
+        ))
+        .await
+        .unwrap();
+    let failure = || {
+        RunState::failed("transient").with_details(json!({
+            "max_retries": 2, "retry_delay_ms": 10,
+        }))
+    };
+    let mut task_version = task.version;
+    let mut flow_version = run.version;
+    // The server returns next_attempt. A client may resume with a plain Running state.
+    for attempt in 1..=3 {
+        let (task_decision, tv) = client
+            .propose_task_run_state(task.id, task_version, failure(), None)
+            .await
+            .unwrap();
+        let (flow_decision, fv) = client
+            .propose_flow_run_state(run.id, flow_version, failure(), None)
+            .await
+            .unwrap();
+        for decision in [task_decision, flow_decision] {
+            if attempt == 3 {
+                assert!(
+                    matches!(decision, TransitionDecision::Accept { state } if state.state_type == StateType::Failed)
+                );
+            } else {
+                let TransitionDecision::Reject { replacement, .. } = decision else {
+                    panic!("expected a retry on attempt {attempt}");
+                };
+                assert_eq!(replacement.state_type, StateType::AwaitingRetry);
+                assert_eq!(replacement.details["next_attempt"], attempt + 1);
+                assert_eq!(replacement.details["retry_delay_ms"], 10 << (attempt - 1));
+            }
+        }
+        if attempt < 3 {
+            let running = if attempt == 1 {
+                RunState::running()
+            } else {
+                RunState::running().with_details(Value::Null)
+            };
+            (_, flow_version) = client
+                .propose_flow_run_state(run.id, fv, running, None)
+                .await
+                .unwrap();
+            (_, task_version) = client
+                .propose_task_run_state(task.id, tv, RunState::running(), None)
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        server
+            .storage
+            .task_runs()
+            .get_task_run(task.id)
+            .await
+            .unwrap()
+            .attempt,
+        3
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn e2e_flow_retries_honor_explicit_attempts_and_reject_overflow() {
+    use rustflow_core::{CreateFlowRun, StateType, UpsertFlow};
+
+    let server = TestServer::start().await;
+    let client = server.client().await;
+    let flow = server
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("e2e", "retry-bounds"))
+        .await
+        .unwrap();
+    let run = server
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun::new(
+            flow.id,
+            "retry-bounds",
+            RunState::running(),
+        ))
+        .await
+        .unwrap();
+    for invalid in [
+        json!({"max_retries": 4_294_967_297_u64}),
+        json!({"max_retries": 1, "attempt": 4_294_967_297_u64}),
+    ] {
+        let result = client
+            .propose_flow_run_state(
+                run.id,
+                run.version,
+                RunState::failed("bad metadata").with_details(invalid),
+                None,
+            )
+            .await;
+        assert!(
+            result.is_err(),
+            "invalid policy must not change state: {result:?}"
+        );
+    }
+    let (decision, _) = client
+        .propose_flow_run_state(
+            run.id,
+            run.version,
+            RunState::failed("exhausted").with_details(json!({"max_retries": 1, "attempt": 2})),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(decision, TransitionDecision::Accept { state } if state.state_type == StateType::Failed)
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn e2e_flow_with_retry_logs_and_http_inspection() {
     let server = TestServer::start().await;
     let client = server.client().await;

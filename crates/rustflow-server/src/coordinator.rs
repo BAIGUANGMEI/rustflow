@@ -42,10 +42,22 @@ struct ConcurrencySpec {
     retry_after_ms: u64,
 }
 
-fn parse_retry_policy(details: &serde_json::Value) -> Option<RetryPolicy> {
-    let max_retries = details.get("max_retries")?.as_u64()? as u32;
+fn parse_retry_policy(details: &serde_json::Value) -> Result<Option<RetryPolicy>> {
+    let Some(raw) = details.get("max_retries").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    // Task attempts are stored as a signed 32-bit integer, including attempt one.
+    let max_retries = raw
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v < i32::MAX as u32)
+        .ok_or_else(|| {
+            RustflowError::InvalidInput(
+                "max_retries must be an integer between 0 and 2147483646".into(),
+            )
+        })?;
     if max_retries == 0 {
-        return None;
+        return Ok(None);
     }
     let base_delay_ms = details
         .get("retry_delay_ms")
@@ -55,7 +67,11 @@ fn parse_retry_policy(details: &serde_json::Value) -> Option<RetryPolicy> {
         .get("max_retry_delay_ms")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(DEFAULT_MAX_RETRY_DELAY_MS.max(base_delay_ms));
-    Some(RetryPolicy::new(max_retries, base_delay_ms, max_delay_ms))
+    Ok(Some(RetryPolicy::new(
+        max_retries,
+        base_delay_ms,
+        max_delay_ms,
+    )))
 }
 
 fn parse_concurrency_spec(details: &serde_json::Value) -> Option<ConcurrencySpec> {
@@ -90,12 +106,47 @@ fn parse_concurrency_spec(details: &serde_json::Value) -> Option<ConcurrencySpec
     })
 }
 
-fn parse_attempt_override(details: &serde_json::Value) -> Option<i32> {
-    details
+fn resolve_attempt(
+    current: StateType,
+    current_details: &serde_json::Value,
+    stored_attempt: i32,
+    proposed: &mut RunState,
+) -> Result<Option<i32>> {
+    let positive_attempt =
+        |value: &serde_json::Value| i32::try_from(value.as_u64()?).ok().filter(|&v| v > 0);
+    let explicit = proposed
+        .details
         .get("attempt")
-        .and_then(serde_json::Value::as_i64)
-        .and_then(|v| i32::try_from(v).ok())
-        .filter(|v| *v >= 1)
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            positive_attempt(v).ok_or_else(|| {
+                RustflowError::InvalidInput(
+                    "attempt must be an integer between 1 and 2147483647".into(),
+                )
+            })
+        })
+        .transpose()?;
+    // Flow runs have no separate attempt column. Carry next_attempt across
+    // AwaitingRetry -> Running, then use it even when the client omits it on failure.
+    let previous = match (current, proposed.state_type) {
+        (StateType::AwaitingRetry, StateType::Running) => current_details.get("next_attempt"),
+        (StateType::Running, StateType::Running | StateType::Failed) => {
+            current_details.get("attempt")
+        }
+        _ => None,
+    }
+    .and_then(positive_attempt);
+    let attempt = explicit.max(previous).map(|a| a.max(stored_attempt));
+    if let Some(n) = attempt {
+        if proposed.details.is_null() {
+            proposed.details = json!({});
+        }
+        let details = proposed.details.as_object_mut().ok_or_else(|| {
+            RustflowError::InvalidInput("retry state details must be a JSON object".into())
+        })?;
+        details.insert("attempt".into(), json!(n));
+    }
+    Ok(attempt)
 }
 
 impl OrchestrationCoordinator {
@@ -234,7 +285,7 @@ impl OrchestrationCoordinator {
         &self,
         flow_run_id: FlowRunId,
         expected_version: i64,
-        proposed_state: RunState,
+        mut proposed_state: RunState,
         reason: Option<String>,
     ) -> Result<(TransitionDecision, i64)> {
         let flow_run = self.storage.flow_runs().get_flow_run(flow_run_id).await?;
@@ -247,6 +298,13 @@ impl OrchestrationCoordinator {
             });
         }
 
+        let retry_policy = parse_retry_policy(&proposed_state.details)?;
+        let attempt = resolve_attempt(
+            flow_run.state_type,
+            &flow_run.state_details,
+            1,
+            &mut proposed_state,
+        )?;
         let (lease_check, acquired_lease) =
             if flow_run.state_type.is_terminal() || flow_run.state_type == StateType::Cancelling {
                 (LeaseCheckResult::NotRequired, None)
@@ -262,7 +320,8 @@ impl OrchestrationCoordinator {
             proposed_state,
             now_utc(),
         );
-        ctx.retry_policy = parse_retry_policy(&ctx.proposed_state.details);
+        ctx.attempt = attempt.unwrap_or(1) as u32;
+        ctx.retry_policy = retry_policy;
         ctx.lease_check = lease_check;
 
         let outcome = self.pipeline.evaluate(&mut ctx);
@@ -342,7 +401,7 @@ impl OrchestrationCoordinator {
         &self,
         task_run_id: TaskRunId,
         expected_version: i64,
-        proposed_state: RunState,
+        mut proposed_state: RunState,
         reason: Option<String>,
     ) -> Result<(TransitionDecision, i64)> {
         let task_run = self.storage.task_runs().get_task_run(task_run_id).await?;
@@ -355,6 +414,13 @@ impl OrchestrationCoordinator {
             });
         }
 
+        let retry_policy = parse_retry_policy(&proposed_state.details)?;
+        let attempt_override = resolve_attempt(
+            task_run.state_type,
+            &task_run.state_details,
+            task_run.attempt,
+            &mut proposed_state,
+        )?;
         let parent_flow = self
             .storage
             .flow_runs()
@@ -392,7 +458,6 @@ impl OrchestrationCoordinator {
                 .await?
         };
 
-        let attempt_override = parse_attempt_override(&proposed_state.details);
         let current_attempt = attempt_override.unwrap_or(task_run.attempt).max(1) as u32;
 
         let mut ctx = TransitionContext::new(
@@ -403,7 +468,7 @@ impl OrchestrationCoordinator {
             now_utc(),
         );
         ctx.attempt = current_attempt;
-        ctx.retry_policy = parse_retry_policy(&ctx.proposed_state.details);
+        ctx.retry_policy = retry_policy;
         ctx.parent_flow_state = Some(parent_flow.state_type);
         ctx.cached_result_ref = cached_result_ref;
         ctx.lease_check = lease_check;
