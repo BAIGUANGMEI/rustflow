@@ -457,6 +457,25 @@ def _register_deployment(
     return dep_resp["deployment"], work_pool_id, work_queue_id
 
 
+def _flow_parameters_json(
+    fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> str:
+    """Record only supplied arguments, preserving the existing flat keyword format."""
+    if not args:
+        return json.dumps(kwargs, default=str)
+    signature = inspect.signature(fn)
+    supplied = signature.bind(*args, **kwargs).arguments
+    for param in signature.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD and param.name in supplied:
+            extras = supplied.pop(param.name)
+            if supplied.keys() & extras.keys():
+                # Python permits a positional-only name inside **kwargs.
+                supplied[param.name] = extras
+            else:
+                supplied.update(extras)
+    return json.dumps(supplied, default=str)
+
+
 def _prepare_session_args(
     fn: Callable[..., Any],
     flow_name: str,
@@ -482,7 +501,7 @@ def _prepare_session_args(
         token = api_key if api_key is not None else parent_flow.api_key
         parent_task_run_id = parent_task.task_run_id if parent_task is not None else None
         root_flow_run_id = parent_flow.root_flow_run_id
-        parameters_json = json.dumps(kwargs, default=str)
+        parameters_json = _flow_parameters_json(fn, args, kwargs)
         effective_kwargs = kwargs
     else:
         if override is not None:
@@ -495,14 +514,14 @@ def _prepare_session_args(
                 api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
             )
             parameters_json = params_ov if params_ov is not None else (
-                os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or json.dumps(kwargs, default=str)
+                os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or _flow_parameters_json(fn, args, kwargs)
             )
         else:
             endpoint = api_url or os.environ.get("RUSTFLOW_API_URL") or DEFAULT_API_URL
             token = api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
             attach_id = (os.environ.get("RUSTFLOW_FLOW_RUN_ID") or "").strip() or None
-            parameters_json = os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or json.dumps(
-                kwargs, default=str
+            parameters_json = os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or _flow_parameters_json(
+                fn, args, kwargs
             )
         parent_task_run_id = None
         root_flow_run_id = None
