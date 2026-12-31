@@ -942,14 +942,14 @@ def flow(
                     except Exception:
                         pass
                     return
-                params_json = item.get("parameters_json") or "{}"
+                ov_tok = None
                 try:
+                    params_json = item["parameters_json"]
                     raw_params = json.loads(params_json)
-                except json.JSONDecodeError:
-                    raw_params = {}
-                call_kwargs = coerce_flow_parameters(fn, raw_params)
-                ov_tok = _attach_flow_override.set((run_id, endpoint, token, params_json, ws))
-                try:
+                    if not isinstance(raw_params, dict):
+                        raise RustflowError("flow run parameters must be a JSON object")
+                    call_kwargs = coerce_flow_parameters(fn, raw_params)
+                    ov_tok = _attach_flow_override.set((run_id, endpoint, token, params_json, ws))
                     if inspect.iscoroutinefunction(fn):
                         asyncio.run(wrapper(**call_kwargs))
                     else:
@@ -970,7 +970,8 @@ def flow(
                     except Exception:
                         pass
                 finally:
-                    _attach_flow_override.reset(ov_tok)
+                    if ov_tok is not None:
+                        _attach_flow_override.reset(ov_tok)
 
             try:
                 with ThreadPoolExecutor(max_workers=concurrency) as pool:

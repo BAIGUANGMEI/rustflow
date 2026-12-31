@@ -153,3 +153,61 @@ def test_serve_claims_only_its_own_deployment_in_a_shared_pool(rustflow_server):
         states.append(detail["flow_run"]["state_type"])
     assert states == ["scheduled", "completed"]
     assert observed == [1]
+
+
+@pytest.mark.parametrize("fault", ["invalid_json", "not_an_object", "coercion"])
+def test_serve_reports_bad_parameters_without_running_defaults(rustflow_server, monkeypatch, fault):
+    import json
+    from threading import Event, Timer
+    from rustflow import decorators
+    from rustflow_test_support import http_json
+
+    observed = []
+
+    @flow(name="bad-params", api_url=rustflow_server)
+    def sample(value: int = 10):
+        observed.append(value)
+
+    settings = dict(work_pool="input-pool", entrypoint="flows.py:sample")
+    dep = sample.deploy("input", **settings)
+    _, run = http_json("POST", f"{rustflow_server}/api/v1/deployments/{dep['id']}/run", {})
+    connect = decorators._native.NativeWorkerClient.connect_and_register
+
+    class FaultyWorker:
+        @staticmethod
+        def connect_and_register(**kwargs):
+            worker = connect(**kwargs)
+            proxy = FaultyWorker()
+            proxy.heartbeat_interval_ms = worker.heartbeat_interval_ms
+            proxy.heartbeat = worker.heartbeat
+            proxy.report_infra_event = worker.report_infra_event
+
+            def poll_work(**request):
+                items = [json.loads(raw) for raw in worker.poll_work(**request)]
+                for item in items:
+                    item["parameters_json"] = "{" if fault == "invalid_json" else "[]"
+                return [json.dumps(item) for item in items]
+
+            proxy.poll_work = poll_work
+            return proxy
+
+    if fault == "coercion":
+        def fail(*args):
+            raise ValueError("cannot coerce input")
+
+        monkeypatch.setattr(decorators, "coerce_flow_parameters", fail)
+    else:
+        monkeypatch.setattr(decorators._native, "NativeWorkerClient", FaultyWorker)
+
+    stop = Event()
+    timeout = Timer(6, stop.set)
+    timeout.start()
+    try:
+        assert sample.serve(
+            "input", max_runs=1, poll_interval=0.05, stop_event=stop, **settings,
+        ) == 1
+    finally:
+        timeout.cancel()
+    _, detail = http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run['flow_run']['id']}")
+    assert detail["flow_run"]["state_type"] == "crashed"
+    assert not observed
