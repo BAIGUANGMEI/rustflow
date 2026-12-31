@@ -245,35 +245,65 @@ def parse_pull_steps_json(raw: str) -> list[dict[str, Any]]:
     return steps
 
 
-def coerce_flow_parameters(fn: Any, raw_params: Any) -> dict[str, Any]:
-    """Filters and lightly coerces JSON parameters to match `fn`'s signature."""
+class FlowCall(typing.NamedTuple):
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
+
+
+def coerce_flow_parameters(fn: Any, raw_params: Any) -> FlowCall:
+    """Translate a JSON object to a Python call, including positional-only parameters."""
     if not isinstance(raw_params, dict):
-        return {}
+        raise RustflowError("flow run parameters must be a JSON object")
     unwrapped = inspect.unwrap(fn)
     try:
         sig = inspect.signature(unwrapped)
     except (TypeError, ValueError):
-        return dict(raw_params)
+        return FlowCall((), dict(raw_params))
     try:
         hints = typing.get_type_hints(unwrapped)
     except Exception:
         hints = {}
 
-    accepts_var_kw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
-    bound: dict[str, Any] = {}
-    for key, val in raw_params.items():
-        param = sig.parameters.get(key)
-        if param is None:
-            if accepts_var_kw:
-                bound[key] = val
+    params = sig.parameters
+    var_args = next((p for p in params.values() if p.kind == p.VAR_POSITIONAL), None)
+    tail = []
+    if var_args is not None and var_args.name in raw_params:
+        values = raw_params[var_args.name]
+        if not isinstance(values, (list, tuple)):
+            raise RustflowError(f"parameter {var_args.name!r} must be an array")
+        ann = hints.get(var_args.name, var_args.annotation)
+        tail = [_coerce_value(value, ann) for value in values]
+
+    args = []
+    kwargs = {}
+    for param in params.values():
+        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             continue
-        if param.kind == inspect.Parameter.POSITIONAL_ONLY:
+        name = param.name
+        # When *args are present, every preceding positional slot must be
+        # filled, including omitted defaults, or the tail shifts into them.
+        as_positional = param.kind == param.POSITIONAL_ONLY or (
+            bool(tail) and param.kind == param.POSITIONAL_OR_KEYWORD
+        )
+        if name in raw_params:
+            value = _coerce_value(raw_params[name], hints.get(name, param.annotation))
+        elif as_positional:
+            if param.default is param.empty:
+                raise RustflowError(f"missing required positional parameter {name!r}")
+            value = param.default
+        else:
             continue
-        ann = hints.get(key, param.annotation)
-        bound[key] = _coerce_value(val, ann)
-    return bound
+        if as_positional:
+            args.append(value)
+        else:
+            kwargs[name] = value
+    args.extend(tail)
+    if any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        kwargs.update(
+            (key, value) for key, value in raw_params.items()
+            if key not in params or params[key].kind == inspect.Parameter.VAR_KEYWORD
+        )
+    return FlowCall(tuple(args), kwargs)
 
 
 def execute_entrypoint(
@@ -323,7 +353,7 @@ def execute_entrypoint(
             )
         base = resources.enter_context(_execution_directory(directory))
         target_flow = resources.enter_context(_loaded_entrypoint(entrypoint, base))
-        kwargs = coerce_flow_parameters(target_flow, params)
+        call = coerce_flow_parameters(target_flow, params)
 
         params_json = json.dumps(params, default=str)
         override_tok = None
@@ -334,8 +364,8 @@ def execute_entrypoint(
         try:
             with attach_logging_bridge():
                 if inspect.iscoroutinefunction(target_flow):
-                    return asyncio.run(target_flow(**kwargs))
-                return target_flow(**kwargs)
+                    return asyncio.run(target_flow(*call.args, **call.kwargs))
+                return target_flow(*call.args, **call.kwargs)
         finally:
             if override_tok is not None:
                 _attach_flow_override.reset(override_tok)

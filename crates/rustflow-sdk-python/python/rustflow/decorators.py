@@ -40,7 +40,7 @@ from .context import (
 )
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
 from .results import LocalResultStore, ResultStore, default_result_store
-from .runner import attach_logging_bridge, coerce_flow_parameters, parse_parameters_json
+from .runner import FlowCall, attach_logging_bridge, coerce_flow_parameters, parse_parameters_json
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -168,12 +168,16 @@ def build_parameter_schema(fn: Callable[..., Any]) -> dict[str, Any]:
     required: list[str] = []
 
     for param_name, param in sig.parameters.items():
-        if param.kind in (
-            inspect.Parameter.VAR_POSITIONAL,
-            inspect.Parameter.VAR_KEYWORD,
-        ):
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
             continue
         ann = hints.get(param_name, param.annotation)
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            values: dict[str, Any] = {"type": "array"}
+            item = _annotation_to_schema(ann, defs)
+            if item:
+                values["items"] = item
+            properties[param_name] = values
+            continue
         prop: dict[str, Any] = (
             _annotation_to_schema(ann, defs)
             if ann is not inspect.Parameter.empty
@@ -488,7 +492,7 @@ def _prepare_session_args(
     max_workers: int,
     *,
     workspace: Optional[str] = None,
-) -> tuple[dict[str, Any], Optional[FlowRunContext], Optional[ResultStore], int, dict[str, Any]]:
+) -> tuple[dict[str, Any], Optional[FlowRunContext], Optional[ResultStore], int, FlowCall]:
     parent_flow = _current_flow.get()
     parent_task = _current_task.get()
     override = _attach_flow_override.get()
@@ -502,7 +506,7 @@ def _prepare_session_args(
         parent_task_run_id = parent_task.task_run_id if parent_task is not None else None
         root_flow_run_id = parent_flow.root_flow_run_id
         parameters_json = _flow_parameters_json(fn, args, kwargs)
-        effective_kwargs = kwargs
+        call = FlowCall(args, kwargs)
     else:
         if override is not None:
             if len(override) >= 5:
@@ -525,9 +529,9 @@ def _prepare_session_args(
             )
         parent_task_run_id = None
         root_flow_run_id = None
-        effective_kwargs = kwargs
+        call = FlowCall(args, kwargs)
         if attach_id and not args and not kwargs:
-            effective_kwargs = coerce_flow_parameters(fn, parse_parameters_json(parameters_json))
+            call = coerce_flow_parameters(fn, parse_parameters_json(parameters_json))
 
     clean_token = token.strip() if token and token.strip() else None
     # A worker must attach in the workspace where it claimed the run, even
@@ -549,7 +553,7 @@ def _prepare_session_args(
         "api_key": clean_token,
         "workspace": clean_ws,
     }
-    return start_kwargs, parent_flow, result_store, max(1, max_workers), effective_kwargs
+    return start_kwargs, parent_flow, result_store, max(1, max_workers), call
 
 
 def _bind_started_session(
@@ -593,8 +597,8 @@ def _start_session(
     max_workers: int,
     *,
     workspace: Optional[str] = None,
-) -> tuple[Any, FlowRunContext, Any, Any, dict[str, Any]]:
-    start_kwargs, parent_flow, rstore, pool_workers, effective_kwargs = _prepare_session_args(
+) -> tuple[Any, FlowRunContext, Any, Any, FlowCall]:
+    start_kwargs, parent_flow, rstore, pool_workers, call = _prepare_session_args(
         fn,
         flow_name,
         namespace,
@@ -613,7 +617,7 @@ def _start_session(
     session, flow_ctx, ctx_token, override_token = _bind_started_session(
         session, start_kwargs, parent_flow, rstore, pool_workers
     )
-    return session, flow_ctx, ctx_token, override_token, effective_kwargs
+    return session, flow_ctx, ctx_token, override_token, call
 
 
 def flow(
@@ -635,7 +639,7 @@ def flow(
 
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                start_kwargs, parent_flow, rstore, pool_workers, call_kwargs = _prepare_session_args(
+                start_kwargs, parent_flow, rstore, pool_workers, call = _prepare_session_args(
                     fn,
                     flow_name,
                     namespace,
@@ -670,7 +674,7 @@ def flow(
                     with attach_logging_bridge():
                         drain = None
                         try:
-                            result = await fn(*args, **call_kwargs)
+                            result = await fn(*call.args, **call.kwargs)
                             drain = asyncio.create_task(asyncio.to_thread(flow_ctx._shutdown_executor))
                             await asyncio.shield(drain)
                         except BaseException:
@@ -700,13 +704,13 @@ def flow(
 
             @functools.wraps(fn)
             def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-                session, flow_ctx, ctx_token, ov_token, call_kwargs = _start_session(
+                session, flow_ctx, ctx_token, ov_token, call = _start_session(
                     fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers, workspace=workspace
                 )
                 try:
                     with attach_logging_bridge():
                         try:
-                            result = fn(*args, **call_kwargs)
+                            result = fn(*call.args, **call.kwargs)
                         finally:
                             flow_ctx._shutdown_executor()
                 except FlowCancelledError as exc:
@@ -960,12 +964,12 @@ def flow(
                 try:
                     params_json = item["parameters_json"]
                     raw_params = parse_parameters_json(params_json)
-                    call_kwargs = coerce_flow_parameters(fn, raw_params)
+                    call = coerce_flow_parameters(fn, raw_params)
                     ov_tok = _attach_flow_override.set((run_id, endpoint, token, params_json, ws))
                     if inspect.iscoroutinefunction(fn):
-                        asyncio.run(wrapper(**call_kwargs))
+                        asyncio.run(wrapper(*call.args, **call.kwargs))
                     else:
-                        wrapper(**call_kwargs)
+                        wrapper(*call.args, **call.kwargs)
                 except FlowCancelledError as exc:
                     try:
                         worker.report_infra_event(run_id, "process_cancelled", str(exc) or "cancelled")
