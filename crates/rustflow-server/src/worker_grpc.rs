@@ -68,6 +68,31 @@ impl WorkerGrpcService {
         self
     }
 
+    async fn run_for_infra_event(
+        &self,
+        flow_run_id: FlowRunId,
+        worker_id: Option<WorkerId>,
+        session_id: Option<Uuid>,
+    ) -> Result<FlowRun, Status> {
+        let run = self
+            .storage
+            .flow_runs()
+            .get_flow_run(flow_run_id)
+            .await
+            .map_err(map_err_to_status)?;
+        // Older workers omit the session, but still report their worker ID.
+        // An anonymous claim can only report on an unowned, dispatched run.
+        if run.state_type == StateType::Scheduled
+            || run.worker_id != worker_id
+            || (session_id.is_some() && run.worker_session_id != session_id)
+        {
+            return Err(Status::failed_precondition(
+                "worker/session no longer owns flow run",
+            ));
+        }
+        Ok(run)
+    }
+
     async fn emit_event(
         &self,
         name: String,
@@ -388,6 +413,9 @@ impl WorkerService for WorkerGrpcService {
         let flow_run_id: FlowRunId = parse_id(&req.flow_run_id, "flow_run_id")?;
         let worker_id: Option<WorkerId> = parse_opt_id(&req.worker_id, "worker_id")?;
         let session_id: Option<Uuid> = parse_opt_id(&req.session_id, "session_id")?;
+        if worker_id.is_none() && session_id.is_some() {
+            return Err(Status::invalid_argument("session_id requires worker_id"));
+        }
 
         match req.event_kind.as_str() {
             "process_cancelled" | "process_failed" | "crashed" => {
@@ -397,22 +425,8 @@ impl WorkerService for WorkerGrpcService {
 
                 for attempt in 0..MAX_CAS_RETRIES {
                     let run = self
-                        .storage
-                        .flow_runs()
-                        .get_flow_run(flow_run_id)
-                        .await
-                        .map_err(map_err_to_status)?;
-
-                    if let Some(wid) = worker_id {
-                        let owner_mismatch = run.worker_id != Some(wid)
-                            || (session_id.is_some() && run.worker_session_id != session_id)
-                            || run.state_type == StateType::Scheduled;
-                        if owner_mismatch {
-                            return Err(Status::failed_precondition(
-                                "worker/session no longer owns flow run",
-                            ));
-                        }
-                    }
+                        .run_for_infra_event(flow_run_id, worker_id, session_id)
+                        .await?;
 
                     if run.state_type.is_terminal() {
                         applied_type = None;
@@ -475,6 +489,8 @@ impl WorkerService for WorkerGrpcService {
                 }
             }
             "process_started" | "process_exited" => {
+                self.run_for_infra_event(flow_run_id, worker_id, session_id)
+                    .await?;
                 tracing::info!(
                     worker_id = %req.worker_id,
                     %flow_run_id,

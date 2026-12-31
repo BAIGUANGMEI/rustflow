@@ -1012,7 +1012,7 @@ async fn m11_worker_session_fencing_and_stream_backpressure() {
         })
         .await
         .expect("run1");
-    let _run2 = srv
+    let run2 = srv
         .storage
         .flow_runs()
         .create_flow_run(CreateFlowRun {
@@ -1059,11 +1059,58 @@ async fn m11_worker_session_fencing_and_stream_backpressure() {
             event_kind: "process_failed".to_string(),
             message: "stale crash".to_string(),
             occurred_at: None,
-            session_id: reg_a.session_id,
+            session_id: reg_a.session_id.clone(),
         })
         .await
         .expect_err("stale infra event must be rejected");
     assert_eq!(ev_err.code(), Code::FailedPrecondition);
+
+    let report = |worker_id: &str, session_id: &str, run: &rustflow_core::FlowRun, kind: &str| {
+        v1::ReportInfraEventRequest {
+            worker_id: worker_id.to_string(),
+            session_id: session_id.to_string(),
+            flow_run_id: run.id.to_string(),
+            event_kind: kind.to_string(),
+            message: "worker report".to_string(),
+            occurred_at: None,
+        }
+    };
+    for kind in [
+        "process_started",
+        "process_exited",
+        "crashed",
+        "process_cancelled",
+    ] {
+        for bad_report in [
+            report("", "", &run1, kind),
+            report("", "", &run2, kind),
+            report(&reg_b.worker_id, &reg_a.session_id, &run1, kind),
+        ] {
+            let err = wc.report_infra_event(bad_report).await.unwrap_err();
+            assert_eq!(err.code(), Code::FailedPrecondition, "{kind}");
+        }
+    }
+    let err = wc
+        .report_infra_event(report("", &reg_b.session_id, &run1, "crashed"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+    // Pre-session clients still send the owning worker ID.
+    wc.report_infra_event(report(&reg_b.worker_id, "", &run1, "process_started"))
+        .await
+        .expect("legacy owner");
+    wc.report_infra_event(report(
+        &reg_b.worker_id,
+        &reg_b.session_id,
+        &run1,
+        "process_exited",
+    ))
+    .await
+    .expect("current owner");
+    for (run, expected) in [(run1, StateType::Pending), (run2, StateType::Scheduled)] {
+        let current = srv.storage.flow_runs().get_flow_run(run.id).await.unwrap();
+        assert_eq!(current.state_type, expected);
+    }
 
     srv.stop().await;
 }
