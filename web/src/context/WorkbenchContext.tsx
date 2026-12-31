@@ -283,6 +283,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }
       if (e.key === 'Escape') {
         if (e.defaultPrevented) return;
+        if (document.querySelector('[data-radix-popper-content-wrapper], [role="listbox"][data-state="open"]')) return;
         if (commandPaletteOpen) setCommandPaletteOpen(false);
         else if (authModalOpen) setAuthModalOpen(false);
         else if (metricsModalOpen) setMetricsModalOpen(false);

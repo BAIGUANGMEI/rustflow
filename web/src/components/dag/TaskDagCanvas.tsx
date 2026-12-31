@@ -23,6 +23,7 @@ import {
 import { formatDurationMs, runDurationMs, stateMeta } from '../../lib/format';
 import { useI18n } from '../../i18n';
 import { useWorkbench } from '../../context/WorkbenchContext';
+import { hasOpenRadixPopup } from '../ui/Primitives';
 
 interface TaskNodeData extends Record<string, unknown> {
   task: TaskRun;
@@ -236,6 +237,7 @@ export function TaskDagCanvas({
     if (!fullscreen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
+        if (hasOpenRadixPopup()) return;
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();

@@ -162,6 +162,21 @@
   animation: rf-slide-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+@keyframes rf-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.rf-select-content[data-state="open"] {
+  animation: rf-pop-in 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 /* Reusable semantic UI primitives inside @layer components so Tailwind utilities can override cleanly */
 @layer components {
   .rf-card {
@@ -173,18 +188,33 @@
 
   .rf-input {
     width: 100%;
+    min-height: 32px;
     background: var(--surface-2);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 6px 10px;
+    padding: 5px 10px;
     color: var(--text);
     font-size: 12.5px;
     line-height: 1.35;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
 
+  textarea.rf-input {
+    min-height: auto;
+    padding: 7px 10px;
+  }
+
   .rf-input::placeholder {
     color: var(--text-muted);
+  }
+
+  .rf-input:hover:not(:disabled):not(:focus) {
+    border-color: var(--border-strong);
+  }
+
+  .rf-input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   .rf-input:focus {
@@ -194,15 +224,29 @@
   }
 
   .rf-select {
-    background: var(--surface-2);
+    appearance: none;
+    height: 32px;
+    background-color: var(--surface-2);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 5px 10px;
+    padding: 0 28px 0 10px;
     color: var(--text);
     font-size: 12.5px;
     line-height: 1.35;
     cursor: pointer;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .rf-select:hover:not(:disabled):not(:focus) {
+    border-color: var(--border-strong);
+  }
+
+  .rf-select:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   .rf-select:focus {
@@ -216,14 +260,30 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
+    height: 32px;
     border-radius: 8px;
-    padding: 6px 12px;
+    padding: 0 12px;
     font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
     border: 1px solid transparent;
     white-space: nowrap;
-    transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease, color 0.14s ease;
+    transition:
+      background-color 0.14s ease,
+      border-color 0.14s ease,
+      opacity 0.14s ease,
+      color 0.14s ease,
+      box-shadow 0.14s ease,
+      transform 0.08s ease;
+  }
+
+  .rf-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent-ring);
+  }
+
+  .rf-btn:active:not(:disabled) {
+    transform: translateY(0.5px);
   }
 
   .rf-btn:disabled {
@@ -232,23 +292,51 @@
   }
 
   .rf-btn-sm {
-    padding: 4px 9px;
-    font-size: 11.5px;
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
     border-radius: 7px;
   }
 
   .rf-btn-xs {
-    padding: 2px 7px;
+    height: 24px;
+    padding: 0 8px;
     font-size: 11px;
     border-radius: 6px;
+  }
+
+  .rf-btn-icon {
+    width: 32px;
+    padding: 0;
+  }
+
+  .rf-btn-icon.rf-btn-sm {
+    width: 28px;
+    padding: 0;
+  }
+
+  .rf-btn-icon.rf-btn-xs {
+    width: 24px;
+    padding: 0;
   }
 
   .rf-btn-primary {
     background: var(--accent);
     color: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.16);
   }
   .rf-btn-primary:hover:not(:disabled) {
     background: var(--accent-hover);
+  }
+
+  .rf-btn-secondary {
+    background: var(--surface-2);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  .rf-btn-secondary:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
   }
 
   .rf-btn-ghost {
@@ -262,6 +350,27 @@
     border-color: var(--border-strong);
   }
 
+  .rf-btn-toggle {
+    background: transparent;
+    border-color: var(--border);
+    color: var(--text-secondary);
+  }
+  .rf-btn-toggle:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+
+  .rf-btn-toggle-active {
+    background: var(--accent-soft);
+    border-color: rgba(249, 115, 22, 0.38);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .rf-btn-toggle-active:hover:not(:disabled) {
+    border-color: rgba(249, 115, 22, 0.55);
+  }
+
   .rf-btn-danger {
     background: var(--bad-soft);
     border-color: rgba(244, 63, 94, 0.35);
@@ -270,6 +379,59 @@
   .rf-btn-danger:hover:not(:disabled) {
     background: var(--bad);
     color: #ffffff;
+  }
+
+  .rf-segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    padding: 2px;
+  }
+
+  .rf-segmented-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-muted);
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+
+  .rf-segmented-btn:hover:not(.rf-segmented-btn-active):not(:disabled) {
+    color: var(--text-secondary);
+    background: var(--surface-hover);
+  }
+
+  .rf-segmented-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent-ring);
+  }
+
+  .rf-segmented-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .rf-segmented-btn-active {
+    background: var(--surface);
+    color: var(--text);
+    border-color: var(--border);
+    box-shadow: var(--shadow-sm);
+    font-weight: 600;
+  }
+
+  [data-theme="dark"] .rf-segmented-btn-active {
+    background: var(--surface-3);
+    border-color: var(--border-strong);
   }
 
   .rf-table {

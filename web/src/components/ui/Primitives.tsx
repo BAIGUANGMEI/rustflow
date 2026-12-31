@@ -1,8 +1,17 @@
 import React, { useEffect } from 'react';
+import * as Switch from '@radix-ui/react-switch';
 import { Check, Copy, X } from 'lucide-react';
 import { shortId, stateMeta } from '../../lib/format';
 import { useI18n } from '../../i18n';
 import { useWorkbench } from '../../context/WorkbenchContext';
+
+export { Select, type SelectOption, type SelectProps } from './Select';
+
+export function hasOpenRadixPopup(): boolean {
+  return Boolean(
+    document.querySelector('[data-radix-popper-content-wrapper], [role="listbox"][data-state="open"]')
+  );
+}
 
 export function StateBadge({ state }: { state: string | null | undefined }) {
   const m = stateMeta(state);
@@ -134,6 +143,7 @@ export function Modal({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
+        if (hasOpenRadixPopup()) return;
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
@@ -207,40 +217,92 @@ export function EmptyState({
   );
 }
 
+const SWITCH_TONE_CLASSES: Record<'accent' | 'ok' | 'warn', string> = {
+  accent: 'data-[state=checked]:border-[var(--accent)] data-[state=checked]:bg-[var(--accent)]',
+  ok: 'data-[state=checked]:border-[var(--ok)] data-[state=checked]:bg-[var(--ok)]',
+  warn: 'data-[state=checked]:border-[var(--warn)] data-[state=checked]:bg-[var(--warn)]',
+};
+
 export function SwitchToggle({
   checked,
   onChange,
   label,
   disabled = false,
+  loading = false,
+  size = 'md',
+  tone = 'accent',
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label?: string;
   disabled?: boolean;
+  loading?: boolean;
+  size?: 'sm' | 'md';
+  tone?: 'accent' | 'ok' | 'warn';
 }) {
+  const isDisabled = disabled || loading;
+  const trackSize = size === 'sm' ? 'h-4 w-7' : 'h-5 w-9';
+  const thumbSize = size === 'sm' ? 'h-3 w-3 data-[state=checked]:translate-x-[12px]' : 'h-3.5 w-3.5 data-[state=checked]:translate-x-[18px]';
+
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
+    <Switch.Root
+      checked={checked}
+      onCheckedChange={onChange}
       aria-label={label}
-      disabled={disabled}
-      onClick={(e) => {
-        e.stopPropagation();
-        onChange(!checked);
-      }}
-      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:opacity-40 ${
-        checked
-          ? 'border-[var(--accent)] bg-[var(--accent)]'
-          : 'border-[var(--border-strong)] bg-[var(--surface-3)]'
-      }`}
+      aria-busy={loading || undefined}
+      disabled={isDisabled}
+      onClick={(e) => e.stopPropagation()}
+      className={`relative inline-flex shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-3)] transition-colors hover:border-[var(--text-muted)] focus-visible:outline-none focus-visible:shadow-[0_0_0_2px_var(--surface),0_0_0_4px_var(--accent-ring)] disabled:cursor-not-allowed disabled:opacity-45 ${trackSize} ${SWITCH_TONE_CLASSES[tone]} ${loading ? 'rf-pulse' : ''}`}
     >
-      <span
-        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-          checked ? 'translate-x-[18px]' : 'translate-x-0.5'
-        }`}
+      <Switch.Thumb
+        className={`pointer-events-none block translate-x-0.5 rounded-full bg-white shadow-sm transition-transform duration-150 ${thumbSize}`}
       />
-    </button>
+    </Switch.Root>
+  );
+}
+
+export function SegmentedControl<T extends string>({
+  options,
+  value,
+  onChange,
+  size = 'xs',
+  fullWidth = false,
+  ariaLabel,
+  className = '',
+}: {
+  options: Array<{ value: T; label: React.ReactNode; title?: string; disabled?: boolean }>;
+  value: T;
+  onChange: (next: T) => void;
+  size?: 'xs' | 'sm';
+  fullWidth?: boolean;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  const itemHeight = size === 'sm' ? 'h-7 px-2.5 text-[12px]' : 'h-[22px] px-2 text-[11px]';
+
+  return (
+    <div
+      role="group"
+      aria-label={ariaLabel}
+      className={`rf-segmented ${fullWidth ? 'flex w-full' : ''} ${className}`}
+    >
+      {options.map((opt) => {
+        const active = value === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            title={opt.title}
+            disabled={opt.disabled}
+            aria-pressed={active}
+            onClick={() => onChange(opt.value)}
+            className={`rf-segmented-btn ${itemHeight} ${fullWidth ? 'flex-1' : ''} ${active ? 'rf-segmented-btn-active' : ''}`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
