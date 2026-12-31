@@ -1,11 +1,17 @@
 """Deployment pull steps across the SDK, HTTP API, storage and process worker."""
 
+import http.server
+import io
+from pathlib import Path
+import sys
+import threading
 import urllib.error
+import zipfile
 
 import pytest
 
-from rustflow import flow
-from rustflow_test_support import http_json
+from rustflow import flow, http_archive_step
+from rustflow_test_support import http_json, process_worker, wait_for_completion
 
 
 def test_deployment_round_trips_download_limits(rustflow_server: str) -> None:
@@ -32,3 +38,65 @@ def test_deployment_round_trips_download_limits(rustflow_server: str) -> None:
                 http_json("POST", path, {**saved, "pull_steps": [{**step, key: value}]})
             assert error.value.code == 400
     assert http_json("GET", path)[1]["deployments"] == [saved]
+
+
+def test_process_worker_applies_pull_limits_before_import(rustflow_server: str, tmp_path: Path) -> None:
+    api = f"{rustflow_server}/api/v1"
+    http_json("POST", f"{api}/work-pools", {
+        "name": "pull", "pool_type": "process",
+        "base_job_template": {
+            "command": [sys.executable, "-m", "rustflow", "execute"],
+            "env": {"RUSTFLOW_ALLOW_PRIVATE_PULL": "1", "NO_PROXY": "127.0.0.1"},
+        },
+    })
+    marker = tmp_path / "imported"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("run.py", (
+            "from pathlib import Path\nfrom rustflow import flow\n"
+            f"Path({str(marker)!r}).touch()\n"
+            "@flow(name='download')\ndef job():\n    pass\n"
+        ))
+        archive.writestr("config.txt", "settings")
+    data = buf.getvalue()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    @flow(api_url=rustflow_server, name="download")
+    def job():
+        pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}/code.zip"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with process_worker(rustflow_server, "pull", tmp_path) as worker:
+                for max_bytes, max_files, error in [
+                    (len(data) - 1, 2, "maximum size"),
+                    (len(data), 1, "maximum file count"),
+                    (len(data), 2, None),
+                ]:
+                    dep = job.deploy(
+                        "download", work_pool="pull", entrypoint="run.py:job",
+                        pull_steps=[http_archive_step(url, max_bytes=max_bytes, max_files=max_files)],
+                    )
+                    _, created = http_json("POST", f"{api}/deployments/{dep['id']}/run", {})
+                    run_id = created["flow_run"]["id"]
+                    wait_for_completion(
+                        rustflow_server, run_id, worker, expected_state="crashed" if error else "completed"
+                    )
+                    if error:
+                        assert not marker.exists()
+                        _, logs = http_json("GET", f"{api}/flow-runs/{run_id}/logs")
+                        assert any(error in line["message"] for line in logs["logs"]), logs
+                    else:
+                        assert marker.exists()
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)

@@ -51,13 +51,15 @@ def process_worker(server: str, pool: str, cwd: Path):
             worker.wait()
 
 
-def wait_for_completion(server: str, run_id: str, worker: subprocess.Popen) -> None:
+def wait_for_completion(
+    server: str, run_id: str, worker: subprocess.Popen, *, expected_state: str = "completed"
+) -> None:
     deadline = time.monotonic() + 15
     while True:
         _, detail = http_json("GET", f"{server}/api/v1/flow-runs/{run_id}")
         run = detail["flow_run"]
         if run["state_type"] in ("completed", "failed", "crashed", "cancelled"):
-            assert run["state_type"] == "completed", run
+            assert run["state_type"] == expected_state, run
             return
         assert worker.poll() is None and time.monotonic() < deadline, run
         time.sleep(0.05)
