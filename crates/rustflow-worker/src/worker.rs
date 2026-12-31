@@ -578,18 +578,6 @@ async fn execute_assignment(
             .or_insert_with(|| ws.clone());
     }
 
-    let program_name = rendered.command.first().map_or("<empty>", String::as_str);
-    report_event(
-        &mut client,
-        &worker_id,
-        &session_id,
-        &flow_run_id,
-        "process_started",
-        format!("spawning `{program_name}`"),
-        &headers,
-    )
-    .await;
-
     let cancelled_by_signal = Arc::new(AtomicBool::new(false));
     let mut orch_unary_client = OrchestrationServiceClient::new(unary_channel.clone());
     let mut orch_client = OrchestrationServiceClient::new(stream_channel);
@@ -599,21 +587,27 @@ async fn execute_assignment(
         },
         &headers,
     );
-    let initial_signal_stream = orch_client
-        .subscribe_signals(signal_req)
+    // An assignment interrupted before launch stays pending for orphan recovery
+    // once this worker reports offline. No driver has run at this point.
+    let Some(subscription) = cancel
+        .run_until_cancelled(open_stream(orch_client.subscribe_signals(signal_req)))
         .await
-        .ok()
-        .map(tonic::Response::into_inner);
+    else {
+        return;
+    };
+    let initial_signal_stream = subscription.ok().map(tonic::Response::into_inner);
 
     // Check run state AFTER subscribing so a cancel issued right before spawn is never missed.
-    if let Ok(resp) = orch_unary_client
-        .get_flow_run(auth_req(
-            v1::GetFlowRunRequest {
-                flow_run_id: flow_run_id.clone(),
-            },
-            &headers,
-        ))
-        .await
+    let check = orch_unary_client.get_flow_run(auth_req(
+        v1::GetFlowRunRequest {
+            flow_run_id: flow_run_id.clone(),
+        },
+        &headers,
+    ));
+    let Some(current) = cancel.run_until_cancelled(check).await else {
+        return;
+    };
+    if let Ok(resp) = current
         && let Some(state) = resp.into_inner().state
         && matches!(
             v1::StateType::try_from(state.state_type).ok(),
@@ -630,6 +624,20 @@ async fn execute_assignment(
             &headers,
         )
         .await;
+        return;
+    }
+
+    let program_name = rendered.command.first().map_or("<empty>", String::as_str);
+    let started = report_event(
+        &mut client,
+        &worker_id,
+        &session_id,
+        &flow_run_id,
+        "process_started",
+        format!("spawning `{program_name}`"),
+        &headers,
+    );
+    if cancel.run_until_cancelled(started).await.is_none() {
         return;
     }
 
@@ -657,8 +665,7 @@ async fn execute_assignment(
                     },
                     &signal_headers,
                 );
-                current_stream = signal_orch
-                    .subscribe_signals(req)
+                current_stream = open_stream(signal_orch.subscribe_signals(req))
                     .await
                     .ok()
                     .map(tonic::Response::into_inner);
