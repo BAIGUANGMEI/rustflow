@@ -6,7 +6,7 @@ import { formatRelTime } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { WorkPool, WorkQueue } from '../types/api';
-import { CodeBlock, EmptyState, Modal, SwitchToggle } from '../components/ui/Primitives';
+import { CodeBlock, EmptyState, Modal, Select, SwitchToggle } from '../components/ui/Primitives';
 
 const POOL_PRESETS: Record<string, Record<string, unknown>> = {
   process: {
@@ -215,13 +215,17 @@ export function WorkPoolsView() {
                   </button>
                   <button
                     type="button"
-                    className="rf-btn rf-btn-ghost rf-btn-xs"
+                    className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
+                    title={t('btn.edit')}
+                    aria-label={t('btn.edit')}
                     onClick={() => openPoolModal(pool)}
                   >
                     <Pencil className="h-3 w-3" />
                   </button>
                   <SwitchToggle
                     checked={!pool.paused}
+                    tone="ok"
+                    loading={togglePoolMut.isPending && togglePoolMut.variables?.id === pool.id}
                     label={`Toggle ${pool.name}`}
                     onChange={() => togglePoolMut.mutate(pool)}
                   />
@@ -263,12 +267,17 @@ export function WorkPoolsView() {
                           <div className="flex items-center gap-1.5">
                             <SwitchToggle
                               checked={!q.paused}
+                              tone="ok"
+                              size="sm"
+                              loading={toggleQueueMut.isPending && toggleQueueMut.variables?.id === q.id}
                               label={`Toggle ${q.name}`}
                               onChange={() => toggleQueueMut.mutate(q)}
                             />
                             <button
                               type="button"
-                              className="rf-btn rf-btn-danger rf-btn-xs"
+                              className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
+                              title={t('btn.delete')}
+                              aria-label={t('btn.delete')}
                               onClick={() => deleteQueueMut.mutate(q)}
                             >
                               <Trash2 className="h-3 w-3" />
@@ -358,18 +367,20 @@ export function WorkPoolsView() {
           </div>
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.poolType')}</label>
-            <select
-              className="rf-select w-full"
+            <Select
+              ariaLabel={t('pools.poolType')}
+              className="w-full"
               value={pType}
-              onChange={(e) => {
-                setPType(e.target.value);
-                if (!editingPool) setPTemplate(JSON.stringify(POOL_PRESETS[e.target.value] ?? {}, null, 2));
+              onValueChange={(val) => {
+                setPType(val);
+                if (!editingPool) setPTemplate(JSON.stringify(POOL_PRESETS[val] ?? {}, null, 2));
               }}
-            >
-              <option value="process">process</option>
-              <option value="docker">docker</option>
-              <option value="kubernetes">kubernetes</option>
-            </select>
+              options={[
+                { value: 'process', label: 'process' },
+                { value: 'docker', label: 'docker' },
+                { value: 'kubernetes', label: 'kubernetes' },
+              ]}
+            />
           </div>
           <div className="sm:col-span-2">
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.template')} (JSON)</label>
@@ -381,8 +392,13 @@ export function WorkPoolsView() {
             />
           </div>
           <label className="flex cursor-pointer items-center gap-2 text-[12px]">
-            <SwitchToggle checked={pPaused} onChange={setPPaused} label={t('label.paused')} />
-            <span>{t('label.paused')}</span>
+            <SwitchToggle
+              checked={!pPaused}
+              onChange={(active) => setPPaused(!active)}
+              tone="ok"
+              label={t('label.active')}
+            />
+            <span>{pPaused ? t('label.paused') : t('label.active')}</span>
           </label>
         </div>
       </Modal>
@@ -451,8 +467,13 @@ export function WorkPoolsView() {
             <input className="rf-input" value={qDesc} onChange={(e) => setQDesc(e.target.value)} />
           </div>
           <label className="flex cursor-pointer items-center gap-2 text-[12px]">
-            <SwitchToggle checked={qPaused} onChange={setQPaused} label={t('label.paused')} />
-            <span>{t('label.paused')}</span>
+            <SwitchToggle
+              checked={!qPaused}
+              onChange={(active) => setQPaused(!active)}
+              tone="ok"
+              label={t('label.active')}
+            />
+            <span>{qPaused ? t('label.paused') : t('label.active')}</span>
           </label>
         </div>
       </Modal>

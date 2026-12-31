@@ -7,6 +7,7 @@ import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { LogEntry } from '../types/api';
 import { LogConsole } from '../components/logs/LogConsole';
+import { SegmentedControl } from '../components/ui/Primitives';
 
 export function GlobalLogsView() {
   const { t } = useI18n();
@@ -72,22 +73,16 @@ export function GlobalLogsView() {
   return (
     <div className="rf-card flex flex-col gap-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
-          <button
-            type="button"
-            onClick={() => setMode('history')}
-            className={`rf-btn rf-btn-xs ${mode === 'history' ? 'rf-btn-primary' : 'border-transparent bg-transparent text-[var(--text-secondary)]'}`}
-          >
-            {t('label.history')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('live')}
-            className={`rf-btn rf-btn-xs ${mode === 'live' ? 'rf-btn-primary' : 'border-transparent bg-transparent text-[var(--text-secondary)]'}`}
-          >
-            {t('label.liveSse')}
-          </button>
-        </div>
+        <SegmentedControl
+          size="xs"
+          ariaLabel="Log viewer mode"
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: 'history', label: t('label.history') },
+            { value: 'live', label: t('label.liveSse') },
+          ]}
+        />
 
         <form
           className="flex flex-wrap items-center gap-2"

@@ -7,7 +7,7 @@ import { resolveSchemaProp, seedParamsFromSchema } from '../lib/schemaForm';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { BlockDocument } from '../types/api';
-import { EmptyState, Modal } from '../components/ui/Primitives';
+import { EmptyState, Modal, Select } from '../components/ui/Primitives';
 
 export function BlocksView() {
   const { t } = useI18n();
@@ -253,21 +253,27 @@ export function BlocksView() {
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            className="rf-btn rf-btn-ghost rf-btn-xs"
+                            className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
+                            title={revealed[key] ? t('btn.hide') : t('btn.reveal')}
+                            aria-label={revealed[key] ? t('btn.hide') : t('btn.reveal')}
                             onClick={() => void toggleReveal(b)}
                           >
                             {revealed[key] ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
                           </button>
                           <button
                             type="button"
-                            className="rf-btn rf-btn-ghost rf-btn-xs"
+                            className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
+                            title={t('btn.edit')}
+                            aria-label={t('btn.edit')}
                             onClick={() => openModal(b.block_type_slug, b)}
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
                           <button
                             type="button"
-                            className="rf-btn rf-btn-danger rf-btn-xs"
+                            className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
+                            title={t('btn.delete')}
+                            aria-label={t('btn.delete')}
                             onClick={() => deleteMut.mutate(b)}
                           >
                             <Trash2 className="h-3 w-3" />
@@ -307,25 +313,23 @@ export function BlocksView() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('blocks.blockType')}</label>
-            <select
-              className="rf-select w-full"
+            <Select
+              ariaLabel={t('blocks.blockType')}
+              className="w-full"
               value={slug}
               disabled={Boolean(editing)}
-              onChange={(e) => {
-                const nextSlug = e.target.value;
+              onValueChange={(nextSlug) => {
                 const nextSchema = blockTypes.find((bt) => bt.slug === nextSlug)?.schema;
                 const seeded = seedParamsFromSchema(nextSchema);
                 setSlug(nextSlug);
                 setFormData(seeded);
                 seedJsonTexts(seeded, nextSchema);
               }}
-            >
-              {blockTypes.map((bt) => (
-                <option key={bt.slug} value={bt.slug}>
-                  {bt.display_name} ({bt.slug})
-                </option>
-              ))}
-            </select>
+              options={blockTypes.map((bt) => ({
+                value: bt.slug,
+                label: `${bt.display_name} (${bt.slug})`,
+              }))}
+            />
           </div>
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('blocks.blockName')}</label>
@@ -355,35 +359,30 @@ export function BlocksView() {
                   <label className="mb-1 flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
                     <span>{k}{req ? <span className="text-[var(--bad)]"> *</span> : null}</span>
                   </label>
-                  <select
-                    className="rf-select w-full"
-                    aria-label={k}
+                  <Select
+                    ariaLabel={k}
+                    className="w-full"
+                    placeholder={req ? 'Select…' : '—'}
                     value={valid ? serialized : ''}
-                    onChange={(e) => {
-                      if (e.target.value === '') {
+                    onValueChange={(nextVal) => {
+                      if (nextVal === '') {
                         setFormData((d) => {
                           const next = { ...d };
                           delete next[k];
                           return next;
                         });
                       } else {
-                        setFormData((d) => ({ ...d, [k]: JSON.parse(e.target.value) }));
+                        setFormData((d) => ({ ...d, [k]: JSON.parse(nextVal) }));
                       }
                     }}
-                  >
-                    {req ? (
-                      <option value="" disabled>
-                        Select…
-                      </option>
-                    ) : (
-                      <option value="">—</option>
-                    )}
-                    {info.enumValues.map((ev) => (
-                      <option key={JSON.stringify(ev)} value={JSON.stringify(ev)}>
-                        {String(ev)}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      ...(!req ? [{ value: '', label: '—' }] : []),
+                      ...info.enumValues.map((ev) => ({
+                        value: JSON.stringify(ev),
+                        label: String(ev),
+                      })),
+                    ]}
+                  />
                 </div>
               );
             }

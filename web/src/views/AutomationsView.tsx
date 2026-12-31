@@ -6,7 +6,7 @@ import { formatIsoShort, summarizeAction, summarizeTrigger } from '../lib/format
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { ActionSpec, Automation, TriggerSpec } from '../types/api';
-import { EmptyState, Modal, SwitchToggle } from '../components/ui/Primitives';
+import { EmptyState, Modal, Select, SwitchToggle } from '../components/ui/Primitives';
 import { AUTOMATION_PRESETS, AutomationBuilder } from '../components/forms/AutomationBuilder';
 
 export function AutomationsView() {
@@ -35,10 +35,12 @@ export function AutomationsView() {
   const [trigger, setTrigger] = useState<TriggerSpec>(AUTOMATION_PRESETS.reactive_failure.trigger);
   const [actions, setActions] = useState<ActionSpec[]>(AUTOMATION_PRESETS.reactive_failure.actions);
   const [builderErr, setBuilderErr] = useState('');
+  const [presetKey, setPresetKey] = useState('');
 
   const openModal = (auto: Automation | null) => {
     setEditing(auto);
     setBuilderErr('');
+    setPresetKey('');
     if (auto) {
       setName(auto.name);
       setEnabled(auto.enabled);
@@ -137,15 +139,25 @@ export function AutomationsView() {
                 <div className="flex shrink-0 items-center gap-1.5">
                   <SwitchToggle
                     checked={auto.enabled}
+                    tone="ok"
+                    loading={toggleMut.isPending && toggleMut.variables?.id === auto.id}
                     label={`Toggle ${auto.name}`}
                     onChange={() => toggleMut.mutate(auto)}
                   />
-                  <button type="button" className="rf-btn rf-btn-ghost rf-btn-xs" onClick={() => openModal(auto)}>
+                  <button
+                    type="button"
+                    className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
+                    title={t('btn.edit')}
+                    aria-label={t('btn.edit')}
+                    onClick={() => openModal(auto)}
+                  >
                     <Pencil className="h-3 w-3" />
                   </button>
                   <button
                     type="button"
-                    className="rf-btn rf-btn-danger rf-btn-xs"
+                    className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
+                    title={t('btn.delete')}
+                    aria-label={t('btn.delete')}
                     onClick={() => deleteMut.mutate(auto.id)}
                   >
                     <Trash2 className="h-3 w-3" />
@@ -206,26 +218,29 @@ export function AutomationsView() {
               <input className="rf-input font-mono-code" value={name} onChange={(e) => setName(e.target.value)} />
             </div>
             {!editing && (
-              <select
-                className="rf-select"
-                defaultValue=""
-                onChange={(e) => {
-                  const p = AUTOMATION_PRESETS[e.target.value];
+              <Select
+                ariaLabel={t('auto.presets')}
+                className="min-w-[190px]"
+                placeholder={t('auto.presets')}
+                value={presetKey}
+                onValueChange={(val) => {
+                  setPresetKey(val);
+                  const p = AUTOMATION_PRESETS[val];
                   if (p) {
                     setName(p.name);
                     setTrigger(p.trigger);
                     setActions(p.actions);
                   }
                 }}
-              >
-                <option value="">{t('auto.presets')}</option>
-                <option value="reactive_failure">Alert on flow failure</option>
-                <option value="proactive_sla">SLA watchdog (5m)</option>
-                <option value="webhook_burst">Webhook burst threshold</option>
-              </select>
+                options={[
+                  { value: 'reactive_failure', label: 'Alert on flow failure' },
+                  { value: 'proactive_sla', label: 'SLA watchdog (5m)' },
+                  { value: 'webhook_burst', label: 'Webhook burst threshold' },
+                ]}
+              />
             )}
             <label className="flex cursor-pointer items-center gap-2 pb-1.5 text-[12px]">
-              <SwitchToggle checked={enabled} onChange={setEnabled} label={t('label.enabled')} />
+              <SwitchToggle checked={enabled} onChange={setEnabled} tone="ok" label={t('label.enabled')} />
               <span>{t('label.enabled')}</span>
             </label>
           </div>

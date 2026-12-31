@@ -176,17 +176,31 @@ export function VariablesView() {
                         {v.is_secret && (
                           <button
                             type="button"
-                            className="rf-btn rf-btn-ghost rf-btn-xs"
+                            className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
+                            title={revealed[v.key] !== undefined ? t('btn.hide') : t('btn.reveal')}
+                            aria-label={revealed[v.key] !== undefined ? t('btn.hide') : t('btn.reveal')}
                             onClick={() => void toggleReveal(v)}
                           >
                             {revealed[v.key] !== undefined ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
                           </button>
                         )}
                         <CopyButton text={formatted} />
-                        <button type="button" className="rf-btn rf-btn-ghost rf-btn-xs" onClick={() => openModal(v)}>
+                        <button
+                          type="button"
+                          className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
+                          title={t('btn.edit')}
+                          aria-label={t('btn.edit')}
+                          onClick={() => openModal(v)}
+                        >
                           <Pencil className="h-3 w-3" />
                         </button>
-                        <button type="button" className="rf-btn rf-btn-danger rf-btn-xs" onClick={() => deleteMut.mutate(v.key)}>
+                        <button
+                          type="button"
+                          className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
+                          title={t('btn.delete')}
+                          aria-label={t('btn.delete')}
+                          onClick={() => deleteMut.mutate(v.key)}
+                        >
                           <Trash2 className="h-3 w-3" />
                         </button>
                       </div>
@@ -248,7 +262,7 @@ export function VariablesView() {
             <input className="rf-input" value={descInput} onChange={(e) => setDescInput(e.target.value)} />
           </div>
           <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[var(--text-secondary)]">
-            <SwitchToggle checked={isSecret} onChange={setIsSecret} label={t('label.secret')} />
+            <SwitchToggle checked={isSecret} onChange={setIsSecret} tone="warn" label={t('label.secret')} />
             <span>{t('vars.isSecret')}</span>
           </label>
         </div>

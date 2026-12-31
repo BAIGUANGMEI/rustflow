@@ -125,6 +125,8 @@ export function ConcurrencyView() {
                     <td>
                       <SwitchToggle
                         checked={lim.active}
+                        tone="ok"
+                        loading={toggleMut.isPending && toggleMut.variables?.id === lim.id}
                         label={`Toggle ${lim.tag}`}
                         onChange={() => toggleMut.mutate(lim)}
                       />
@@ -198,7 +200,7 @@ export function ConcurrencyView() {
             />
           </div>
           <label className="flex cursor-pointer items-center gap-2 text-[12px]">
-            <SwitchToggle checked={active} onChange={setActive} label={t('label.active')} />
+            <SwitchToggle checked={active} onChange={setActive} tone="ok" label={t('label.active')} />
             <span>{t('label.active')}</span>
           </label>
         </div>

@@ -6,7 +6,7 @@ import { formatIsoShort, formatTimestampOrBuiltin } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { Role } from '../types/api';
-import { CopyButton, EmptyState, Modal } from '../components/ui/Primitives';
+import { CopyButton, EmptyState, Modal, Select } from '../components/ui/Primitives';
 
 export function AccessView() {
   const { t } = useI18n();
@@ -174,7 +174,9 @@ export function AccessView() {
                         {ws.name !== 'default' && (
                           <button
                             type="button"
-                            className="rf-btn rf-btn-danger rf-btn-xs"
+                            className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
+                            title={t('btn.delete')}
+                            aria-label={t('btn.delete')}
                             onClick={() => deleteWsMut.mutate(ws.name)}
                           >
                             <Trash2 className="h-3 w-3" />
@@ -282,17 +284,26 @@ export function AccessView() {
               onChange={(e) => setAuditActor(e.target.value)}
               placeholder={t('col.actor')}
             />
-            <select
-              className="rf-select h-7 py-0 text-[11.5px]"
+            <Select
+              ariaLabel="Audit HTTP method"
+              size="sm"
+              className="min-w-[122px]"
               value={auditMethod}
-              onChange={(e) => setAuditMethod(e.target.value)}
+              onValueChange={setAuditMethod}
+              options={[
+                { value: '', label: 'All methods' },
+                { value: 'POST', label: 'POST' },
+                { value: 'DELETE', label: 'DELETE' },
+                { value: 'GET', label: 'GET' },
+              ]}
+            />
+            <button
+              type="button"
+              className="rf-btn rf-btn-ghost rf-btn-sm rf-btn-icon"
+              title={t('btn.refresh')}
+              aria-label={t('btn.refresh')}
+              onClick={() => void auditQ.refetch()}
             >
-              <option value="">All methods</option>
-              <option value="POST">POST</option>
-              <option value="DELETE">DELETE</option>
-              <option value="GET">GET</option>
-            </select>
-            <button type="button" className="rf-btn rf-btn-ghost rf-btn-xs h-7" onClick={() => void auditQ.refetch()}>
               <RefreshCw className="h-3 w-3" />
             </button>
           </div>
@@ -411,11 +422,17 @@ export function AccessView() {
           </div>
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.role')}</label>
-            <select className="rf-select w-full" value={keyRole} onChange={(e) => setKeyRole(e.target.value as Role)}>
-              <option value="viewer">viewer</option>
-              <option value="operator">operator</option>
-              <option value="admin">admin</option>
-            </select>
+            <Select
+              ariaLabel={t('label.role')}
+              className="w-full"
+              value={keyRole}
+              onValueChange={(val) => setKeyRole(val as Role)}
+              options={[
+                { value: 'viewer', label: 'viewer' },
+                { value: 'operator', label: 'operator' },
+                { value: 'admin', label: 'admin' },
+              ]}
+            />
           </div>
           <div>
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.workspace')}</label>

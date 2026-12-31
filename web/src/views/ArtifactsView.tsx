@@ -6,7 +6,7 @@ import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { ArtifactKind } from '../types/api';
 import { ArtifactCard } from '../components/artifacts/ArtifactCard';
-import { EmptyState, Modal } from '../components/ui/Primitives';
+import { EmptyState, Modal, Select } from '../components/ui/Primitives';
 
 const KINDS: Array<ArtifactKind | ''> = ['', 'markdown', 'table', 'link', 'progress', 'json'];
 
@@ -76,8 +76,9 @@ export function ArtifactsView() {
             <button
               key={k || 'all'}
               type="button"
+              aria-pressed={kind === k}
               onClick={() => setKind(k)}
-              className={`rf-btn rf-btn-xs ${kind === k ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
+              className={`rf-btn rf-btn-xs ${kind === k ? 'rf-btn-toggle-active' : 'rf-btn-toggle'}`}
             >
               {k || t('label.allKinds')}
             </button>
@@ -162,11 +163,12 @@ export function ArtifactsView() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">Kind</label>
-              <select
-                className="rf-select w-full"
+              <Select
+                ariaLabel="Artifact kind"
+                className="w-full"
                 value={newKind}
-                onChange={(e) => {
-                  const k = e.target.value as ArtifactKind;
+                onValueChange={(val) => {
+                  const k = val as ArtifactKind;
                   setNewKind(k);
                   if (k === 'markdown') setNewData('# Summary\n\nEverything passed.');
                   else if (k === 'table') setNewData('[{"stage":"extract","rows":4200},{"stage":"load","rows":4198}]');
@@ -174,13 +176,14 @@ export function ArtifactsView() {
                   else if (k === 'progress') setNewData('{"progress":78.5,"description":"Backfill progress"}');
                   else setNewData('{"status":"ok","rows":4198}');
                 }}
-              >
-                <option value="markdown">markdown</option>
-                <option value="table">table</option>
-                <option value="link">link</option>
-                <option value="progress">progress</option>
-                <option value="json">json</option>
-              </select>
+                options={[
+                  { value: 'markdown', label: 'markdown' },
+                  { value: 'table', label: 'table' },
+                  { value: 'link', label: 'link' },
+                  { value: 'progress', label: 'progress' },
+                  { value: 'json', label: 'json' },
+                ]}
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">Key</label>

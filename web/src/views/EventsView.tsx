@@ -6,7 +6,7 @@ import { formatClock, formatIsoShort } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { EventRecord } from '../types/api';
-import { CodeBlock, EmptyState } from '../components/ui/Primitives';
+import { CodeBlock, EmptyState, SegmentedControl } from '../components/ui/Primitives';
 
 export function EventsView() {
   const { t } = useI18n();
@@ -54,22 +54,16 @@ export function EventsView() {
     <div className="flex flex-col gap-4">
       <div className="rf-card flex flex-wrap items-center justify-between gap-2.5 p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
-            <button
-              type="button"
-              onClick={() => setMode('live')}
-              className={`rf-btn rf-btn-xs ${mode === 'live' ? 'rf-btn-primary' : 'border-transparent bg-transparent text-[var(--text-secondary)]'}`}
-            >
-              {t('label.liveSse')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('history')}
-              className={`rf-btn rf-btn-xs ${mode === 'history' ? 'rf-btn-primary' : 'border-transparent bg-transparent text-[var(--text-secondary)]'}`}
-            >
-              {t('label.history')}
-            </button>
-          </div>
+          <SegmentedControl
+            size="xs"
+            ariaLabel="Event stream mode"
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: 'live', label: t('label.liveSse') },
+              { value: 'history', label: t('label.history') },
+            ]}
+          />
 
           <input
             className="rf-input h-8 w-52 py-0 font-mono-code text-[11.5px]"
@@ -108,9 +102,10 @@ export function EventsView() {
               </button>
               <button
                 type="button"
-                className="rf-btn rf-btn-ghost rf-btn-sm h-8"
+                className="rf-btn rf-btn-ghost rf-btn-icon"
                 onClick={clearLiveEvents}
                 title={t('btn.clear')}
+                aria-label={t('btn.clear')}
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>

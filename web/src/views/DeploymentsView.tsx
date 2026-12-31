@@ -11,7 +11,7 @@ import {
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { CollisionStrategy, Deployment, PullStep, Schedule, WorkQueue } from '../types/api';
-import { EmptyState, IdChip, Modal, SwitchToggle } from '../components/ui/Primitives';
+import { EmptyState, IdChip, Modal, Select, SwitchToggle } from '../components/ui/Primitives';
 import { SchemaParamForm } from '../components/forms/SchemaParamForm';
 import { PullStepsBuilder } from '../components/forms/PullStepsBuilder';
 import { seedParamsFromSchema } from '../lib/schemaForm';
@@ -399,6 +399,8 @@ export function DeploymentsView() {
                       <td>
                         <SwitchToggle
                           checked={!dep.paused}
+                          tone="ok"
+                          loading={togglePausedMut.isPending && togglePausedMut.variables?.id === dep.id}
                           label={`Toggle ${dep.name}`}
                           onChange={() => togglePausedMut.mutate(dep)}
                         />
@@ -424,26 +426,29 @@ export function DeploymentsView() {
                           {scheds.length > 0 && (
                             <button
                               type="button"
-                              className="rf-btn rf-btn-ghost rf-btn-xs"
+                              className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
                               onClick={() => openBackfill(dep)}
                               title={t('btn.backfill')}
+                              aria-label={t('btn.backfill')}
                             >
                               <History className="h-3 w-3" />
                             </button>
                           )}
                           <button
                             type="button"
-                            className="rf-btn rf-btn-ghost rf-btn-xs"
+                            className="rf-btn rf-btn-ghost rf-btn-xs rf-btn-icon"
                             onClick={() => openDepModal(dep)}
                             title={t('btn.edit')}
+                            aria-label={t('btn.edit')}
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
                           <button
                             type="button"
-                            className="rf-btn rf-btn-danger rf-btn-xs"
+                            className="rf-btn rf-btn-danger rf-btn-xs rf-btn-icon"
                             onClick={() => deleteDepMut.mutate(dep.id)}
                             title={t('btn.delete')}
+                            aria-label={t('btn.delete')}
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -556,14 +561,17 @@ export function DeploymentsView() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.flow')}</label>
-              <select className="rf-select w-full" value={dFlowId} onChange={(e) => setDFlowId(e.target.value)}>
-                <option value="">Select flow…</option>
-                {flows.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.namespace}/{f.name}
-                  </option>
-                ))}
-              </select>
+              <Select
+                ariaLabel={t('dep.flow')}
+                className="w-full"
+                placeholder="Select flow…"
+                value={dFlowId}
+                onValueChange={setDFlowId}
+                options={flows.map((f) => ({
+                  value: f.id,
+                  label: `${f.namespace}/${f.name}`,
+                }))}
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
@@ -571,32 +579,36 @@ export function DeploymentsView() {
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.workPool')}</label>
-              <select
-                className="rf-select w-full"
+              <Select
+                ariaLabel={t('dep.workPool')}
+                className="w-full"
                 value={dPoolId}
-                onChange={(e) => {
-                  setDPoolId(e.target.value);
+                onValueChange={(val) => {
+                  setDPoolId(val);
                   setDQueueId('');
                 }}
-              >
-                <option value="">—</option>
-                {pools.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: '—' },
+                  ...pools.map((p) => ({ value: p.id, label: p.name })),
+                ]}
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.workQueue')}</label>
-              <select className="rf-select w-full" value={dQueueId} onChange={(e) => setDQueueId(e.target.value)}>
-                <option value="">—</option>
-                {selectedPoolQueues.map((q) => (
-                  <option key={q.id} value={q.id}>
-                    {q.name} (P{q.priority})
-                  </option>
-                ))}
-              </select>
+              <Select
+                ariaLabel={t('dep.workQueue')}
+                className="w-full"
+                disabled={!dPoolId}
+                value={dQueueId}
+                onValueChange={setDQueueId}
+                options={[
+                  { value: '', label: '—' },
+                  ...selectedPoolQueues.map((q) => ({
+                    value: q.id,
+                    label: `${q.name} (P${q.priority})`,
+                  })),
+                ]}
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.concurrencyLimit')}</label>
@@ -611,15 +623,17 @@ export function DeploymentsView() {
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.collisionStrategy')}</label>
-              <select
-                className="rf-select w-full"
+              <Select
+                ariaLabel={t('dep.collisionStrategy')}
+                className="w-full"
                 value={dCollision}
-                onChange={(e) => setDCollision(e.target.value as CollisionStrategy)}
-              >
-                <option value="enqueue">enqueue</option>
-                <option value="cancel_new">cancel_new</option>
-                <option value="cancel_old">cancel_old</option>
-              </select>
+                onValueChange={(val) => setDCollision(val as CollisionStrategy)}
+                options={[
+                  { value: 'enqueue', label: 'enqueue' },
+                  { value: 'cancel_new', label: 'cancel_new' },
+                  { value: 'cancel_old', label: 'cancel_old' },
+                ]}
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.entrypoint')}</label>
@@ -659,21 +673,23 @@ export function DeploymentsView() {
             <div className="flex flex-col gap-2">
               {dSchedules.map((s, idx) => (
                 <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                  <select
-                    className="rf-select sm:col-span-2"
+                  <Select
+                    ariaLabel="Schedule kind"
+                    className="w-full sm:col-span-2"
                     value={s.kind}
-                    onChange={(e) =>
+                    onValueChange={(val) =>
                       setDSchedules((prev) =>
                         prev.map((row, i) =>
-                          i === idx ? { ...row, kind: e.target.value as ScheduleDraft['kind'] } : row
+                          i === idx ? { ...row, kind: val as ScheduleDraft['kind'] } : row
                         )
                       )
                     }
-                  >
-                    <option value="cron">cron</option>
-                    <option value="interval">interval (s)</option>
-                    <option value="rrule">rrule</option>
-                  </select>
+                    options={[
+                      { value: 'cron', label: 'cron' },
+                      { value: 'interval', label: 'interval (s)' },
+                      { value: 'rrule', label: 'rrule' },
+                    ]}
+                  />
                   <input
                     className="rf-input font-mono-code sm:col-span-6"
                     value={s.value}
@@ -697,11 +713,12 @@ export function DeploymentsView() {
                   />
                   <button
                     type="button"
-                    className="rf-btn rf-btn-danger rf-btn-xs sm:col-span-1"
+                    className="rf-btn rf-btn-danger rf-btn-icon sm:col-span-1"
                     onClick={() => setDSchedules((prev) => prev.filter((_, i) => i !== idx))}
                     aria-label="Remove schedule"
+                    title="Remove schedule"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               ))}
@@ -760,8 +777,13 @@ export function DeploymentsView() {
           </div>
 
           <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
-            <SwitchToggle checked={dPaused} onChange={setDPaused} label={t('label.paused')} />
-            <span>{t('label.paused')}</span>
+            <SwitchToggle
+              checked={!dPaused}
+              onChange={(active) => setDPaused(!active)}
+              tone="ok"
+              label={t('label.active')}
+            />
+            <span>{dPaused ? t('label.paused') : t('label.active')}</span>
           </label>
         </div>
       </Modal>

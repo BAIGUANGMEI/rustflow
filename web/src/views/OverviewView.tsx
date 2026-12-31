@@ -14,7 +14,7 @@ import { useWorkbench } from '../context/WorkbenchContext';
 import { ThroughputChart, type TimeWindow } from '../components/charts/ThroughputChart';
 import { DurationChart } from '../components/charts/DurationChart';
 import { StateDonut } from '../components/charts/StateDonut';
-import { IdChip, StateBadge } from '../components/ui/Primitives';
+import { IdChip, SegmentedControl, StateBadge } from '../components/ui/Primitives';
 
 const WINDOWS: TimeWindow[] = ['1h', '6h', '24h', '7d', 'all'];
 
@@ -124,18 +124,13 @@ export function OverviewView() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
           <span>{t('ov.window')}:</span>
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
-            {WINDOWS.map((w) => (
-              <button
-                key={w}
-                type="button"
-                onClick={() => setWindowKey(w)}
-                className={`rf-btn rf-btn-xs ${windowKey === w ? 'rf-btn-primary' : 'border-transparent bg-transparent text-[var(--text-secondary)]'}`}
-              >
-                {w.toUpperCase()}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            size="xs"
+            ariaLabel={t('ov.window')}
+            value={windowKey}
+            onChange={setWindowKey}
+            options={WINDOWS.map((w) => ({ value: w, label: w.toUpperCase() }))}
+          />
         </div>
         <div className="flex items-center gap-2">
           <button

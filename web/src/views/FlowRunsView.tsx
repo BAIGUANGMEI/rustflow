@@ -13,7 +13,7 @@ import {
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { StateType } from '../types/api';
-import { EmptyState, IdChip, Modal, StateBadge } from '../components/ui/Primitives';
+import { EmptyState, IdChip, Modal, Select, StateBadge } from '../components/ui/Primitives';
 
 export function FlowRunsView() {
   const { t, lang } = useI18n();
@@ -161,92 +161,100 @@ export function FlowRunsView() {
         <div className="flex flex-wrap items-center gap-1.5">
           {RUN_FILTER_STATES.map((st) => {
             const active = stateType === st;
+            const meta = st ? stateMeta(st) : null;
             return (
               <button
                 key={st || 'all'}
                 type="button"
+                aria-pressed={active}
                 onClick={() => {
                   setStateType(st);
                   setOffset(0);
                 }}
-                className={`rf-btn rf-btn-xs ${active ? 'rf-btn-primary' : 'rf-btn-ghost'}`}
+                className={`rf-btn rf-btn-xs ${active ? 'rf-btn-toggle-active' : 'rf-btn-toggle'}`}
               >
-                {st ? stateMeta(st).label : t('label.allStates')}
+                {meta && (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ background: meta.color }}
+                  />
+                )}
+                <span>{meta ? meta.label : t('label.allStates')}</span>
               </button>
             );
           })}
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-          <select
-            aria-label={t('col.flow')}
-            className="rf-select"
+          <Select
+            ariaLabel={t('col.flow')}
+            className="w-full"
             value={flowId}
-            onChange={(e) => {
-              setFlowId(e.target.value);
+            onValueChange={(val) => {
+              setFlowId(val);
               setOffset(0);
             }}
-          >
-            <option value="">{t('label.allFlows')}</option>
-            {(flowsQ.data?.flows ?? []).map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.namespace}/{f.name}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: t('label.allFlows') },
+              ...(flowsQ.data?.flows ?? []).map((f) => ({
+                value: f.id,
+                label: `${f.namespace}/${f.name}`,
+              })),
+            ]}
+          />
 
-          <select
-            aria-label={t('col.deployment')}
-            className="rf-select"
+          <Select
+            ariaLabel={t('col.deployment')}
+            className="w-full"
             value={deploymentId}
-            onChange={(e) => {
-              setDeploymentId(e.target.value);
+            onValueChange={(val) => {
+              setDeploymentId(val);
               setOffset(0);
             }}
-          >
-            <option value="">{t('label.allDeployments')}</option>
-            {(depsQ.data?.deployments ?? []).map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: t('label.allDeployments') },
+              ...(depsQ.data?.deployments ?? []).map((d) => ({
+                value: d.id,
+                label: d.name,
+              })),
+            ]}
+          />
 
-          <select
-            aria-label={t('col.pool')}
-            className="rf-select"
+          <Select
+            ariaLabel={t('col.pool')}
+            className="w-full"
             value={workPoolId}
-            onChange={(e) => {
-              setWorkPoolId(e.target.value);
+            onValueChange={(val) => {
+              setWorkPoolId(val);
               setWorkQueueId('');
               setOffset(0);
             }}
-          >
-            <option value="">{t('label.allPools')}</option>
-            {(poolsQ.data?.work_pools ?? []).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: t('label.allPools') },
+              ...(poolsQ.data?.work_pools ?? []).map((p) => ({
+                value: p.id,
+                label: p.name,
+              })),
+            ]}
+          />
 
-          <select
-            aria-label={t('col.queue')}
-            className="rf-select"
+          <Select
+            ariaLabel={t('col.queue')}
+            className="w-full"
             value={workQueueId}
             disabled={!workPoolId}
-            onChange={(e) => {
-              setWorkQueueId(e.target.value);
+            onValueChange={(val) => {
+              setWorkQueueId(val);
               setOffset(0);
             }}
-          >
-            <option value="">{t('label.allQueues')}</option>
-            {(queuesQ.data?.work_queues ?? []).map((q) => (
-              <option key={q.id} value={q.id}>
-                {q.name} (P{q.priority})
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: t('label.allQueues') },
+              ...(queuesQ.data?.work_queues ?? []).map((q) => ({
+                value: q.id,
+                label: `${q.name} (P${q.priority})`,
+              })),
+            ]}
+          />
 
           <div className="flex gap-1.5">
             <input
@@ -256,7 +264,13 @@ export function FlowRunsView() {
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t('runs.searchPlaceholder')}
             />
-            <button type="button" className="rf-btn rf-btn-ghost rf-btn-sm shrink-0" onClick={resetFilters} title={t('btn.resetFilters')}>
+            <button
+              type="button"
+              className="rf-btn rf-btn-ghost rf-btn-icon shrink-0"
+              onClick={resetFilters}
+              title={t('btn.resetFilters')}
+              aria-label={t('btn.resetFilters')}
+            >
               <RotateCcw className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -370,18 +384,21 @@ export function FlowRunsView() {
             <span>
               {t('runs.page')} {Math.floor(offset / limit) + 1} · {rawRuns.length} rows
             </span>
-            <select
-              className="rf-select h-7 py-0 text-[11.5px]"
-              value={limit}
-              onChange={(e) => {
-                setLimit(Number(e.target.value));
+            <Select
+              ariaLabel="Page size"
+              size="sm"
+              className="min-w-[102px]"
+              value={String(limit)}
+              onValueChange={(val) => {
+                setLimit(Number(val));
                 setOffset(0);
               }}
-            >
-              <option value={25}>25 / page</option>
-              <option value={50}>50 / page</option>
-              <option value={100}>100 / page</option>
-            </select>
+              options={[
+                { value: '25', label: '25 / page' },
+                { value: '50', label: '50 / page' },
+                { value: '100', label: '100 / page' },
+              ]}
+            />
           </div>
           <div className="flex items-center gap-1.5">
             <button
