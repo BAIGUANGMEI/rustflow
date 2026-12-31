@@ -161,6 +161,43 @@ def main() -> None:
         else:
             raise SystemExit("an invalid run was scheduled")
 
+    if version >= (0, 3, 0):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from rustflow import RustflowError, execute_pull_steps, http_archive_step, s3_pull_step
+
+        buf = BytesIO()
+        with ZipFile(buf, "w") as archive:
+            archive.writestr("job.py", b"pass")
+            archive.writestr("settings.json", b"{}")
+        data = buf.getvalue()
+        steps = [
+            http_archive_step("https://example.org/src.zip", max_bytes=1024, max_files=10),
+            s3_pull_step(bucket="example", prefix="src.zip", max_bytes=len(data), max_files=2),
+        ]
+        limited = served.deploy("limited", paused=True, pull_steps=steps, **settings)
+        saved = next(d for d in request("deployments", field="deployments") if d["id"] == limited["id"])
+        for expected, actual in zip(steps, saved["pull_steps"], strict=True):
+            if not expected.items() <= actual.items():
+                raise SystemExit("deployment lost its pull limits")
+
+        class Objects:
+            def get_object(self, **kwargs):
+                return {"Body": BytesIO(data)}
+
+        step = saved["pull_steps"][1]
+        out = execute_pull_steps([step], base_dir=Path("exact"), s3_client=Objects())
+        if (out / "job.py").read_bytes() != b"pass":
+            raise SystemExit("archive at the exact byte and file limits failed")
+        for key in ("max_bytes", "max_files"):
+            try:
+                execute_pull_steps([{**step, key: step[key] - 1}], base_dir=Path(key), s3_client=Objects())
+            except RustflowError as exc:
+                if "maximum" not in str(exc):
+                    raise
+            else:
+                raise SystemExit(f"runner ignored {key}")
+
     # Two deployments use identical module names. A long-lived interpreter
     # must load the current directory's code and bind positional parameters.
     cwd, paths = Path.cwd(), sys.path[:]
