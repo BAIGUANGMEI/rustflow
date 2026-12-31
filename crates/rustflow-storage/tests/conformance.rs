@@ -2727,6 +2727,62 @@ async fn conformance_resilience_recovery_queries(backend: Arc<dyn StorageBackend
         .expect("list overdue");
     assert!(overdue.iter().any(|r| r.id == run_a.id));
 
+    let other_pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("other-worker-pool", "process"))
+        .await
+        .unwrap();
+    let outsider = backend
+        .workers()
+        .register_worker(RegisterWorker::new(other_pool.id, "outsider"), now)
+        .await
+        .unwrap();
+    for (worker, session) in [
+        (Some(outsider.id), outsider.session_id),
+        (Some(outsider.id), None),
+        (None, w1.session_id),
+    ] {
+        let result = backend
+            .flow_runs()
+            .claim_pending_flow_runs_for_worker_session(pool.id, worker, session, 1, now)
+            .await;
+        assert!(
+            matches!(result, Err(RustflowError::InvalidInput(_))),
+            "unexpected claim: {result:?}"
+        );
+    }
+    // A pause may race with the caller's initial read of the pool.
+    let mut pool_update = UpsertWorkPool::new(&pool.name, "process");
+    pool_update.paused = true;
+    backend
+        .work_pools()
+        .upsert_work_pool(pool_update.clone())
+        .await
+        .unwrap();
+    assert!(
+        backend
+            .flow_runs()
+            .claim_pending_flow_runs(pool.id, 1, now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    pool_update.paused = false;
+    backend
+        .work_pools()
+        .upsert_work_pool(pool_update)
+        .await
+        .unwrap();
+    assert_eq!(
+        backend
+            .flow_runs()
+            .get_flow_run(run_a.id)
+            .await
+            .unwrap()
+            .version,
+        run_a.version
+    );
+
     let claimed = backend
         .flow_runs()
         .claim_pending_flow_runs_for_worker(pool.id, Some(w1.id), 1, now)

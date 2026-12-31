@@ -554,13 +554,19 @@ impl FlowRunRepo for SqliteStorage {
 
         let (resolved_worker_id, resolved_session_id) = if let Some(wid) = worker_id {
             let wid_str = encode_uuid(wid.into_uuid());
-            let row = sqlx::query("SELECT status, session_id FROM workers WHERE id = ?1")
-                .bind(&wid_str)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_sqlx_err)?;
+            let row =
+                sqlx::query("SELECT work_pool_id, status, session_id FROM workers WHERE id = ?1")
+                    .bind(&wid_str)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_err)?;
             match row {
                 Some(r) => {
+                    if r.get::<&str, _>("work_pool_id") != pool_id_str {
+                        return Err(RustflowError::InvalidInput(
+                            "worker is not registered in the requested work pool".to_string(),
+                        ));
+                    }
                     let status: String = r.get("status");
                     let db_session: Option<String> = r.get("session_id");
                     if let Some(expected_sid) = session_id {
@@ -582,6 +588,10 @@ impl FlowRunRepo for SqliteStorage {
                     return Ok(Vec::new());
                 }
             }
+        } else if session_id.is_some() {
+            return Err(RustflowError::InvalidInput(
+                "session_id requires worker_id".to_string(),
+            ));
         } else {
             (None, None)
         };
@@ -721,6 +731,7 @@ impl FlowRunRepo for SqliteStorage {
                 FROM flow_runs fr
                 LEFT JOIN work_queues q ON q.id = fr.work_queue_id
                 WHERE fr.work_pool_id = ?1
+                  AND EXISTS (SELECT 1 FROM work_pools WHERE id = ?1 AND paused = 0)
                   AND fr.state_type = 'scheduled'
                   AND (fr.scheduled_start_time IS NULL OR fr.scheduled_start_time <= ?2)
                   AND (q.id IS NULL OR q.paused = 0)

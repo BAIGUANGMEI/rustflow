@@ -199,8 +199,8 @@ pub trait FlowRunRepo: Send + Sync {
             .await
     }
 
-    /// Atomically claims up to `limit` ready `Scheduled` flow runs for an online worker,
-    /// enforcing `session_id` when supplied so superseded sessions cannot claim work.
+    /// Atomically claims ready runs in an unpaused pool. A supplied worker must be
+    /// online and registered in this pool. A session requires its matching worker.
     async fn claim_pending_flow_runs_for_worker_session(
         &self,
         work_pool_id: WorkPoolId,
