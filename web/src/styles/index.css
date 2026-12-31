@@ -105,6 +105,28 @@
   }
 }
 
+/* React replaces the fallback on mount. Avoid flashing it on a normal load. */
+.rf-startup {
+  width: min(100%, 32rem);
+  margin-inline: auto;
+  padding: 16vh 2rem 2rem;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  animation: rf-show-startup 0s 1s backwards;
+}
+.rf-startup strong {
+  color: var(--text);
+  font-size: 1.5rem;
+  letter-spacing: -0.04em;
+}
+.rf-startup p {
+  margin-top: 1rem;
+}
+@keyframes rf-show-startup {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}
+
 .font-mono-code {
   font-family:
     "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular,
