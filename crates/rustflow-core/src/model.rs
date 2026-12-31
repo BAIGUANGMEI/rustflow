@@ -293,10 +293,8 @@ pub enum Schedule {
         seconds: u64,
         anchor_time: Option<DateTime<Utc>>,
     },
-    RRule {
-        rrule: String,
-        timezone: String,
-    },
+    #[serde(rename = "rrule", alias = "r_rule")]
+    RRule { rrule: String, timezone: String },
 }
 
 /// Declarative code-retrieval step executed by Python runner before importing a deployment entrypoint.
@@ -1174,6 +1172,17 @@ pub struct UpsertVariable {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rrule_accepts_historical_spelling_and_serializes_the_public_kind() {
+        let public = json!({"kind":"rrule","rrule":"FREQ=DAILY","timezone":"UTC"});
+        for kind in ["rrule", "r_rule"] {
+            let mut input = public.clone();
+            input["kind"] = json!(kind);
+            let schedule: Schedule = serde_json::from_value(input).unwrap();
+            assert_eq!(serde_json::to_value(schedule).unwrap(), public);
+        }
+    }
 
     #[test]
     fn trigger_spec_serde_and_validation() {

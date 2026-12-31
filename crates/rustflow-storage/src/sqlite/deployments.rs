@@ -118,7 +118,7 @@ impl DeploymentRepo for SqliteStorage {
             }
         }
 
-        let schedules = cmd.normalized_schedules();
+        let schedules = crate::schedules::for_storage(cmd.normalized_schedules());
         let primary_schedule = schedules.first();
         let now = encode_ts(now_utc());
         let id_str = encode_uuid(DeploymentId::new().into_uuid());

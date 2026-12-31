@@ -99,7 +99,7 @@ impl DeploymentRepo for PostgresStorage {
             }
         }
 
-        let schedules = cmd.normalized_schedules();
+        let schedules = crate::schedules::for_storage(cmd.normalized_schedules());
         let primary_schedule = schedules.first();
         let now = now_utc();
         let id = DeploymentId::new().into_uuid();

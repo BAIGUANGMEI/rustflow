@@ -11,6 +11,7 @@ mod lease_policy;
 mod migrations;
 pub mod postgres;
 pub mod query;
+mod schedules;
 pub mod sqlite;
 pub mod traits;
 
