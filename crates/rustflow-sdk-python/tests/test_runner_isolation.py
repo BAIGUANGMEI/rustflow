@@ -40,11 +40,12 @@ def test_runner_restores_working_dir_and_search_path_on_failure(tmp_path, source
     folder = tmp_path / "pkg"
     folder.mkdir()
     (folder / "job.py").write_text(source, encoding="utf-8")
-    cwd, paths = Path.cwd(), sys.path[:]
+    cwd, paths, finders = Path.cwd(), sys.path[:], sys.meta_path[:]
     with pytest.raises(RuntimeError, match="failed"):
         run_in(tmp_path, "pkg/job.py:run")
     assert Path.cwd() == cwd
     assert sys.path == paths
+    assert sys.meta_path == finders
 
 
 def test_invalid_working_dir_cannot_fall_back_to_the_host(tmp_path):
@@ -289,3 +290,83 @@ def test_pull_entrypoint_outside_project_uses_basename_and_respects_overrides(tm
     explicit = run.deploy("explicit", entrypoint="pkg.jobs:run", working_dir="checkout", **common)
     assert explicit["entrypoint"] == "pkg.jobs:run"
     assert explicit["working_dir"] == "checkout"
+
+
+@pytest.mark.parametrize("entrypoint", [
+    "main:run", "main.py:run", "rf_pkg.job:run", "rf_pkg/job.py:run",
+])
+def test_same_size_edits_ignore_stale_bytecode_without_deleting_it(tmp_path, entrypoint):
+    import os
+    import py_compile
+
+    package = tmp_path / "rf_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    source = (
+        "import rf_eager\n"
+        "def run():\n"
+        "    from rf_pkg import lazy\n"
+        "    return 'old', rf_eager.LABEL, lazy.LABEL\n"
+    )
+    caches = {}
+    for path, contents in [
+        (tmp_path / "main.py", source),
+        (tmp_path / "rf_eager.py", "LABEL = 'old'"),
+        (package / "job.py", source),
+        (package / "lazy.py", "LABEL = 'old'"),
+    ]:
+        path.write_text(contents, encoding="utf-8")
+        stamp = 1_711_134_000
+        os.utime(path, (stamp, stamp))
+        cache = Path(py_compile.compile(
+            str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP,
+        ))
+        caches[cache] = cache.read_bytes()
+        path.write_text(contents.replace("old", "new"), encoding="utf-8")
+        os.utime(path, (stamp, stamp))
+
+    before = sys.meta_path[:]
+    assert run_in(tmp_path, entrypoint) == ("new", "new", "new")
+    assert sys.meta_path == before
+    assert all(cache.read_bytes() == contents for cache, contents in caches.items())
+
+
+def test_loader_preserves_sourceless_and_unrecognized_file_behavior(tmp_path):
+    import py_compile
+
+    folder = tmp_path / "deployment"
+    folder.mkdir()
+    source = tmp_path / "build.py"
+    source.write_text("def run(): return 'bytecode'", encoding="utf-8")
+    py_compile.compile(str(source), cfile=str(folder / "job.pyc"), doraise=True)
+    assert run_in(tmp_path, "deployment/job.pyc:run") == "bytecode"
+    (folder / "job.txt").write_text("def run(): return 'unexpected'", encoding="utf-8")
+    with pytest.raises(RustflowError, match="module spec"):
+        run_in(tmp_path, "deployment/job.txt:run")
+
+
+def test_deployment_finder_does_not_override_host_import_hooks(tmp_path, monkeypatch):
+    import importlib.util
+
+    class HostLoader:
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            module.VALUE = "host import hook"
+
+    class HostFinder:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == "rf_override":
+                return importlib.util.spec_from_loader(fullname, HostLoader())
+            return None
+
+    monkeypatch.setattr(sys, "meta_path", [HostFinder(), *sys.meta_path])
+    (tmp_path / "rf_override.py").write_text("VALUE = 'source'", encoding="utf-8")
+    (tmp_path / "job.py").write_text(
+        "import rf_override\ndef run(): return rf_override.VALUE", encoding="utf-8",
+    )
+    before = sys.meta_path[:]
+    assert run_in(tmp_path, "job:run") == "host import hook"
+    assert sys.meta_path == before
+    assert "rf_override" not in sys.modules

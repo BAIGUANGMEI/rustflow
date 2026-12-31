@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import importlib
+import importlib.machinery
 import importlib.util
 import inspect
 import json
@@ -159,6 +160,34 @@ def _file_module(path: Path) -> tuple[str, Path | None]:
     return f"_rustflow_ep_{abs(hash(str(path)))}", None
 
 
+class _DeploymentSourceLoader(importlib.machinery.SourceFileLoader):
+    """Read deployed sources even if a timestamp-based .pyc still appears current."""
+
+    def get_code(self, fullname: str) -> types.CodeType:
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
+class _DeploymentFinder:
+    """Use fresh source only for imports resolved inside this deployment."""
+
+    def __init__(self, names: set[str], roots: list[Path]):
+        self.names = names
+        self.roots = roots
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.partition(".")[0] not in self.names:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
+        if spec is None or type(spec.loader) is not importlib.machinery.SourceFileLoader:
+            return None
+        source = Path(spec.loader.path)
+        if not any(source.is_relative_to(root) for root in self.roots):
+            return None
+        spec.loader = _DeploymentSourceLoader(fullname, str(source))
+        return spec
+
+
 @contextmanager
 def _loaded_entrypoint(entrypoint: str, base: Path) -> Iterator[Any]:
     """Keep local imports available for the entire call, including lazy imports."""
@@ -189,14 +218,20 @@ def _loaded_entrypoint(entrypoint: str, base: Path) -> Iterator[Any]:
         key: value for key, value in sys.modules.copy().items()
         if key.partition(".")[0] in local
     }
+    finder = _DeploymentFinder(local, directories)
     try:
         sys.path[:0] = [str(directory) for directory in directories]
+        # Keep custom import hooks ahead of the normal filesystem search.
+        if importlib.machinery.PathFinder in sys.meta_path:
+            sys.meta_path.insert(sys.meta_path.index(importlib.machinery.PathFinder), finder)
         for key in saved:
             sys.modules.pop(key, None)
         if path is not None and package_root is None:
             spec = importlib.util.spec_from_file_location(module_name, path)
             if spec is None or spec.loader is None:
                 raise RustflowError(f"failed to load Python module spec from {path}")
+            if type(spec.loader) is importlib.machinery.SourceFileLoader:
+                spec.loader = _DeploymentSourceLoader(module_name, str(path))
             module = importlib.util.module_from_spec(spec)
             sys.modules[module_name] = module
             spec.loader.exec_module(module)
@@ -215,6 +250,8 @@ def _loaded_entrypoint(entrypoint: str, base: Path) -> Iterator[Any]:
             raise RustflowError(f"entrypoint {entrypoint!r} is not callable")
         yield candidate
     finally:
+        if finder in sys.meta_path:
+            sys.meta_path.remove(finder)
         sys.path[:] = previous_paths
         for key in tuple(sys.modules):
             if key.partition(".")[0] in local:
