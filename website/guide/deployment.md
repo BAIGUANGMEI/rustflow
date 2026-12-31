@@ -135,6 +135,7 @@ Ensure the worker's ServiceAccount has RBAC permissions for `batch/jobs` (`creat
 ## 5. Restart Resilience & Graceful Drain
 
 - **Misfire Policy (`[scheduler]` & per-deployment)**: Supports `skip`, `catch_up_latest`, and `catch_up_all`, bounded by `catchup_window_secs` (default `300s`) and optional `late_run_expiration_secs` (`0` = disabled). Lookahead runs are scheduled first so catch-up bursts never starve upcoming ticks.
+  - `catch_up_all` scans a bounded number of pages per tick. Each scheduler remembers confirmed slots in memory and resumes at the first unprocessed slot after hitting a scan or creation limit. A restart or deployment update rechecks the eligible window. Database idempotency keys prevent duplicate runs.
 - **Orphan Run Recovery (`[reaper]`)**: Tracks each worker by `session_id` and pauses recovery during `startup_grace_secs` (default `60s`). Pending orphans default to `requeue` (up to `max_orphan_requeues = 3`), and running orphans default to `crash`.
 - **Worker Graceful Drain**: Start workers with `--drain-timeout-secs <seconds>` (default `30`, env `RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS`). On `SIGTERM` / `Ctrl+C`, the worker reports `draining`, waits for active runs to complete, and transitions to `offline`.
 

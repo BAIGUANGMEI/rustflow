@@ -1,15 +1,15 @@
 //! Idempotent deployment scheduler generating upcoming `Scheduled` flow runs and
 //! recovering missed triggers according to each deployment's [`MisfirePolicy`].
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use rustflow_core::{
-    ApplyFlowRunState, CreateFlowRun, Deployment, FlowRunId, MAX_SCHEDULE_WINDOW_SECS,
-    MisfirePolicy, Result, RunState, SchedulerSettings, StateType, WorkPoolId, now_utc,
-    validate_parameters,
+    ApplyFlowRunState, CreateFlowRun, Deployment, DeploymentId, FlowRunId,
+    MAX_SCHEDULE_WINDOW_SECS, MisfirePolicy, Result, RunState, SchedulerSettings, StateType,
+    WorkPoolId, now_utc, validate_parameters,
 };
 use rustflow_storage::{FlowRunCreation, ScheduledTrigger, StorageBackend, plan_deployment_run};
 use tokio_util::sync::CancellationToken;
@@ -18,6 +18,15 @@ use crate::schedule::{latest_occurrence_anchored, upcoming_occurrences_anchored}
 
 const MAX_CATCHUP_SCAN: usize = 512;
 const MAX_CATCHUP_PAGES: usize = 20;
+
+/// All slots in [window_from, resume_at) are backed by persisted idempotency
+/// keys. Losing this in-memory hint on restart only costs a bounded rescan.
+#[derive(Clone, Copy, Debug)]
+struct CatchUpProgress {
+    version: i64,
+    window_from: DateTime<Utc>,
+    resume_at: DateTime<Utc>,
+}
 
 /// Callback invoked whenever a scheduled run is ready for immediate claiming on a work pool.
 pub type WorkAvailableCallback = Arc<dyn Fn(WorkPoolId) + Send + Sync>;
@@ -82,6 +91,7 @@ pub struct SchedulerTickSummary {
 pub struct SchedulerService {
     storage: Arc<dyn StorageBackend>,
     config: SchedulerConfig,
+    catchup_progress: Arc<tokio::sync::Mutex<HashMap<DeploymentId, CatchUpProgress>>>,
     work_notifier: Option<WorkAvailableCallback>,
     cancel_notifier: Option<RunCancelCallback>,
 }
@@ -102,6 +112,7 @@ impl SchedulerService {
         Self {
             storage,
             config,
+            catchup_progress: Arc::default(),
             work_notifier: None,
             cancel_notifier: None,
         }
@@ -389,7 +400,16 @@ impl SchedulerService {
                         }
                         MisfirePolicy::CatchUpAll => {
                             let mut created_catchup = 0usize;
-                            let mut page_from = catchup_from;
+                            let mut page_from = self
+                                .catchup_progress
+                                .lock()
+                                .await
+                                .get(&dep.id)
+                                .filter(|p| {
+                                    p.version == dep.version && p.window_from <= catchup_from
+                                })
+                                .map_or(catchup_from, |p| p.resume_at.max(catchup_from));
+                            let mut can_resume = true;
                             for _ in 0..MAX_CATCHUP_PAGES {
                                 if page_from > catchup_until
                                     || created_catchup >= self.config.max_runs_per_deployment
@@ -397,7 +417,6 @@ impl SchedulerService {
                                     break;
                                 }
                                 let mut merged_page = BTreeSet::new();
-                                let mut hit_page_cap = false;
                                 let mut capped_frontier: Option<DateTime<Utc>> = None;
                                 for schedule in &schedules {
                                     match upcoming_occurrences_anchored(
@@ -411,7 +430,6 @@ impl SchedulerService {
                                             if occ.len() >= MAX_CATCHUP_SCAN
                                                 && let Some(&last) = occ.last()
                                             {
-                                                hit_page_cap = true;
                                                 capped_frontier = Some(
                                                     capped_frontier
                                                         .map_or(last, |cur| cur.min(last)),
@@ -422,6 +440,7 @@ impl SchedulerService {
                                             }
                                         }
                                         Err(err) => {
+                                            can_resume = false;
                                             tracing::warn!(
                                                 deployment_id = %dep.id,
                                                 deployment_name = %dep.name,
@@ -444,7 +463,6 @@ impl SchedulerService {
                                 if page_ts.is_empty() {
                                     break;
                                 }
-                                let last_page_ts = *page_ts.last().expect("non-empty page");
                                 let keys: Vec<String> = page_ts
                                     .iter()
                                     .map(|ts| {
@@ -461,29 +479,46 @@ impl SchedulerService {
                                     if created_catchup >= self.config.max_runs_per_deployment {
                                         break;
                                     }
-                                    if existing_keys.contains(&key) {
-                                        continue;
-                                    }
-                                    if self
-                                        .schedule_occurrence(
-                                            dep,
-                                            ts,
-                                            now,
-                                            pools_to_notify,
-                                            &mut evaluated_due_ids,
-                                        )
-                                        .await?
+                                    if !existing_keys.contains(&key)
+                                        && self
+                                            .schedule_occurrence(
+                                                dep,
+                                                ts,
+                                                now,
+                                                pools_to_notify,
+                                                &mut evaluated_due_ids,
+                                            )
+                                            .await?
                                     {
                                         created_catchup += 1;
                                         runs_created += 1;
                                     }
+                                    // Never advance past an unprocessed slot when the
+                                    // creation budget runs out halfway through a page.
+                                    page_from = ts + Duration::microseconds(1);
                                 }
 
-                                if !hit_page_cap {
+                                if capped_frontier.is_none() {
                                     break;
                                 }
-                                let next_from = capped_frontier.unwrap_or(last_page_ts);
-                                page_from = next_from + Duration::microseconds(1);
+                            }
+                            if can_resume && page_from > catchup_from {
+                                let mut progress = self.catchup_progress.lock().await;
+                                if progress.get(&dep.id).is_none_or(|prev| {
+                                    prev.version < dep.version
+                                        || (prev.version == dep.version
+                                            && (prev.window_from > catchup_from
+                                                || prev.resume_at < page_from))
+                                }) {
+                                    progress.insert(
+                                        dep.id,
+                                        CatchUpProgress {
+                                            version: dep.version,
+                                            window_from: catchup_from,
+                                            resume_at: page_from,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
@@ -554,6 +589,17 @@ impl SchedulerService {
             .await?;
 
         let until = now + self.config.lookahead;
+        {
+            let mut progress = self.catchup_progress.lock().await;
+            if !progress.is_empty() {
+                let active: HashSet<_> = deployments
+                    .iter()
+                    .filter(|d| d.misfire_policy == MisfirePolicy::CatchUpAll)
+                    .map(|d| (d.id, d.version))
+                    .collect();
+                progress.retain(|id, p| active.contains(&(*id, p.version)));
+            }
+        }
         let mut summary = SchedulerTickSummary {
             deployments_evaluated: deployments.len(),
             runs_created: 0,
@@ -1256,6 +1302,135 @@ mod tests {
             runs[0].scheduled_start_time,
             Some(dep.created_at + Duration::minutes(600))
         );
+    }
+
+    #[tokio::test]
+    async fn catch_up_all_resumes_after_the_scan_budget_and_mid_page() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "long-window"))
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                schedule: Some(Schedule::Interval {
+                    seconds: 1,
+                    anchor_time: None,
+                }),
+                misfire_policy: MisfirePolicy::CatchUpAll,
+                catchup_window_secs: Some(86_400),
+                ..UpsertDeployment::new(flow.id, "long-window")
+            })
+            .await
+            .unwrap();
+        let slots = i64::try_from(MAX_CATCHUP_SCAN * MAX_CATCHUP_PAGES).unwrap();
+        let key = |s| {
+            format!(
+                "schedule:{}:{}",
+                dep.id,
+                (dep.created_at + Duration::seconds(s)).timestamp_micros()
+            )
+        };
+        for s in 1..=slots {
+            storage
+                .flow_runs()
+                .create_flow_run(CreateFlowRun {
+                    flow_id: flow.id,
+                    deployment_id: Some(dep.id),
+                    work_pool_id: None,
+                    work_queue_id: None,
+                    parent_task_run_id: None,
+                    root_flow_run_id: None,
+                    name: format!("existing-{s}"),
+                    initial_state: RunState::completed(),
+                    parameters: json!({}),
+                    idempotency_key: Some(key(s)),
+                    skip_late_expiration: false,
+                })
+                .await
+                .unwrap();
+        }
+
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                lookahead: Duration::zero(),
+                max_runs_per_deployment: 2,
+                ..SchedulerConfig::default()
+            },
+        );
+        let now = dep.created_at + Duration::seconds(slots + 3) + Duration::milliseconds(100);
+        assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 0);
+        assert_eq!(scheduler.clone().tick(now).await.unwrap().runs_created, 2);
+        assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 1);
+        assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 0);
+        for s in slots + 1..=slots + 3 {
+            assert!(
+                storage
+                    .flow_runs()
+                    .get_flow_run_by_idempotency_key(&key(s))
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn catch_up_all_rechecks_earlier_windows_and_forgets_paused_deployments() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "move-window"))
+            .await
+            .unwrap();
+        let mut cmd = UpsertDeployment {
+            schedule: Some(Schedule::Interval {
+                seconds: 1,
+                anchor_time: None,
+            }),
+            misfire_policy: MisfirePolicy::CatchUpAll,
+            catchup_window_secs: Some(4),
+            ..UpsertDeployment::new(flow.id, "move-window")
+        };
+        let dep = storage
+            .deployments()
+            .upsert_deployment(cmd.clone())
+            .await
+            .unwrap();
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                lookahead: Duration::zero(),
+                ..SchedulerConfig::default()
+            },
+        );
+        let now = dep.created_at + Duration::milliseconds(10_500);
+        // +7..=10, then +4..=6 after a clock rollback.
+        assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 4);
+        assert_eq!(
+            scheduler
+                .tick(now - Duration::seconds(3))
+                .await
+                .unwrap()
+                .runs_created,
+            3
+        );
+        // Widening the configured window makes +1..=3 eligible as well.
+        cmd.catchup_window_secs = Some(20);
+        storage
+            .deployments()
+            .upsert_deployment(cmd.clone())
+            .await
+            .unwrap();
+        assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 3);
+        assert_eq!(scheduler.catchup_progress.lock().await.len(), 1);
+        cmd.paused = true;
+        storage.deployments().upsert_deployment(cmd).await.unwrap();
+        assert_eq!(scheduler.tick(now).await.unwrap().deployments_evaluated, 0);
+        assert!(scheduler.catchup_progress.lock().await.is_empty());
     }
 
     #[tokio::test]

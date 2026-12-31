@@ -126,6 +126,7 @@ rustflow worker start \
 ## 5. 重启韧性与优雅排空
 
 - **错失补偿策略（`[scheduler]` 与部署级配置）**：支持 `skip`、`catch_up_latest` 与 `catch_up_all`，并通过 `catchup_window_secs`（默认 `300s`）与可选 `late_run_expiration_secs`（`0` 表示不过期）控制补跑窗口。调度器优先生成未来前瞻运行，避免补偿积压饿死正常计划。
+  - `catch_up_all` 每轮只扫描有限页数。每个调度器在内存中记录已确认的进度，达到扫描或创建上限后，下一轮从尚未处理的时间点继续。重启或更新部署后，调度器会重新检查有效窗口，数据库中的幂等键可防止重复创建。
 - **孤儿任务恢复（`[reaper]`）**：通过 `workers.session_id` 追踪每次 Worker 会话，并在服务启动后的 `startup_grace_secs`（默认 `60s`）宽限期内暂缓恢复判定；失联 `pending` 运行默认 `requeue`（上限 `max_orphan_requeues = 3`），失联 `running` 运行默认 `crash`。
 - **Worker 优雅排空**：通过 `--drain-timeout-secs <秒>`（默认 `30`，环境变量 `RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS`）配置退出等待时间；收到 `SIGTERM` / `Ctrl+C` 后先上报 `draining`，待在途任务收尾后再置为 `offline`。
 

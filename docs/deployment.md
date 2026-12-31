@@ -128,6 +128,7 @@ Scrape `GET /metrics` (`text/plain; version=0.0.4`):
 - **Misfire Catch-Up & Late-Run Expiration (`[scheduler]` + per-deployment settings)**:
   - Configure `poll_interval_secs` (default `5`), `lookahead_secs` (default `60`), `max_runs_per_deployment` (default `10`), `default_catchup_window_secs` (default `300`), and `default_late_run_expiration_secs` (default `0`, disabled).
   - Each deployment sets `misfire_policy` (`skip` | `catch_up_latest` | `catch_up_all`), optional `catchup_window_secs`, and optional `late_run_expiration_secs`.
+  - `catch_up_all` scans a bounded number of pages per tick. Each scheduler remembers confirmed slots in memory and resumes at the first unprocessed slot after hitting a scan or creation limit. A restart or deployment update rechecks the eligible window. Database idempotency keys prevent duplicate runs.
 - **Orphan Run Recovery (`[reaper]`)**:
   - Configure `interval_secs` (default `5`), `worker_stale_after_secs` (default `60`), `startup_grace_secs` (default `60`), `pending_timeout_secs` (default `120`), `orphan_pending_action` (default `requeue`), `orphan_running_action` (default `crash`), and `max_orphan_requeues` (default `3`).
   - Workers emit `draining` / `offline` heartbeats and are tracked by `session_id`, so restarted or offline worker orphans are safely requeued or marked `Crashed` without interrupting healthy workers during startup grace.
