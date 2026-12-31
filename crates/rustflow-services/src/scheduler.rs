@@ -7,11 +7,11 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use rustflow_core::{
-    ApplyFlowRunState, CollisionStrategy, CreateFlowRun, Deployment, FlowRunId,
-    MAX_SCHEDULE_WINDOW_SECS, MisfirePolicy, Result, RunState, SchedulerSettings, StateType,
-    WorkPoolId, now_utc, validate_parameters,
+    ApplyFlowRunState, CreateFlowRun, Deployment, FlowRunId, MAX_SCHEDULE_WINDOW_SECS,
+    MisfirePolicy, Result, RunState, SchedulerSettings, StateType, WorkPoolId, now_utc,
+    validate_parameters,
 };
-use rustflow_storage::StorageBackend;
+use rustflow_storage::{ScheduledTrigger, StorageBackend, plan_deployment_run};
 use tokio_util::sync::CancellationToken;
 
 use crate::schedule::{latest_occurrence_anchored, upcoming_occurrences_anchored};
@@ -125,73 +125,45 @@ impl SchedulerService {
         ts: DateTime<Utc>,
         triggering_run_created_at: Option<DateTime<Utc>>,
     ) -> Result<RunState> {
-        let mut initial_state = RunState::scheduled(Some(ts));
-        if let Some(limit) = dep.concurrency_limit {
-            let active = self
+        let plan = plan_deployment_run(
+            self.storage.flow_runs(),
+            dep,
+            Some(ScheduledTrigger {
+                scheduled_at: ts,
+                created_at: triggering_run_created_at,
+            }),
+        )
+        .await?;
+        for old_run in plan.superseded {
+            let reason =
+                "superseded by newer scheduled run (collision_strategy=cancel_old)".to_string();
+            let target_state = RunState::cancelling().with_message(&reason);
+            match self
                 .storage
                 .flow_runs()
-                .list_active_runs_by_deployment(dep.id)
-                .await?;
-            let non_cancelling: Vec<_> = active
-                .into_iter()
-                .filter(|r| matches!(r.state_type, StateType::Pending | StateType::Running))
-                .collect();
-            if non_cancelling.len() as i64 >= limit {
-                match dep.collision_strategy {
-                    CollisionStrategy::Enqueue => {}
-                    CollisionStrategy::CancelNew => {
-                        let mut cancelled = RunState::cancelled().with_message(
-                            "deployment concurrency limit reached (collision_strategy=cancel_new)",
-                        );
-                        cancelled.scheduled_time = Some(ts);
-                        initial_state = cancelled;
+                .apply_flow_run_state(ApplyFlowRunState {
+                    flow_run_id: old_run.id,
+                    expected_version: old_run.version,
+                    state: target_state,
+                    reason: Some(reason.clone()),
+                })
+                .await
+            {
+                Ok(_) => {
+                    if let Some(ref cb) = self.cancel_notifier {
+                        cb(old_run.id, reason);
                     }
-                    CollisionStrategy::CancelOld => {
-                        let to_cancel = (non_cancelling.len() as i64 + 1 - limit).max(0) as usize;
-                        // Lookahead can create a later slot first. Protected newer
-                        // runs must not consume any of the cancellation budget.
-                        let eligible = non_cancelling.into_iter().filter(|old_run| {
-                            let old_ts = old_run.scheduled_start_time.unwrap_or(old_run.created_at);
-                            old_ts < ts
-                                || (old_ts == ts
-                                    && triggering_run_created_at
-                                        .is_none_or(|c| old_run.created_at <= c))
-                        });
-                        for old_run in eligible.take(to_cancel) {
-                            let reason =
-                                "superseded by newer scheduled run (collision_strategy=cancel_old)"
-                                    .to_string();
-                            let target_state = RunState::cancelling().with_message(&reason);
-                            match self
-                                .storage
-                                .flow_runs()
-                                .apply_flow_run_state(ApplyFlowRunState {
-                                    flow_run_id: old_run.id,
-                                    expected_version: old_run.version,
-                                    state: target_state,
-                                    reason: Some(reason.clone()),
-                                })
-                                .await
-                            {
-                                Ok(_) => {
-                                    if let Some(ref cb) = self.cancel_notifier {
-                                        cb(old_run.id, reason);
-                                    }
-                                }
-                                Err(err) => {
-                                    tracing::warn!(
-                                        flow_run_id = %old_run.id,
-                                        error = %err,
-                                        "failed to cancel superseded run"
-                                    );
-                                }
-                            }
-                        }
-                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        flow_run_id = %old_run.id,
+                        error = %err,
+                        "failed to cancel superseded run"
+                    );
                 }
             }
         }
-        Ok(initial_state)
+        Ok(plan.initial_state)
     }
 
     async fn schedule_occurrence(
@@ -631,7 +603,9 @@ impl SchedulerService {
 mod tests {
     use std::sync::Mutex;
 
-    use rustflow_core::{Pagination, Schedule, UpsertDeployment, UpsertFlow, UpsertWorkPool};
+    use rustflow_core::{
+        CollisionStrategy, Pagination, Schedule, UpsertDeployment, UpsertFlow, UpsertWorkPool,
+    };
     use rustflow_storage::SqliteStorage;
     use serde_json::json;
 

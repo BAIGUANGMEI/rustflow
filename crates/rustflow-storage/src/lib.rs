@@ -5,6 +5,7 @@
 //! - SQLite: physical read/write pool split (`WAL`, single-connection writer).
 //! - PostgreSQL: row-level locking and `SELECT ... FOR UPDATE SKIP LOCKED`.
 
+mod collision;
 pub mod factory;
 mod lease_policy;
 mod migrations;
@@ -13,6 +14,7 @@ pub mod query;
 pub mod sqlite;
 pub mod traits;
 
+pub use collision::{DeploymentRunPlan, ScheduledTrigger, SupersededRun, plan_deployment_run};
 pub use factory::open_storage;
 pub use postgres::PostgresStorage;
 pub use sqlite::SqliteStorage;

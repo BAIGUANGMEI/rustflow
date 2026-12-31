@@ -25,6 +25,7 @@ use rustflow_core::{
 use rustflow_events::EventIngestor;
 use rustflow_messaging::EventBroker;
 use rustflow_services::upcoming_occurrences_anchored;
+use rustflow_storage::plan_deployment_run;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -1164,46 +1165,15 @@ async fn trigger_deployment(
         .and_then(|r| r.name)
         .unwrap_or_else(|| format!("{}-manual", dep.name));
 
-    let mut initial_state = RunState::scheduled(Some(now_utc()));
-    if let Some(limit) = dep.concurrency_limit {
-        let active = match state
-            .coordinator
-            .storage()
-            .flow_runs()
-            .list_active_runs_by_deployment(dep.id)
-            .await
-        {
-            Ok(runs) => runs,
-            Err(err) => return error_response(err),
-        };
-        if active.len() as i64 >= limit {
-            let non_cancelling: Vec<_> = active
-                .into_iter()
-                .filter(|r| matches!(r.state_type, StateType::Pending | StateType::Running))
-                .collect();
-            if non_cancelling.len() as i64 >= limit {
-                match dep.collision_strategy {
-                    CollisionStrategy::Enqueue => {}
-                    CollisionStrategy::CancelNew => {
-                        initial_state = RunState::cancelled().with_message(
-                            "deployment concurrency limit reached (collision_strategy=cancel_new)",
-                        );
-                    }
-                    CollisionStrategy::CancelOld => {
-                        let to_cancel = (non_cancelling.len() as i64 + 1 - limit).max(0) as usize;
-                        for old_run in non_cancelling.into_iter().take(to_cancel) {
-                            let reason =
-                                "superseded by newer manual run (collision_strategy=cancel_old)"
-                                    .to_string();
-                            if let Err(err) =
-                                state.coordinator.cancel_flow_run(old_run.id, reason).await
-                            {
-                                tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
-                            }
-                        }
-                    }
-                }
-            }
+    let plan = match plan_deployment_run(state.coordinator.storage().flow_runs(), &dep, None).await
+    {
+        Ok(plan) => plan,
+        Err(err) => return error_response(err),
+    };
+    for old_run in plan.superseded {
+        let reason = "superseded by newer manual run (collision_strategy=cancel_old)".to_string();
+        if let Err(err) = state.coordinator.cancel_flow_run(old_run.id, reason).await {
+            tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
         }
     }
 
@@ -1215,7 +1185,7 @@ async fn trigger_deployment(
         parent_task_run_id: None,
         root_flow_run_id: None,
         name: run_name,
-        initial_state,
+        initial_state: plan.initial_state,
         parameters,
         idempotency_key: None,
         skip_late_expiration: false,

@@ -16,11 +16,10 @@ use hyper::body::Bytes;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use rustflow_core::{
-    ActionSpec, ApplyFlowRunState, AutomationId, CollisionStrategy, CreateFlowRun, Event,
-    FlowRunId, Result, RunState, RustflowError, StateType, WorkPoolId, merge_parameters, now_utc,
-    validate_parameters,
+    ActionSpec, ApplyFlowRunState, AutomationId, CreateFlowRun, Event, FlowRunId, Result, RunState,
+    RustflowError, StateType, WorkPoolId, merge_parameters, validate_parameters,
 };
-use rustflow_storage::StorageBackend;
+use rustflow_storage::{StorageBackend, plan_deployment_run};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Serialize;
@@ -426,61 +425,31 @@ impl ActionExecutor for DefaultActionExecutor {
                 );
                 validate_parameters(&dep.parameter_schema, &merged_params)?;
 
-                let mut initial_state = RunState::scheduled(Some(now_utc()));
-                if let Some(limit) = dep.concurrency_limit {
-                    let active = self
+                let plan = plan_deployment_run(self.storage.flow_runs(), &dep, None).await?;
+                for old_run in plan.superseded {
+                    let reason = format!(
+                        "superseded by automation `{}` (collision_strategy=cancel_old)",
+                        ctx.automation_name
+                    );
+                    let target_state = RunState::cancelling().with_message(&reason);
+                    match self
                         .storage
                         .flow_runs()
-                        .list_active_runs_by_deployment(dep.id)
-                        .await?;
-                    if active.len() as i64 >= limit {
-                        let non_cancelling: Vec<_> = active
-                            .into_iter()
-                            .filter(|r| {
-                                matches!(r.state_type, StateType::Pending | StateType::Running)
-                            })
-                            .collect();
-                        if non_cancelling.len() as i64 >= limit {
-                            match dep.collision_strategy {
-                                CollisionStrategy::Enqueue => {}
-                                CollisionStrategy::CancelNew => {
-                                    initial_state = RunState::cancelled().with_message(
-                                        "deployment concurrency limit reached (collision_strategy=cancel_new)",
-                                    );
-                                }
-                                CollisionStrategy::CancelOld => {
-                                    let to_cancel =
-                                        (non_cancelling.len() as i64 + 1 - limit).max(0) as usize;
-                                    for old_run in non_cancelling.into_iter().take(to_cancel) {
-                                        let reason = format!(
-                                            "superseded by automation `{}` (collision_strategy=cancel_old)",
-                                            ctx.automation_name
-                                        );
-                                        let target_state =
-                                            RunState::cancelling().with_message(&reason);
-                                        match self
-                                            .storage
-                                            .flow_runs()
-                                            .apply_flow_run_state(ApplyFlowRunState {
-                                                flow_run_id: old_run.id,
-                                                expected_version: old_run.version,
-                                                state: target_state,
-                                                reason: Some(reason.clone()),
-                                            })
-                                            .await
-                                        {
-                                            Ok(_) => {
-                                                if let Some(ref handler) = self.cancel_handler {
-                                                    handler(old_run.id, reason);
-                                                }
-                                            }
-                                            Err(err) => {
-                                                tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
-                                            }
-                                        }
-                                    }
-                                }
+                        .apply_flow_run_state(ApplyFlowRunState {
+                            flow_run_id: old_run.id,
+                            expected_version: old_run.version,
+                            state: target_state,
+                            reason: Some(reason.clone()),
+                        })
+                        .await
+                    {
+                        Ok(_) => {
+                            if let Some(ref handler) = self.cancel_handler {
+                                handler(old_run.id, reason);
                             }
+                        }
+                        Err(err) => {
+                            tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
                         }
                     }
                 }
@@ -495,7 +464,7 @@ impl ActionExecutor for DefaultActionExecutor {
                     parent_task_run_id: None,
                     root_flow_run_id: None,
                     name: run_name,
-                    initial_state,
+                    initial_state: plan.initial_state,
                     parameters: merged_params,
                     idempotency_key: None,
                     skip_late_expiration: false,
@@ -608,6 +577,7 @@ impl ActionExecutor for DefaultActionExecutor {
 
 #[cfg(test)]
 mod tests {
+    use rustflow_core::{CollisionStrategy, now_utc};
     use std::collections::HashMap;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
