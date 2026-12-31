@@ -18,6 +18,7 @@ import { OverviewView } from '../views/OverviewView';
 import { FlowRunsView } from '../views/FlowRunsView';
 import { DeploymentsView } from '../views/DeploymentsView';
 import { WorkPoolsView } from '../views/WorkPoolsView';
+import { AutomationsView } from '../views/AutomationsView';
 import { VariablesView } from '../views/VariablesView';
 import { BlocksView } from '../views/BlocksView';
 import { AccessView } from '../views/AccessView';
@@ -1367,6 +1368,41 @@ describe('WebUI interactive components', () => {
     expect(sentBodies[0].catchup_window_secs).toBe(900);
     expect(sentBodies[0].late_run_expiration_secs).toBe(1800);
     fetchSpy.mockRestore();
+  });
+
+  it('AutomationsView counts only visible rules and moves back when the last page empties', async () => {
+    const rules = Array.from({ length: 21 }, (_, i) => ({
+      id: String(i), name: 'rule-' + i, enabled: true, updated_at: '', actions_spec: [],
+      trigger_spec: { kind: 'reactive', event_name_prefix: 'test', within_ms: 100 },
+    }));
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname.endsWith('/stream')) return pendingSseResponse(init?.signal);
+      if (url.pathname.endsWith('/automations/20') && init?.method === 'DELETE') {
+        rules.pop();
+        return new Response(null, { status: 204 });
+      }
+      const start = Number(url.searchParams.get('offset'));
+      const end = start + Number(url.searchParams.get('limit'));
+      return Response.json({ automations: rules.slice(start, end), deployments: [], events: [] });
+    });
+    try {
+      withProviders(<AutomationsView />);
+      expect(await screen.findByText('On this page · 20 / 20 enabled rules')).toBeInTheDocument();
+      expect(screen.queryByText('rule-20')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await screen.findByText('rule-20');
+      expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      const dialog = within(await screen.findByRole('dialog'));
+      fireEvent.click(dialog.getByRole('button', { name: 'Confirm' }));
+      await screen.findByText('rule-0');
+      expect(rules).toHaveLength(20);
+      expect(await screen.findByText('20 / 20 enabled rules')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('WorkPoolsView polls details only for the current page and resolves exact palette selections', async () => {

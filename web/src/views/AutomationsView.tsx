@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Trash2, Webhook, Zap } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatIsoShort, summarizeAction, summarizeTrigger } from '../lib/format';
@@ -15,17 +15,26 @@ import {
   SwitchToggle,
 } from '../components/ui/Primitives';
 import { AUTOMATION_PRESETS, AutomationBuilder } from '../components/forms/AutomationBuilder';
+import { PageNav } from '../components/ui/PageNav';
+
+const PAGE_SIZE = 20;
 
 export function AutomationsView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const { setWebhookModalOpen, toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
 
+  const [offset, setOffset] = useState(0);
   const autosQ = useQuery({
-    queryKey: ['automations'],
-    queryFn: () => api.listAutomations(100),
-    placeholderData: keepPreviousData,
+    queryKey: ['automations', offset],
+    queryFn: ({ signal }) => api.listAutomations(PAGE_SIZE + 1, offset, signal),
   });
+  // A deletion here or in another client can empty the final page.
+  useEffect(() => {
+    if (offset && autosQ.isSuccess && !autosQ.isFetching && autosQ.data.automations.length === 0) {
+      setOffset(offset - PAGE_SIZE);
+    }
+  }, [offset, autosQ.isFetching, autosQ.isSuccess, autosQ.data]);
   const depsQ = useQuery({
     queryKey: ['deployments'],
     queryFn: () => api.listDeployments(200),
@@ -69,6 +78,7 @@ export function AutomationsView() {
     onSuccess: () => {
       toast(t('label.saved'), 'ok');
       setModalOpen(false);
+      if (!editing) setOffset(0);
       queryClient.invalidateQueries({ queryKey: ['automations'] });
       queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
@@ -101,7 +111,9 @@ export function AutomationsView() {
     onError: (err) => toast((err as Error).message, 'bad'),
   });
 
-  const automations = autosQ.data?.automations ?? [];
+  const rows = autosQ.data?.automations ?? [];
+  const automations = rows.slice(0, PAGE_SIZE);
+  const hasNext = rows.length > PAGE_SIZE;
 
   return (
     <div className="flex flex-col gap-4">
@@ -115,9 +127,15 @@ export function AutomationsView() {
         />
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12.5px] text-[var(--text-muted)]">
-          {automations.filter((a) => a.enabled).length} / {automations.length} {t('ov.enabledRules')}
-        </span>
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+          <PageNav offset={offset} pageSize={PAGE_SIZE} hasNext={hasNext} onChange={setOffset} />
+          {autosQ.data && (
+            <span>
+              {(offset > 0 || hasNext) && `${t('label.onPage')} · `}
+              {automations.filter((a) => a.enabled).length} / {automations.length} {t('ov.enabledRules')}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -138,7 +156,9 @@ export function AutomationsView() {
         </div>
       </div>
 
-      {automations.length === 0 ? (
+      {autosQ.isPending || (offset > 0 && autosQ.isSuccess && automations.length === 0) ? (
+        <div role="status" className="p-4 text-[var(--text-muted)]">{t('label.loading')}</div>
+      ) : !autosQ.data ? null : automations.length === 0 ? (
         <div className="rf-card">
           <EmptyState icon={<Zap className="h-5 w-5" />} message={t('auto.empty')} />
         </div>

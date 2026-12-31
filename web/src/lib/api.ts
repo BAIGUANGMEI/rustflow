@@ -373,8 +373,8 @@ export const api = {
     }),
 
   // Automations & Events & Webhooks
-  listAutomations: (limit = 100) =>
-    apiRequest<{ automations: Automation[] }>(`/api/v1/automations?limit=${limit}`),
+  listAutomations: (limit = 100, offset = 0, signal?: AbortSignal) =>
+    apiRequest<{ automations: Automation[] }>(`/api/v1/automations?limit=${limit}&offset=${offset}`, { signal }),
   upsertAutomation: (payload: {
     name: string;
     enabled: boolean;
