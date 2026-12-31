@@ -307,6 +307,74 @@ async fn m3_reactive_automation_triggers_deployment_and_webhook() {
 }
 
 #[tokio::test]
+async fn concurrent_backfills_announce_each_slot_once() {
+    let srv = M3TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("ns", "backfill"))
+        .await
+        .unwrap();
+    let start = now_utc() - ChronoDuration::hours(1);
+    let dep = srv
+        .storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            schedule: Some(rustflow_core::Schedule::Interval {
+                seconds: 60,
+                anchor_time: Some(start),
+            }),
+            paused: true,
+            ..UpsertDeployment::new(flow.id, "backfill")
+        })
+        .await
+        .unwrap();
+    let path = format!("/api/v1/deployments/{}/backfill", dep.id);
+    let body = json!({"start_time": start, "end_time": start + ChronoDuration::seconds(121)});
+    let submit = || srv.http_json(Method::POST, &path, Some(body.clone()));
+    let (one, two, three, four) = tokio::join!(submit(), submit(), submit(), submit());
+    let mut ids = Vec::new();
+    for (status, result) in [one, two, three, four, submit().await] {
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(result["count"], 3);
+        let returned: Vec<_> = result["flow_runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| run["id"].as_str().unwrap().to_string())
+            .collect();
+        if ids.is_empty() {
+            ids = returned;
+        } else {
+            assert_eq!(ids, returned);
+        }
+    }
+    for id in ids {
+        let events = srv
+            .storage
+            .events()
+            .list_events(
+                &rustflow_core::EventFilter {
+                    resource_id: Some(id),
+                    ..Default::default()
+                },
+                rustflow_core::Pagination::new(20, 0),
+            )
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["backfill"], true);
+    }
+    let (_, _, metrics) = srv.http_raw(Method::GET, "/metrics", None).await;
+    assert!(
+        metrics
+            .lines()
+            .any(|line| line == "rustflow_flow_runs_created_total 3")
+    );
+    srv.shutdown().await;
+}
+
+#[tokio::test]
 async fn m3_proactive_sla_automation_fires_on_timeout_and_disarms_on_completion() {
     let srv = M3TestServer::start().await;
     let hook = WebhookReceiver::start().await;

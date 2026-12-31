@@ -25,7 +25,7 @@ use rustflow_core::{
 use rustflow_events::EventIngestor;
 use rustflow_messaging::EventBroker;
 use rustflow_services::upcoming_occurrences_anchored;
-use rustflow_storage::plan_deployment_run;
+use rustflow_storage::{FlowRunCreation, plan_deployment_run};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -1295,16 +1295,6 @@ async fn backfill_deployment(
 
     for ts in merged_occurrences.into_iter().take(max_runs) {
         let idem_key = format!("schedule:{}:{}", dep.id, ts.timestamp_micros());
-        if let Ok(Some(existing)) = state
-            .coordinator
-            .storage()
-            .flow_runs()
-            .get_flow_run_by_idempotency_key(&idem_key)
-            .await
-        {
-            created_runs.push(existing);
-            continue;
-        }
         let cmd = CreateFlowRun {
             flow_id: dep.flow_id,
             deployment_id: Some(dep.id),
@@ -1322,10 +1312,11 @@ async fn backfill_deployment(
             .coordinator
             .storage()
             .flow_runs()
-            .create_flow_run(cmd)
+            .create_flow_run_with_outcome(cmd)
             .await
         {
-            Ok(run) => {
+            Ok(FlowRunCreation::Existing(run)) => created_runs.push(run),
+            Ok(FlowRunCreation::Created(run)) => {
                 if ts <= now
                     && run.state_type == StateType::Scheduled
                     && let Some(pool_id) = run.work_pool_id
