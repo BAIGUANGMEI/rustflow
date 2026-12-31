@@ -101,7 +101,7 @@ HTTP 压缩包和 S3 步骤接受可选整数 `max_bytes`（1 至 104857600）�
 
 | 方法与路径 | 请求体 / 查询 | 响应 |
 | --- | --- | --- |
-| `GET /api/v1/work-pools` | `?name&limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` |
+| `GET /api/v1/work-pools` | `?name&summary=false&limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` 默认返回完整工作池。`summary=true` 只返回 `id`、`name`、`pool_type` 和 `paused`，精确名称与分页仍然有效。 |
 | `POST /api/v1/work-pools` | `{ name, pool_type, base_job_template?, paused?, if_not_exists? }` | `200 { "work_pool": WorkPool }` |
 | `GET /api/v1/work-pools/{id}/workers` | 路径参数 `id` | `200 { "workers": Worker[] }` |
 | `GET /api/v1/work-pools/{id}/queues` | 路径参数 `id`, `?name` | `200 { "work_queues": WorkQueue[] }` |

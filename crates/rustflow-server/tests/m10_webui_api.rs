@@ -372,6 +372,47 @@ async fn m10_upcoming_deployments_and_schedule_preview() {
 }
 
 #[tokio::test]
+async fn pool_summaries_keep_pagination_and_exact_name_semantics() {
+    let srv = M10TestServer::start(Vec::new()).await;
+    for name in ["beta", "alpha"] {
+        let mut cmd = rustflow_core::UpsertWorkPool::new(name, "process");
+        cmd.base_job_template = json!({"args": [name]});
+        cmd.paused = name == "beta";
+        srv.storage
+            .work_pools()
+            .upsert_work_pool(cmd)
+            .await
+            .unwrap();
+    }
+    let get = |query: &'static str| {
+        let srv = &srv;
+        async move {
+            let (status, _, body) = srv
+                .http_raw(
+                    Method::GET,
+                    &format!("/api/v1/work-pools?{query}"),
+                    None,
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            serde_json::from_str::<Value>(&body).unwrap()["work_pools"].clone()
+        }
+    };
+    let full = get("name=beta").await;
+    assert_eq!(full[0]["base_job_template"], json!({"args": ["beta"]}));
+    let expected = json!([{
+        "id": full[0]["id"], "name": "beta", "pool_type": "process", "paused": true
+    }]);
+    assert_eq!(get("summary=true&limit=1&offset=1").await, expected);
+    assert_eq!(get("summary=true&name=beta").await, expected);
+    assert_eq!(get("summary=true&name=beta&offset=1").await, json!([]));
+    assert_eq!(get("summary=true&name=be").await, json!([]));
+    assert_eq!(get("summary=false&limit=1&offset=1").await, full);
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn overview_requires_a_viewer_and_omits_job_and_worker_payloads() {
     use rustflow_core::{RegisterWorker, UpsertWorkPool, now_utc};
     let srv = M10TestServer::start(vec![BasicUserConfig {

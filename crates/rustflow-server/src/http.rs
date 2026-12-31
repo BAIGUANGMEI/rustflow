@@ -104,6 +104,8 @@ const fn default_active() -> bool {
 #[derive(Debug, Deserialize)]
 struct WorkPoolQuery {
     name: Option<String>,
+    #[serde(default)]
+    summary: bool,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -869,15 +871,31 @@ async fn list_work_pools(
 ) -> Response {
     let pagination = Pagination::new(q.limit.unwrap_or(50), q.offset.unwrap_or(0));
     let repo = state.coordinator.storage().work_pools();
-    let result = match q.name {
-        Some(_) if pagination.offset > 0 => Ok(Vec::new()),
-        Some(name) => repo.get_work_pool_by_name(&name).await.map(Vec::from_iter),
-        None => repo.list_work_pools(pagination).await,
-    };
-    match result {
-        Ok(pools) => (StatusCode::OK, Json(json!({ "work_pools": pools }))).into_response(),
-        Err(err) => error_response(err),
+    #[derive(serde::Serialize)]
+    struct WorkPools<T> {
+        work_pools: Vec<T>,
     }
+    fn reply<T: serde::Serialize>(work_pools: Vec<T>) -> Response {
+        Json(WorkPools { work_pools }).into_response()
+    }
+
+    let result = match q.name {
+        Some(_) if pagination.offset > 0 => Ok(reply(Vec::<rustflow_core::WorkPool>::new())),
+        Some(name) => repo.get_work_pool_by_name(&name).await.map(|pool| {
+            if q.summary {
+                reply(
+                    pool.into_iter()
+                        .map(rustflow_storage::WorkPoolSummary::from)
+                        .collect(),
+                )
+            } else {
+                reply(Vec::from_iter(pool))
+            }
+        }),
+        None if q.summary => repo.list_work_pool_summaries(pagination).await.map(reply),
+        None => repo.list_work_pools(pagination).await.map(reply),
+    };
+    result.unwrap_or_else(error_response)
 }
 
 async fn upsert_work_pool(

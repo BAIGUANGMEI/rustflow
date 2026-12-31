@@ -192,7 +192,7 @@ Use `name` for an exact pool or queue lookup. GET still returns an array. Queue 
 
 | Method & Path | Parameters / Body | Response |
 | --- | --- | --- |
-| `GET /api/v1/work-pools` | `?name&limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` |
+| `GET /api/v1/work-pools` | `?name&summary=false&limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` Full pools by default. `summary=true` returns only `id`, `name`, `pool_type` and `paused` with the same name and pagination filters. |
 | `POST /api/v1/work-pools` | `{ name, pool_type, base_job_template?, paused?, if_not_exists? }` | `200 { "work_pool": WorkPool }` (upsert by `name`) |
 | `GET /api/v1/work-pools/{id}/workers` | Path `id` (UUID) | `200 { "workers": Worker[] }` |
 | `GET /api/v1/work-pools/{id}/queues` | Path `id` (UUID), `?name` | `200 { "work_queues": WorkQueue[] }` (ordered by `priority ASC, name ASC`) |

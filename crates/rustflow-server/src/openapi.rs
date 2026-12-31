@@ -1461,6 +1461,11 @@ fn build_paths(
     });
     let mut pool_params = pagination_params();
     pool_params.push(exact_name.clone());
+    pool_params.push(json!({
+        "name": "summary", "in": "query", "required": false,
+        "description": "Only include id, name, pool_type and paused. Omit job templates and timestamps.",
+        "schema": { "type": "boolean", "default": false }
+    }));
     map.insert(
         "/api/v1/work-pools/{id}/queues".to_string(),
         json!({
@@ -1565,7 +1570,10 @@ fn build_paths(
                             "type": "object",
                             "required": ["work_pools"],
                             "properties": {
-                                "work_pools": { "type": "array", "items": schema_ref("WorkPool") }
+                                "work_pools": {
+                                    "type": "array",
+                                    "items": { "oneOf": [schema_ref("WorkPool"), schema_ref("WorkPoolSummary")] }
+                                }
                             }
                         }))
                     }),
@@ -2340,6 +2348,20 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
             "properties": {
                 "parameters": { "type": "object", "additionalProperties": true },
                 "name": { "type": "string" }
+            }
+        }),
+    );
+    map.insert(
+        "WorkPoolSummary".to_string(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name", "pool_type", "paused"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "name": { "type": "string" },
+                "pool_type": { "type": "string" },
+                "paused": { "type": "boolean" }
             }
         }),
     );
