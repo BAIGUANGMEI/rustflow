@@ -5,6 +5,7 @@ pub mod docker;
 pub mod driver;
 #[cfg(feature = "kubernetes")]
 pub mod kubernetes;
+mod output;
 pub mod process;
 pub mod template;
 pub mod worker;

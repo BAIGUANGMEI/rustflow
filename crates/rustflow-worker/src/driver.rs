@@ -26,7 +26,8 @@ impl LogStream {
     }
 }
 
-/// Single output line emitted in real time by an [`InfraDriver`].
+/// Live output without the LF or CRLF delimiter. The built-in process and
+/// container drivers split oversized lines into UTF-8 fragments of at most 64 KiB.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogLine {
     pub stream: LogStream,

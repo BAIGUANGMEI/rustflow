@@ -6,14 +6,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rustflow_core::{Result, RustflowError};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use crate::driver::{ExecutionReport, InfraDriver, LogLine, LogLineSender, LogStream, RenderedJob};
+use crate::driver::{ExecutionReport, InfraDriver, LogLineSender, LogStream, RenderedJob};
+use crate::output::OutputCapture;
 
-const OUTPUT_TAIL_LIMIT_BYTES: usize = 4_096;
-const MAX_LINE_BYTES: usize = 64 * 1024;
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 
 const BASELINE_ENV_ALLOWLIST: &[&str] = &[
@@ -101,74 +100,28 @@ async fn kill_process_tree(child: &mut tokio::process::Child) {
     let _ = child.wait().await;
 }
 
-fn append_tail(buf: &mut Vec<u8>, bytes: &[u8]) {
-    buf.extend_from_slice(bytes);
-    if buf.len() > OUTPUT_TAIL_LIMIT_BYTES {
-        let drop_len = buf.len() - OUTPUT_TAIL_LIMIT_BYTES;
-        buf.drain(..drop_len);
-    }
-}
-
-fn emit_line(
-    line_bytes: &[u8],
+async fn read_stream_lines<R>(
+    mut reader: R,
     stream: LogStream,
-    tail: &mut Vec<u8>,
-    log_tx: &Option<LogLineSender>,
-    dropped_lines: &mut u64,
-) {
-    let trimmed = line_bytes.strip_suffix(b"\r").unwrap_or(line_bytes);
-    let line = String::from_utf8_lossy(trimmed).into_owned();
-    append_tail(tail, line.as_bytes());
-    append_tail(tail, b"\n");
-    if let Some(tx) = log_tx
-        && tx.try_send(LogLine { stream, line }).is_err()
-    {
-        *dropped_lines += 1;
-    }
-}
-
-async fn read_stream_lines<R>(reader: R, stream: LogStream, log_tx: Option<LogLineSender>) -> String
+    log_tx: Option<LogLineSender>,
+) -> String
 where
     R: AsyncRead + Unpin,
 {
-    let mut reader = BufReader::new(reader);
-    let mut line_buf: Vec<u8> = Vec::with_capacity(256);
-    let mut tail = Vec::new();
-    let mut dropped_lines = 0u64;
-    while let Ok(available) = reader.fill_buf().await {
-        if available.is_empty() {
-            if !line_buf.is_empty() {
-                emit_line(&line_buf, stream, &mut tail, &log_tx, &mut dropped_lines);
-            }
-            break;
-        }
-        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
-            let chunk = &available[..nl_pos];
-            let space = MAX_LINE_BYTES.saturating_sub(line_buf.len());
-            line_buf.extend_from_slice(&chunk[..chunk.len().min(space)]);
-            reader.consume(nl_pos + 1);
-            emit_line(&line_buf, stream, &mut tail, &log_tx, &mut dropped_lines);
-            line_buf.clear();
-        } else {
-            let avail_len = available.len();
-            let space = MAX_LINE_BYTES.saturating_sub(line_buf.len());
-            let take = avail_len.min(space);
-            line_buf.extend_from_slice(&available[..take]);
-            reader.consume(take);
-            if line_buf.len() >= MAX_LINE_BYTES {
-                emit_line(&line_buf, stream, &mut tail, &log_tx, &mut dropped_lines);
-                line_buf.clear();
+    let mut captured = OutputCapture::new(stream, log_tx);
+    let mut buffer = [0; 8192];
+    loop {
+        match reader.read(&mut buffer).await {
+            Ok(0) => break,
+            Ok(n) => captured.push(&buffer[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                tracing::warn!(?stream, error = %err, "failed reading process output");
+                break;
             }
         }
     }
-    if dropped_lines > 0 {
-        tracing::warn!(
-            stream = ?stream,
-            dropped_lines,
-            "dropped live log lines because bounded worker log channel was full or closed"
-        );
-    }
-    String::from_utf8_lossy(&tail).into_owned()
+    captured.finish()
 }
 
 /// Executes jobs as local child processes using `tokio::process::Command`.
@@ -348,6 +301,32 @@ mod tests {
                 .any(|l| l.stream == LogStream::Stderr && l.line.contains("live-err-1")),
             "missing stderr line: {received:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn long_lines_keep_suffixes_utf8_and_exact_boundary_delimiters() {
+        // The first short line offsets subsequent newlines inside a reader buffer.
+        let long = format!("{}雪🚀--end", "x".repeat(65_535));
+        let exact = "y".repeat(65_536);
+        let raw = format!("start\n{long}\n{exact}\r\n\nlast");
+        let (tx, mut rx) = mpsc::channel(16);
+        let tail = read_stream_lines(raw.as_bytes(), LogStream::Stdout, Some(tx)).await;
+        let mut lines = Vec::new();
+        while let Some(entry) = rx.recv().await {
+            assert_eq!(entry.stream, LogStream::Stdout);
+            assert!(
+                entry.line.len() <= 65_536,
+                "fragment length {}",
+                entry.line.len()
+            );
+            lines.push(entry.line);
+        }
+        assert_eq!(lines.len(), 6);
+        assert_eq!(lines[0], "start");
+        assert!(lines[1..3].concat() == long);
+        assert!(lines[3] == exact);
+        assert_eq!(&lines[4..], ["", "last"]);
+        assert!(tail.ends_with("\r\n\nlast") && tail.len() <= 4096);
     }
 
     #[tokio::test]
