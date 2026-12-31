@@ -5,7 +5,7 @@ use std::str::FromStr;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use croner::Cron;
-use rrule::RRuleSet;
+use rrule::{Frequency, RRule, RRuleSet};
 use rustflow_core::{Result, RustflowError, Schedule, truncate_micros};
 
 const MAX_RRULE_SCAN_STEPS: usize = 50_000;
@@ -108,14 +108,15 @@ pub fn latest_occurrence_anchored(
         }
         Schedule::RRule { rrule, timezone } => {
             let rrule_set = build_rrule_set(rrule, timezone, default_anchor, from_utc)?.limit();
+            if let Some(mut slots) = fixed_rrule_occurrences(&rrule_set, from_utc, until_utc) {
+                return Ok(slots.next_back());
+            }
             let mut steps = 0usize;
             let mut latest: Option<DateTime<Utc>> = None;
             for dt in &rrule_set {
                 steps += 1;
                 if steps > MAX_RRULE_SCAN_STEPS {
-                    return Err(RustflowError::InvalidInput(format!(
-                        "rrule evaluation exceeded maximum scan steps ({MAX_RRULE_SCAN_STEPS})"
-                    )));
+                    return Err(rrule_scan_limit());
                 }
                 let ts = truncate_micros(dt.with_timezone(&Utc));
                 if ts > until_utc {
@@ -277,6 +278,65 @@ fn build_rrule_set(
     Ok(set)
 }
 
+/// Seek without scanning the age of a deployment. Only use arithmetic when
+/// the validated rule equals a plain fixed cadence, including all implicit
+/// DTSTART defaults. Calendar filters, extra dates and DST stay with rrule.
+fn fixed_rrule_occurrences(
+    set: &RRuleSet,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> Option<impl DoubleEndedIterator<Item = DateTime<Utc>>> {
+    let [rule] = set.get_rrule().as_slice() else {
+        return None;
+    };
+    let start = *set.get_dt_start();
+    let tz = start.timezone();
+    let zone = tz.name();
+    if !(matches!(zone, "UTC" | "GMT") || zone.starts_with("Etc/"))
+        || !set.get_exrule().is_empty()
+        || !set.get_rdate().is_empty()
+        || !set.get_exdate().is_empty()
+    {
+        return None;
+    }
+    let unit = match rule.get_freq() {
+        Frequency::Secondly => 1,
+        Frequency::Minutely => 60,
+        Frequency::Hourly => 3600,
+        Frequency::Daily => 86_400,
+        Frequency::Weekly => 604_800,
+        Frequency::Monthly | Frequency::Yearly => return None,
+    };
+    let mut plain = RRule::new(rule.get_freq())
+        .interval(rule.get_interval())
+        .week_start(rule.get_week_start());
+    if let Some(n) = rule.get_count() {
+        plain = plain.count(n);
+    }
+    let mut end = until;
+    if let Some(&limit) = rule.get_until() {
+        plain = plain.until(limit);
+        end = end.min(limit.with_timezone(&Utc));
+    }
+    if &plain.validate(start).ok()? != rule {
+        return None;
+    }
+    let step_us = unit * i64::from(rule.get_interval()) * 1_000_000;
+    Some(fixed_occurrences(
+        start.with_timezone(&Utc),
+        step_us,
+        from,
+        end,
+        rule.get_count(),
+    ))
+}
+
+fn rrule_scan_limit() -> RustflowError {
+    RustflowError::InvalidInput(format!(
+        "rrule evaluation exceeded maximum scan steps ({MAX_RRULE_SCAN_STEPS})"
+    ))
+}
+
 fn evaluate_rrule(
     rrule_expr: &str,
     timezone: &str,
@@ -286,14 +346,19 @@ fn evaluate_rrule(
     max_runs: usize,
 ) -> Result<Vec<DateTime<Utc>>> {
     let rrule_set = build_rrule_set(rrule_expr, timezone, default_anchor, from_utc)?.limit();
+    if let Some(slots) = fixed_rrule_occurrences(&rrule_set, from_utc, until_utc) {
+        let results: Vec<_> = slots.take(max_runs.min(MAX_RRULE_SCAN_STEPS + 1)).collect();
+        if results.len() > MAX_RRULE_SCAN_STEPS {
+            return Err(rrule_scan_limit());
+        }
+        return Ok(results);
+    }
     let mut steps = 0usize;
     let mut results = Vec::new();
     for dt in &rrule_set {
         steps += 1;
         if steps > MAX_RRULE_SCAN_STEPS {
-            return Err(RustflowError::InvalidInput(format!(
-                "rrule evaluation exceeded maximum scan steps ({MAX_RRULE_SCAN_STEPS})"
-            )));
+            return Err(rrule_scan_limit());
         }
         let ts = truncate_micros(dt.with_timezone(&Utc));
         if ts > until_utc {
@@ -653,6 +718,124 @@ mod tests {
     }
 
     #[test]
+    fn long_lived_utc_rules_seek_to_the_requested_window() {
+        let start = Utc.with_ymd_and_hms(2020, 1, 1, 12, 5, 7).unwrap();
+        for (freq, seconds) in [("SECONDLY", 1i64), ("MINUTELY", 60), ("HOURLY", 3600)] {
+            let step = Duration::seconds(seconds * 3);
+            let slot = start + step * 100_000;
+            let from = slot - Duration::microseconds(1);
+            let until = slot + step * 2;
+            for prefix in ["", "DTSTART:20200101T120507Z\nRRULE:"] {
+                let sched = Schedule::RRule {
+                    rrule: format!("{prefix}FREQ={freq};INTERVAL=3"),
+                    timezone: "UTC".into(),
+                };
+                let slots =
+                    upcoming_occurrences_anchored(&sched, from, until, 10, Some(start)).unwrap();
+                assert_eq!(slots, vec![slot, slot + step, until]);
+                assert_eq!(
+                    latest_occurrence_anchored(&sched, start, until, Some(start)).unwrap(),
+                    Some(until)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_lived_rules_respect_count_and_inclusive_until() {
+        let start = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
+        let end = start + Duration::minutes(150_000);
+        for limit in [
+            "COUNT=50001".to_string(),
+            format!("UNTIL={}", end.format("%Y%m%dT%H%M%SZ")),
+        ] {
+            let sched = Schedule::RRule {
+                rrule: format!("FREQ=MINUTELY;INTERVAL=3;{limit}"),
+                timezone: "UTC".into(),
+            };
+            let after = end + Duration::microseconds(1);
+            let until = end + Duration::days(2);
+            let slots = upcoming_occurrences_anchored(&sched, end, until, 3, Some(start)).unwrap();
+            assert_eq!(slots, vec![end]);
+            assert_eq!(
+                latest_occurrence_anchored(&sched, start, until, Some(start)).unwrap(),
+                Some(end)
+            );
+            assert!(
+                upcoming_occurrences_anchored(&sched, after, until, 1, Some(start))
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                latest_occurrence_anchored(&sched, after, until, Some(start)).unwrap(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_rule_windows_match_the_reference_iterator() {
+        let anchor = Utc.with_ymd_and_hms(2024, 2, 28, 23, 57, 49).unwrap();
+        for freq in ["SECONDLY", "MINUTELY", "HOURLY", "DAILY", "WEEKLY"] {
+            for interval in [1, 7, 17] {
+                for tz in ["UTC", "Etc/GMT+5"] {
+                    let spec = format!("FREQ={freq};INTERVAL={interval};COUNT=20");
+                    let set = build_rrule_set(&spec, tz, Some(anchor), anchor).unwrap();
+                    let all: Vec<_> = (&set)
+                        .into_iter()
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .collect();
+                    assert_eq!(all.len(), 20);
+                    for (lo, hi) in [(0, 0), (0, 19), (3, 8), (18, 19)] {
+                        for offset in [-1, 0, 1] {
+                            let from = all[lo] + Duration::microseconds(offset);
+                            let until = all[hi] + Duration::microseconds(offset);
+                            let reference: Vec<_> = all
+                                .iter()
+                                .copied()
+                                .filter(|dt| (from..=until).contains(dt))
+                                .collect();
+                            let actual = fixed_rrule_occurrences(&set, from, until).unwrap();
+                            assert_eq!(actual.collect::<Vec<_>>(), reference, "{spec} {tz}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn calendar_constraints_and_local_time_use_the_rrule_iterator() {
+        let anchor = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        for (spec, tz) in [
+            ("FREQ=SECONDLY;BYSECOND=1,10", "UTC"),
+            ("FREQ=HOURLY;BYMONTHDAY=-1", "UTC"),
+            ("FREQ=MINUTELY;BYDAY=MO,WE", "UTC"),
+            ("FREQ=DAILY;BYHOUR=9", "UTC"),
+            ("FREQ=MONTHLY", "UTC"),
+            ("FREQ=HOURLY", "Europe/Berlin"),
+            (
+                "DTSTART:20260101T000000Z\nRRULE:FREQ=MINUTELY\nRDATE:20260101T030003Z",
+                "UTC",
+            ),
+            (
+                "DTSTART:20260101T000000Z\nRRULE:FREQ=MINUTELY\nEXDATE:20260101T030000Z",
+                "UTC",
+            ),
+            (
+                "DTSTART:20260101T000000Z\nRRULE:FREQ=MINUTELY\nRRULE:FREQ=DAILY",
+                "UTC",
+            ),
+        ] {
+            let set = build_rrule_set(spec, tz, Some(anchor), anchor).unwrap();
+            assert!(
+                fixed_rrule_occurrences(&set, anchor, anchor).is_none(),
+                "{spec} {tz}"
+            );
+        }
+    }
+
+    #[test]
     fn latest_occurrence_anchored_handles_interval_cron_and_rrule() {
         let start = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
         let end = start + Duration::hours(24) + Duration::seconds(17);
@@ -686,11 +869,12 @@ mod tests {
     }
 
     #[test]
-    fn rrule_far_past_dtstart_fails_fast_and_cron_latest_uses_exact_previous_occurrence() {
+    fn complex_rrule_scan_is_bounded_and_cron_latest_uses_exact_previous_occurrence() {
         let from = Utc.with_ymd_and_hms(2026, 4, 15, 0, 0, 0).unwrap();
         let until = Utc.with_ymd_and_hms(2026, 4, 15, 1, 0, 0).unwrap();
         let bad_rrule = Schedule::RRule {
-            rrule: "DTSTART:20200101T000000Z\nRRULE:FREQ=SECONDLY".to_string(),
+            rrule: "DTSTART:20200101T000000Z\nRRULE:FREQ=SECONDLY\nEXDATE:20200101T000001Z"
+                .to_string(),
             timezone: "UTC".to_string(),
         };
         let err = upcoming_occurrences(&bad_rrule, from, until, 5)
