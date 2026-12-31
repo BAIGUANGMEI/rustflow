@@ -9,7 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use rustflow_core::{
     ApplyFlowRunState, CollisionStrategy, CreateFlowRun, Deployment, FlowRunId,
     MAX_SCHEDULE_WINDOW_SECS, MisfirePolicy, Result, RunState, SchedulerSettings, StateType,
-    WorkPoolId, now_utc,
+    WorkPoolId, now_utc, validate_parameters,
 };
 use rustflow_storage::StorageBackend;
 use tokio_util::sync::CancellationToken;
@@ -292,6 +292,9 @@ impl SchedulerService {
         if schedules.is_empty() {
             return Ok(0);
         }
+        // Older deployments can predate validation at activation. Check once
+        // before lookahead, catch-up, or applying any collision side effects.
+        validate_parameters(&dep.parameter_schema, &dep.parameters)?;
         let mut runs_created = 0usize;
         let mut evaluated_due_ids: HashSet<rustflow_core::FlowRunId> = HashSet::new();
 
@@ -632,6 +635,49 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_schedule_with_invalid_defaults_cannot_create_runs() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "legacy"))
+            .await
+            .unwrap();
+        let mut dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                schedule: Some(Schedule::Interval {
+                    seconds: 60,
+                    anchor_time: None,
+                }),
+                parameter_schema: json!({"required": ["mode"]}),
+                parameters: json!({"mode": "daily"}),
+                ..UpsertDeployment::new(flow.id, "legacy")
+            })
+            .await
+            .unwrap();
+        let scheduler = SchedulerService::new(storage.clone(), SchedulerConfig::default());
+        let now = dep.created_at + Duration::seconds(61);
+        let until = now + Duration::seconds(60);
+        let mut pools = HashSet::new();
+
+        // Emulate a deployment read from a database created before validation at save time.
+        dep.parameters = json!({});
+        let err = scheduler
+            .tick_deployment(&dep, now, until, &mut pools)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("mode"), "{err}");
+        let runs = storage
+            .flow_runs()
+            .list_flow_runs(&Default::default(), Pagination::new(20, 0))
+            .await
+            .unwrap();
+        assert!(runs.is_empty());
+        // Correcting the input permits both normal lookahead and missed-run recovery.
+        assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 2);
+    }
 
     #[tokio::test]
     async fn cancel_new_deduplicates_across_repeated_ticks() {

@@ -57,6 +57,8 @@ if __name__ == "__main__":
 
 部署参数遵循 Python 函数签名。对于 `def pipeline(label: str | None)`，调用方必须传入 `label`，可以传 JSON `null`。如果允许省略该参数，请写成 `label: str | None = None`。已有部署需要重新调用 `.deploy()` 或重启 `.serve()` 来刷新参数定义。
 
+启用定时调度前，请在部署的 `parameters` 中提供所有必填参数。例如，`pipeline.deploy("hourly", work_pool="etl", interval=3600, parameters={"label": None})` 为每次定时运行传入可为空的必填参数 `label`。手动运行可以在触发时补齐参数。也可以先把部署保存为暂停状态，在恢复调度前补齐参数。
+
 ## 异步 Flow、`.submit()` 与 `.map()`
 
 同时支持同步与 `async def` `@flow` / `@task`，内置 `TaskFuture`（`.submit()` / `.map()`）并发执行、子流谱系（`root_flow_run_id` / `parent_task_run_id`）及跨线程 `ContextVar` 传播。
