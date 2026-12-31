@@ -84,6 +84,12 @@ struct ApiOpts {
 }
 
 impl ApiOpts {
+    fn effective_workspace(&self) -> Option<String> {
+        self.workspace
+            .clone()
+            .or_else(|| profiles::active_profile().and_then(|p| p.workspace))
+    }
+
     fn client(&self) -> CliHttpClient {
         let prof = profiles::active_profile();
         let url = self
@@ -100,6 +106,52 @@ impl ApiOpts {
             .clone()
             .or_else(|| prof.as_ref().and_then(|p| p.workspace.clone()));
         CliHttpClient::new_with_workspace(url, key, workspace)
+    }
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+                return;
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn find_paginated_item(
+    client: &CliHttpClient,
+    base_path: &str,
+    array_key: &str,
+    predicate: impl Fn(&Value) -> bool,
+) -> Result<Option<Value>> {
+    const PAGE_LIMIT: usize = 200;
+    let mut offset = 0usize;
+    loop {
+        let path = format!("{base_path}?limit={PAGE_LIMIT}&offset={offset}");
+        let page = client.request_json(Method::GET, &path, None).await?;
+        let Some(arr) = page[array_key].as_array() else {
+            return Ok(None);
+        };
+        if let Some(found) = arr.iter().find(|item| predicate(item)) {
+            return Ok(Some(found.clone()));
+        }
+        if arr.len() < PAGE_LIMIT {
+            return Ok(None);
+        }
+        offset += PAGE_LIMIT;
     }
 }
 
@@ -747,34 +799,31 @@ async fn resolve_work_pool_id(api: &ApiOpts, pool_ref: &str) -> Result<String> {
     if pool_ref.parse::<rustflow_core::WorkPoolId>().is_ok() {
         return Ok(pool_ref.to_string());
     }
-    let list = api
-        .client()
-        .request_json(Method::GET, "/api/v1/work-pools?limit=200", None)
-        .await?;
-    list["work_pools"]
-        .as_array()
-        .and_then(|arr| arr.iter().find(|p| p["name"].as_str() == Some(pool_ref)))
-        .and_then(|p| p["id"].as_str())
-        .map(ToString::to_string)
+    let found = find_paginated_item(&api.client(), "/api/v1/work-pools", "work_pools", |p| {
+        p["name"].as_str() == Some(pool_ref)
+    })
+    .await?;
+    found
+        .and_then(|p| p["id"].as_str().map(ToString::to_string))
         .ok_or_else(|| RustflowError::NotFound {
             entity: "work_pool",
             id: pool_ref.to_string(),
         })
 }
 
-async fn set_deployment_paused(api: &ApiOpts, id: &str, paused: bool) -> Result<()> {
-    let client = api.client();
-    let list = client
-        .request_json(Method::GET, "/api/v1/deployments?limit=200", None)
-        .await?;
-    let dep = list["deployments"]
-        .as_array()
-        .and_then(|arr| arr.iter().find(|d| d["id"].as_str() == Some(id)))
-        .cloned()
-        .ok_or_else(|| RustflowError::NotFound {
-            entity: "deployment",
-            id: id.to_string(),
-        })?;
+async fn set_deployment_paused_with_client(
+    client: &CliHttpClient,
+    id: &str,
+    paused: bool,
+) -> Result<Value> {
+    let dep = find_paginated_item(client, "/api/v1/deployments", "deployments", |d| {
+        d["id"].as_str() == Some(id)
+    })
+    .await?
+    .ok_or_else(|| RustflowError::NotFound {
+        entity: "deployment",
+        id: id.to_string(),
+    })?;
     let body = json!({
         "flow_id": dep["flow_id"],
         "work_pool_id": dep["work_pool_id"],
@@ -786,11 +835,18 @@ async fn set_deployment_paused(api: &ApiOpts, id: &str, paused: bool) -> Result<
         "parameter_schema": dep["parameter_schema"],
         "concurrency_limit": dep["concurrency_limit"],
         "collision_strategy": dep["collision_strategy"],
+        "entrypoint": dep["entrypoint"],
+        "working_dir": dep["working_dir"],
+        "pull_steps": dep["pull_steps"],
         "paused": paused,
     });
-    let updated = client
+    client
         .request_json(Method::POST, "/api/v1/deployments", Some(&body))
-        .await?;
+        .await
+}
+
+async fn set_deployment_paused(api: &ApiOpts, id: &str, paused: bool) -> Result<()> {
+    let updated = set_deployment_paused_with_client(&api.client(), id, paused).await?;
     print_output(&updated, api.json);
     Ok(())
 }
@@ -828,17 +884,14 @@ async fn set_work_queue_paused(api: &ApiOpts, id: &str, paused: bool) -> Result<
 
 async fn set_automation_enabled(api: &ApiOpts, id: &str, enabled: bool) -> Result<()> {
     let client = api.client();
-    let list = client
-        .request_json(Method::GET, "/api/v1/automations?limit=200", None)
-        .await?;
-    let auto = list["automations"]
-        .as_array()
-        .and_then(|arr| arr.iter().find(|a| a["id"].as_str() == Some(id)))
-        .cloned()
-        .ok_or_else(|| RustflowError::NotFound {
-            entity: "automation",
-            id: id.to_string(),
-        })?;
+    let auto = find_paginated_item(&client, "/api/v1/automations", "automations", |a| {
+        a["id"].as_str() == Some(id)
+    })
+    .await?
+    .ok_or_else(|| RustflowError::NotFound {
+        entity: "automation",
+        id: id.to_string(),
+    })?;
     let body = json!({
         "name": auto["name"],
         "enabled": enabled,
@@ -854,17 +907,14 @@ async fn set_automation_enabled(api: &ApiOpts, id: &str, enabled: bool) -> Resul
 
 async fn set_work_pool_paused(api: &ApiOpts, name: &str, paused: bool) -> Result<()> {
     let client = api.client();
-    let list = client
-        .request_json(Method::GET, "/api/v1/work-pools?limit=200", None)
-        .await?;
-    let pool = list["work_pools"]
-        .as_array()
-        .and_then(|arr| arr.iter().find(|p| p["name"].as_str() == Some(name)))
-        .cloned()
-        .ok_or_else(|| RustflowError::NotFound {
-            entity: "work_pool",
-            id: name.to_string(),
-        })?;
+    let pool = find_paginated_item(&client, "/api/v1/work-pools", "work_pools", |p| {
+        p["name"].as_str() == Some(name)
+    })
+    .await?
+    .ok_or_else(|| RustflowError::NotFound {
+        entity: "work_pool",
+        id: name.to_string(),
+    })?;
     let body = json!({
         "name": pool["name"],
         "pool_type": pool["pool_type"],
@@ -968,10 +1018,9 @@ async fn run() -> Result<()> {
                 let shutdown = CancellationToken::new();
                 let signal_token = shutdown.clone();
                 tokio::spawn(async move {
-                    if tokio::signal::ctrl_c().await.is_ok() {
-                        tracing::info!("shutdown signal received");
-                        signal_token.cancel();
-                    }
+                    wait_for_shutdown_signal().await;
+                    tracing::info!("shutdown signal received");
+                    signal_token.cancel();
                 });
 
                 if cfg.server.role == ServerRole::Background {
@@ -997,7 +1046,9 @@ async fn run() -> Result<()> {
                     backend = storage.backend_name(),
                     broker = broker.broker_name(),
                     role = %cfg.server.role,
-                    auth_enabled = !cfg.server.api_keys.is_empty(),
+                    auth_enabled = !cfg.server.api_keys.is_empty()
+                        || !cfg.server.scoped_keys.is_empty()
+                        || !cfg.server.basic_auth.is_empty(),
                     "rustflow server listening (gRPC + HTTP/JSON + SSE + Web UI)"
                 );
 
@@ -1058,17 +1109,18 @@ async fn run() -> Result<()> {
                     }
                 };
 
-                let mut worker_cfg = WorkerConfig::new(api_url, pool, name).with_api_key(api_key);
+                let mut worker_cfg = WorkerConfig::new(api_url, pool, name)
+                    .with_api_key(api_key)
+                    .with_retry_startup(true);
                 worker_cfg.max_concurrent = max_concurrent.max(1);
                 let worker = RustflowWorker::new(worker_cfg, infra_driver);
 
                 let shutdown = CancellationToken::new();
                 let signal_token = shutdown.clone();
                 tokio::spawn(async move {
-                    if tokio::signal::ctrl_c().await.is_ok() {
-                        tracing::info!("worker shutdown signal received");
-                        signal_token.cancel();
-                    }
+                    wait_for_shutdown_signal().await;
+                    tracing::info!("worker shutdown signal received");
+                    signal_token.cancel();
                 });
 
                 worker.run(shutdown).await
@@ -1646,8 +1698,7 @@ async fn run() -> Result<()> {
                 }
                 AuthKeyCommands::Create { name, role, api } => {
                     let workspace = api
-                        .workspace
-                        .clone()
+                        .effective_workspace()
                         .unwrap_or_else(|| "default".to_string());
                     let body = json!({
                         "name": name,
@@ -1686,7 +1737,7 @@ async fn run() -> Result<()> {
                 if let Some(a) = actor {
                     qs.push_str(&format!("&actor={}", encode_path_segment(&a)));
                 }
-                if let Some(ref w) = api.workspace {
+                if let Some(ref w) = api.effective_workspace() {
                     qs.push_str(&format!("&workspace={}", encode_path_segment(w)));
                 }
                 if let Some(m) = method {
@@ -1702,8 +1753,8 @@ async fn run() -> Result<()> {
         },
         Commands::Profile { command } => match command {
             ProfileCommands::List => {
-                let file = profiles::load_profiles();
-                print_output(&serde_json::to_value(file).unwrap_or(json!({})), false);
+                let file = profiles::load_profiles()?;
+                print_output(&file.redacted_json(), false);
                 Ok(())
             }
             ProfileCommands::Set {
@@ -1712,7 +1763,7 @@ async fn run() -> Result<()> {
                 api_key,
                 workspace,
             } => {
-                let mut file = profiles::load_profiles();
+                let mut file = profiles::load_profiles()?;
                 file.profiles.insert(
                     name.clone(),
                     profiles::CliProfile {
@@ -1725,11 +1776,11 @@ async fn run() -> Result<()> {
                     file.active = Some(name);
                 }
                 profiles::save_profiles(&file)?;
-                print_output(&serde_json::to_value(file).unwrap_or(json!({})), false);
+                print_output(&file.redacted_json(), false);
                 Ok(())
             }
             ProfileCommands::Use { name } => {
-                let mut file = profiles::load_profiles();
+                let mut file = profiles::load_profiles()?;
                 if !file.profiles.contains_key(&name) {
                     return Err(RustflowError::NotFound {
                         entity: "profile",
@@ -1738,11 +1789,11 @@ async fn run() -> Result<()> {
                 }
                 file.active = Some(name);
                 profiles::save_profiles(&file)?;
-                print_output(&serde_json::to_value(file).unwrap_or(json!({})), false);
+                print_output(&file.redacted_json(), false);
                 Ok(())
             }
             ProfileCommands::Delete { name } => {
-                let mut file = profiles::load_profiles();
+                let mut file = profiles::load_profiles()?;
                 let removed = file.profiles.remove(&name).is_some();
                 if file.active.as_deref() == Some(name.as_str()) {
                     file.active = file.profiles.keys().next().cloned();
@@ -1770,5 +1821,110 @@ async fn main() -> ExitCode {
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn set_deployment_paused_paginates_and_preserves_pull_fields() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let captured_post = Arc::new(tokio::sync::Mutex::new(String::new()));
+        let captured_clone = captured_post.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = sock.read(&mut tmp).await.expect("read");
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdrs = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdrs.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                let first_line = text.lines().next().unwrap_or("");
+                let resp_body = if first_line.starts_with("GET /api/v1/deployments?limit=200&offset=0") {
+                    let arr: Vec<Value> = (0..200)
+                        .map(|i| json!({ "id": format!("other-{i}") }))
+                        .collect();
+                    json!({ "deployments": arr }).to_string()
+                } else if first_line.starts_with("GET /api/v1/deployments?limit=200&offset=200") {
+                    json!({
+                        "deployments": [{
+                            "id": "target-dep",
+                            "flow_id": "flow-1",
+                            "work_pool_id": "pool-1",
+                            "work_queue_id": null,
+                            "name": "nightly",
+                            "schedule": null,
+                            "schedules": [],
+                            "parameters": {},
+                            "parameter_schema": {},
+                            "concurrency_limit": null,
+                            "collision_strategy": "enqueue",
+                            "entrypoint": "flows/job.py:main",
+                            "working_dir": "/app",
+                            "pull_steps": [{ "kind": "set_working_directory", "directory": "flows" }],
+                            "paused": false
+                        }]
+                    })
+                    .to_string()
+                } else if first_line.starts_with("POST /api/v1/deployments") {
+                    let body = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                    *captured_clone.lock().await = body.to_string();
+                    json!({ "deployment": { "id": "target-dep", "paused": true } }).to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+        });
+
+        let client = CliHttpClient::new_with_workspace(format!("http://{addr}"), None, None);
+        set_deployment_paused_with_client(&client, "target-dep", true)
+            .await
+            .expect("pause target-dep");
+        server.await.expect("server task");
+
+        let posted: Value = serde_json::from_str(&captured_post.lock().await).expect("valid json");
+        assert_eq!(posted["paused"], json!(true));
+        assert_eq!(posted["entrypoint"], json!("flows/job.py:main"));
+        assert_eq!(posted["working_dir"], json!("/app"));
+        assert_eq!(
+            posted["pull_steps"],
+            json!([{ "kind": "set_working_directory", "directory": "flows" }])
+        );
     }
 }
