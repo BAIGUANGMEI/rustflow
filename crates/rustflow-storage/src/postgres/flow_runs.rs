@@ -20,6 +20,63 @@ use crate::traits::FlowRunRepo;
 
 const COUNT_ACTIVE_FOR_WORKER: &str = "SELECT COUNT(*) FROM flow_runs WHERE worker_id = $1 AND state_type IN ('pending', 'running', 'cancelling')";
 
+const QUEUE_LOCK_DOMAIN: u64 = 0x5155_4555_0000_0001;
+const DEPLOYMENT_LOCK_DOMAIN: u64 = 0x4445_504c_0000_0002;
+fn advisory_lock_key(domain_tag: u64, id: Uuid) -> i64 {
+    let v = id.as_u128();
+    let lo = v as u64;
+    let hi = (v >> 64) as u64;
+    (domain_tag ^ lo ^ hi.rotate_left(17)) as i64
+}
+
+// Claims can wait for an advisory lock while the configured limits change.
+// Never loosen an observed cap within a claim. Newly capped resources need
+// a non-blocking lock and a fresh count before they can admit work.
+async fn has_capacity(
+    conn: &mut sqlx::PgConnection,
+    domain: u64,
+    id: Uuid,
+    current_cap: Option<i64>,
+    limits: &mut HashMap<Uuid, i64>,
+    active: &mut HashMap<Uuid, i64>,
+) -> Result<bool> {
+    if let Some(cap) = current_cap {
+        match limits.entry(id) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                *entry.get_mut() = Ord::min(*entry.get(), cap);
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+                    .bind(advisory_lock_key(domain, id))
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(map_pg_err)?;
+                if !locked {
+                    // Exclude the whole resource on subsequent pages. SKIP LOCKED
+                    // does not skip rows held by this same transaction.
+                    entry.insert(0);
+                    return Ok(false);
+                }
+                let count = if domain == QUEUE_LOCK_DOMAIN {
+                    "SELECT COUNT(*) FROM flow_runs WHERE work_queue_id = $1 AND state_type IN ('pending', 'running', 'cancelling')"
+                } else {
+                    "SELECT COUNT(*) FROM flow_runs WHERE deployment_id = $1 AND state_type IN ('pending', 'running', 'cancelling')"
+                };
+                let used = sqlx::query_scalar(count)
+                    .bind(id)
+                    .fetch_one(conn)
+                    .await
+                    .map_err(map_pg_err)?;
+                active.insert(id, used);
+                entry.insert(cap);
+            }
+        }
+    }
+    Ok(limits
+        .get(&id)
+        .is_none_or(|cap| active.get(&id).unwrap_or(&0) < cap))
+}
+
 fn row_to_flow_run(row: &PgRow) -> Result<FlowRun> {
     let state_type_raw: String = row.get("state_type");
     Ok(FlowRun {
@@ -640,15 +697,6 @@ impl FlowRunRepo for PostgresStorage {
         // deployments so uncapped rows stay lock-free (full SKIP LOCKED parallelism) and claim
         // never takes row-level FOR UPDATE locks on work_queues/deployments after locking flow_runs
         // (preventing worker-vs-worker and claim-vs-delete AB-BA deadlocks).
-        const QUEUE_LOCK_DOMAIN: u64 = 0x5155_4555_0000_0001;
-        const DEPLOYMENT_LOCK_DOMAIN: u64 = 0x4445_504c_0000_0002;
-        fn advisory_lock_key(domain_tag: u64, id: Uuid) -> i64 {
-            let v = id.as_u128();
-            let lo = v as u64;
-            let hi = (v >> 64) as u64;
-            (domain_tag ^ lo ^ hi.rotate_left(17)) as i64
-        }
-
         let queue_rows = sqlx::query(
             "SELECT id, concurrency_limit FROM work_queues WHERE work_pool_id = $1 AND concurrency_limit IS NOT NULL",
         )
@@ -680,10 +728,8 @@ impl FlowRunRepo for PostgresStorage {
 
         let mut lock_keys: Vec<i64> = Vec::with_capacity(queue_rows.len() + dep_rows.len());
         let mut queue_limits: HashMap<Uuid, i64> = HashMap::new();
-        let mut checked_queues: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
         for row in queue_rows {
             let qid = row.get::<Uuid, _>("id");
-            checked_queues.insert(qid);
             if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
                 queue_limits.insert(qid, cap);
                 lock_keys.push(advisory_lock_key(QUEUE_LOCK_DOMAIN, qid));
@@ -691,10 +737,8 @@ impl FlowRunRepo for PostgresStorage {
         }
 
         let mut dep_limits: HashMap<Uuid, i64> = HashMap::new();
-        let mut checked_deps: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
         for row in dep_rows {
             let did = row.get::<Uuid, _>("id");
-            checked_deps.insert(did);
             if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
                 dep_limits.insert(did, cap);
                 lock_keys.push(advisory_lock_key(DEPLOYMENT_LOCK_DOMAIN, did));
@@ -772,9 +816,11 @@ impl FlowRunRepo for PostgresStorage {
 
             let candidate_rows = sqlx::query(
                 r#"
-                SELECT fr.id, fr.work_queue_id, fr.deployment_id
+                SELECT fr.id, fr.work_queue_id, fr.deployment_id,
+                       q.concurrency_limit AS queue_cap, d.concurrency_limit AS deployment_cap
                 FROM flow_runs fr
                 LEFT JOIN work_queues q ON q.id = fr.work_queue_id
+                LEFT JOIN deployments d ON d.id = fr.deployment_id
                 WHERE fr.work_pool_id = $1
                   AND EXISTS (SELECT 1 FROM work_pools WHERE id = $1 AND NOT paused)
                   AND fr.state_type = 'scheduled'
@@ -811,83 +857,30 @@ impl FlowRunRepo for PostgresStorage {
                 let qid: Option<Uuid> = candidate.get("work_queue_id");
                 let did: Option<Uuid> = candidate.get("deployment_id");
 
-                // Lock-free on-demand cap lookup closes READ COMMITTED phantom race without
-                // taking row-level FOR UPDATE locks after locking flow_runs (deadlock-free).
                 if let Some(q) = qid
-                    && !checked_queues.contains(&q)
-                {
-                    let qr = sqlx::query("SELECT concurrency_limit FROM work_queues WHERE id = $1")
-                        .bind(q)
-                        .fetch_optional(&mut *tx)
-                        .await
-                        .map_err(map_pg_err)?;
-                    if let Some(cap) = qr.and_then(|r| r.get::<Option<i64>, _>("concurrency_limit"))
-                    {
-                        let locked: bool =
-                            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-                                .bind(advisory_lock_key(QUEUE_LOCK_DOMAIN, q))
-                                .fetch_one(&mut *tx)
-                                .await
-                                .map_err(map_pg_err)?;
-                        if !locked {
-                            skipped_in_page += 1;
-                            continue;
-                        }
-                        queue_limits.insert(q, cap);
-                        let cnt: i64 = sqlx::query_scalar(
-                            "SELECT COUNT(1) FROM flow_runs WHERE work_queue_id = $1 AND state_type IN ('pending', 'running', 'cancelling')",
-                        )
-                        .bind(q)
-                        .fetch_one(&mut *tx)
-                        .await
-                        .map_err(map_pg_err)?;
-                        queue_active.insert(q, cnt);
-                    }
-                    checked_queues.insert(q);
-                }
-                if let Some(d) = did
-                    && !checked_deps.contains(&d)
-                {
-                    let dr = sqlx::query("SELECT concurrency_limit FROM deployments WHERE id = $1")
-                        .bind(d)
-                        .fetch_optional(&mut *tx)
-                        .await
-                        .map_err(map_pg_err)?;
-                    if let Some(cap) = dr.and_then(|r| r.get::<Option<i64>, _>("concurrency_limit"))
-                    {
-                        let locked: bool =
-                            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-                                .bind(advisory_lock_key(DEPLOYMENT_LOCK_DOMAIN, d))
-                                .fetch_one(&mut *tx)
-                                .await
-                                .map_err(map_pg_err)?;
-                        if !locked {
-                            skipped_in_page += 1;
-                            continue;
-                        }
-                        dep_limits.insert(d, cap);
-                        let cnt: i64 = sqlx::query_scalar(
-                            "SELECT COUNT(1) FROM flow_runs WHERE deployment_id = $1 AND state_type IN ('pending', 'running', 'cancelling')",
-                        )
-                        .bind(d)
-                        .fetch_one(&mut *tx)
-                        .await
-                        .map_err(map_pg_err)?;
-                        dep_active.insert(d, cnt);
-                    }
-                    checked_deps.insert(d);
-                }
-
-                if let Some(q) = qid
-                    && let Some(&cap) = queue_limits.get(&q)
-                    && *queue_active.get(&q).unwrap_or(&0) >= cap
+                    && !has_capacity(
+                        &mut tx,
+                        QUEUE_LOCK_DOMAIN,
+                        q,
+                        candidate.get("queue_cap"),
+                        &mut queue_limits,
+                        &mut queue_active,
+                    )
+                    .await?
                 {
                     skipped_in_page += 1;
                     continue;
                 }
                 if let Some(d) = did
-                    && let Some(&cap) = dep_limits.get(&d)
-                    && *dep_active.get(&d).unwrap_or(&0) >= cap
+                    && !has_capacity(
+                        &mut tx,
+                        DEPLOYMENT_LOCK_DOMAIN,
+                        d,
+                        candidate.get("deployment_cap"),
+                        &mut dep_limits,
+                        &mut dep_active,
+                    )
+                    .await?
                 {
                     skipped_in_page += 1;
                     continue;

@@ -26,6 +26,9 @@ use tempfile::TempDir;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+#[path = "conformance/claim_contention.rs"]
+mod claim_contention;
+
 async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     backend.health_check().await.expect("health check passes");
 
@@ -3585,6 +3588,7 @@ async fn postgres_conformance() {
     let result = tokio::spawn({
         let url = url.clone();
         let schema = schema.clone();
+        let locks = admin_pool.clone();
         async move {
             let options = PgConnectOptions::from_str(&url)
                 .expect("parse postgres url")
@@ -3593,7 +3597,9 @@ async fn postgres_conformance() {
             let storage = PostgresStorage::connect_with_options(options, 16, 2, 10, true)
                 .await
                 .expect("connect isolated postgres storage");
-            run_full_conformance_suite(Arc::new(storage)).await;
+            let storage = Arc::new(storage);
+            run_full_conformance_suite(storage.clone()).await;
+            claim_contention::changing_limits(storage.as_ref(), &locks).await;
         }
     })
     .await;
