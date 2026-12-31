@@ -112,6 +112,34 @@ impl WorkPoolRepo for SqliteStorage {
         row.as_ref().map(row_to_work_pool).transpose()
     }
 
+    async fn list_work_pool_summaries(
+        &self,
+        pagination: Pagination,
+    ) -> Result<Vec<crate::WorkPoolSummary>> {
+        let rows = sqlx::query(
+            "SELECT id, name, pool_type, paused FROM work_pools ORDER BY name ASC LIMIT ?1 OFFSET ?2",
+        )
+        .bind(i64::from(pagination.limit))
+        .bind(i64::from(pagination.offset))
+        .fetch_all(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.into_iter()
+            .map(|row| {
+                Ok(crate::WorkPoolSummary {
+                    id: WorkPoolId::from_uuid(decode_uuid(
+                        &row.get::<String, _>("id"),
+                        "work_pools.id",
+                    )?),
+                    name: row.get("name"),
+                    pool_type: row.get("pool_type"),
+                    paused: row.get("paused"),
+                })
+            })
+            .collect()
+    }
+
     async fn list_work_pools(&self, pagination: Pagination) -> Result<Vec<WorkPool>> {
         let rows = sqlx::query(
             "SELECT id, name, pool_type, base_job_template_json, paused, created_at, updated_at FROM work_pools ORDER BY name ASC LIMIT ?1 OFFSET ?2",

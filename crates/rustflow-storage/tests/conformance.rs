@@ -105,6 +105,24 @@ async fn conformance_overview(storage: &dyn StorageBackend) {
             .unwrap();
     }
     let result = storage.overview().await.unwrap();
+    let page = Pagination::new(7, 50);
+    let listed = storage
+        .work_pools()
+        .list_work_pool_summaries(page)
+        .await
+        .unwrap();
+    assert_eq!(listed[0].name, "000-overview-50");
+    assert_eq!(
+        listed,
+        storage
+            .work_pools()
+            .list_work_pools(page)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(rustflow_storage::WorkPoolSummary::from)
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         result.enabled_automation_count,
         initial.enabled_automation_count + 101

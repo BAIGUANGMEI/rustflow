@@ -1,8 +1,28 @@
 //! Small workbench snapshot. Never load job templates, worker metadata, or action payloads.
-use rustflow_core::{Pagination, Result, RustflowError, WorkPoolId};
+use rustflow_core::{Pagination, Result, RustflowError, WorkPool, WorkPoolId};
 use serde::Serialize;
 
 use crate::StorageBackend;
+
+/// Routing information for selectors that do not need job templates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkPoolSummary {
+    pub id: WorkPoolId,
+    pub name: String,
+    pub pool_type: String,
+    pub paused: bool,
+}
+
+impl From<WorkPool> for WorkPoolSummary {
+    fn from(pool: WorkPool) -> Self {
+        Self {
+            id: pool.id,
+            name: pool.name,
+            pool_type: pool.pool_type,
+            paused: pool.paused,
+        }
+    }
+}
 
 /// Counts across the entire backend, independent of the preview page.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -101,7 +121,7 @@ pub(crate) async fn from_repositories(
     };
     let mut page = Pagination::new(100, 0);
     loop {
-        let pools = storage.work_pools().list_work_pools(page).await?;
+        let pools = storage.work_pools().list_work_pool_summaries(page).await?;
         let count = pools.len() as u32;
         result.work_pool_count += i64::from(count);
         for pool in pools {

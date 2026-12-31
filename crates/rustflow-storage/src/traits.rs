@@ -131,6 +131,19 @@ pub trait WorkPoolRepo: Send + Sync {
 
     /// Lists work pools ordered by `name`.
     async fn list_work_pools(&self, pagination: Pagination) -> Result<Vec<WorkPool>>;
+
+    /// Lists the same page without job templates or timestamps.
+    async fn list_work_pool_summaries(
+        &self,
+        pagination: Pagination,
+    ) -> Result<Vec<crate::WorkPoolSummary>> {
+        Ok(self
+            .list_work_pools(pagination)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
 }
 
 /// Priority/concurrency-limited work queue persistence scoped to a work pool.

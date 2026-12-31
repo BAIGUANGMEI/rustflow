@@ -107,6 +107,30 @@ impl WorkPoolRepo for PostgresStorage {
         Ok(row.as_ref().map(row_to_work_pool))
     }
 
+    async fn list_work_pool_summaries(
+        &self,
+        pagination: Pagination,
+    ) -> Result<Vec<crate::WorkPoolSummary>> {
+        let rows = sqlx::query(
+            "SELECT id, name, pool_type, paused FROM work_pools ORDER BY name ASC LIMIT $1 OFFSET $2",
+        )
+        .bind(i64::from(pagination.limit))
+        .bind(i64::from(pagination.offset))
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| crate::WorkPoolSummary {
+                id: WorkPoolId::from_uuid(row.get::<Uuid, _>("id")),
+                name: row.get("name"),
+                pool_type: row.get("pool_type"),
+                paused: row.get("paused"),
+            })
+            .collect())
+    }
+
     async fn list_work_pools(&self, pagination: Pagination) -> Result<Vec<WorkPool>> {
         let rows = sqlx::query(
             "SELECT id, name, pool_type, base_job_template, paused, created_at, updated_at FROM work_pools ORDER BY name ASC LIMIT $1 OFFSET $2",

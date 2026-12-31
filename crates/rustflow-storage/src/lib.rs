@@ -18,7 +18,7 @@ pub mod traits;
 
 pub use collision::{DeploymentRunPlan, ScheduledTrigger, SupersededRun, plan_deployment_run};
 pub use factory::open_storage;
-pub use overview::{Overview, WorkPoolHealth};
+pub use overview::{Overview, WorkPoolHealth, WorkPoolSummary};
 pub use postgres::PostgresStorage;
 pub use sqlite::SqliteStorage;
 pub use traits::{
