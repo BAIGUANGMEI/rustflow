@@ -1608,6 +1608,39 @@ async fn conformance_logs_batch_and_task_cache_lookup(backend: Arc<dyn StorageBa
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[1].message, "second");
     assert_eq!(rows[3].message, "after reconnect");
+
+    // A bad last row must roll back all prior chunks, even when the caller
+    // supplied a mix of nullable IDs and repeated entries.
+    let mut bulk: Vec<_> = (0..257)
+        .map(|i| LogEntry {
+            id: Uuid::now_v7(),
+            task_run_id: (i % 2 == 0).then_some(done_task.id),
+            message: format!("'quoted', 雪 🚀 {i}"),
+            timestamp: base_ts + Duration::milliseconds(100 + i),
+            ..entries[0].clone()
+        })
+        .collect();
+    bulk.push(LogEntry {
+        id: Uuid::now_v7(),
+        flow_run_id: Some(FlowRunId::new()),
+        ..bulk[0].clone()
+    });
+    assert!(logs.insert_logs_batch(&bulk).await.is_err());
+    bulk.pop();
+    bulk.push(LogEntry {
+        message: "later duplicate".into(),
+        ..bulk[0].clone()
+    });
+    let ids = logs.insert_logs_returning_ids(&bulk).await.unwrap();
+    assert_eq!(ids, bulk.iter().map(|entry| entry.id).collect());
+    let rows = logs
+        .list_logs_by_flow_run(flow_run.id, Pagination::new(3, 4))
+        .await
+        .unwrap();
+    assert_eq!(rows[0].message, bulk[0].message);
+    assert_eq!(rows[0].task_run_id, Some(done_task.id));
+    assert_eq!(rows[1].task_run_id, None);
+    assert_eq!(rows[2].message, bulk[2].message);
 }
 
 async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageBackend>) {

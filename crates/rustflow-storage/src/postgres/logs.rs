@@ -40,34 +40,46 @@ impl LogRepo for PostgresStorage {
             return Ok(HashSet::new());
         }
 
-        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
-        let mut inserted = HashSet::with_capacity(entries.len());
-
+        // One prepared statement for every batch size. Binding typed arrays
+        // keeps nullable IDs aligned and avoids a round-trip per log entry.
+        let mut ids = Vec::with_capacity(entries.len());
+        let mut flows = Vec::with_capacity(entries.len());
+        let mut tasks = Vec::with_capacity(entries.len());
+        let mut levels = Vec::with_capacity(entries.len());
+        let mut messages = Vec::with_capacity(entries.len());
+        let mut loggers = Vec::with_capacity(entries.len());
+        let mut timestamps = Vec::with_capacity(entries.len());
         for entry in entries {
-            let result = sqlx::query(
-                r#"
-                INSERT INTO logs (id, flow_run_id, task_run_id, level, message, logger_name, timestamp)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
-                ON CONFLICT (id) DO NOTHING
-                "#,
-            )
-            .bind(entry.id)
-            .bind(entry.flow_run_id.map(|id| id.into_uuid()))
-            .bind(entry.task_run_id.map(|id| id.into_uuid()))
-            .bind(&entry.level)
-            .bind(&entry.message)
-            .bind(&entry.logger_name)
-            .bind(truncate_micros(entry.timestamp))
-            .execute(&mut *tx)
-            .await
-            .map_err(map_pg_err)?;
-            if result.rows_affected() == 1 {
-                inserted.insert(entry.id);
-            }
+            ids.push(entry.id);
+            flows.push(entry.flow_run_id.map(FlowRunId::into_uuid));
+            tasks.push(entry.task_run_id.map(TaskRunId::into_uuid));
+            levels.push(entry.level.as_str());
+            messages.push(entry.message.as_str());
+            loggers.push(entry.logger_name.as_str());
+            timestamps.push(truncate_micros(entry.timestamp));
         }
-
-        tx.commit().await.map_err(map_pg_err)?;
-        Ok(inserted)
+        let inserted = sqlx::query_scalar::<_, Uuid>(
+            r#"
+            INSERT INTO logs (id, flow_run_id, task_run_id, level, message, logger_name, timestamp)
+            SELECT * FROM UNNEST(
+                $1::uuid[], $2::uuid[], $3::uuid[], $4::text[],
+                $5::text[], $6::text[], $7::timestamptz[]
+            )
+            ON CONFLICT (id) DO NOTHING
+            RETURNING id
+            "#,
+        )
+        .bind(ids)
+        .bind(flows)
+        .bind(tasks)
+        .bind(levels)
+        .bind(messages)
+        .bind(loggers)
+        .bind(timestamps)
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+        Ok(inserted.into_iter().collect())
     }
 
     async fn list_logs_by_flow_run(
