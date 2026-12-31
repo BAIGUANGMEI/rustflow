@@ -148,15 +148,16 @@ impl SchedulerService {
                     }
                     CollisionStrategy::CancelOld => {
                         let to_cancel = (non_cancelling.len() as i64 + 1 - limit).max(0) as usize;
-                        for old_run in non_cancelling.into_iter().take(to_cancel) {
+                        // Lookahead can create a later slot first. Protected newer
+                        // runs must not consume any of the cancellation budget.
+                        let eligible = non_cancelling.into_iter().filter(|old_run| {
                             let old_ts = old_run.scheduled_start_time.unwrap_or(old_run.created_at);
-                            if old_ts > ts
+                            old_ts < ts
                                 || (old_ts == ts
                                     && triggering_run_created_at
-                                        .is_some_and(|c| old_run.created_at > c))
-                            {
-                                continue;
-                            }
+                                        .is_none_or(|c| old_run.created_at <= c))
+                        });
+                        for old_run in eligible.take(to_cancel) {
                             let reason =
                                 "superseded by newer scheduled run (collision_strategy=cancel_old)"
                                     .to_string();
@@ -1592,6 +1593,59 @@ mod tests {
             );
             assert_eq!(notified.load(std::sync::atomic::Ordering::SeqCst), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn cancel_old_skips_protected_runs_before_selecting_victims() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("ns", "out-of-order"))
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                concurrency_limit: Some(2),
+                collision_strategy: CollisionStrategy::CancelOld,
+                ..UpsertDeployment::new(flow.id, "out-of-order")
+            })
+            .await
+            .unwrap();
+        // Lookahead can create a newer scheduled slot before an older catch-up run.
+        let ts = now_utc() - Duration::minutes(5);
+        let mut ids = Vec::new();
+        for offset in [1, -1] {
+            let mut state = RunState::running();
+            state.scheduled_time = Some(ts + Duration::seconds(offset));
+            let mut cmd = CreateFlowRun::new(flow.id, format!("active-{offset}"), state);
+            cmd.deployment_id = Some(dep.id);
+            ids.push(storage.flow_runs().create_flow_run(cmd).await.unwrap().id);
+        }
+        let scheduler = SchedulerService::new(storage.clone(), SchedulerConfig::default());
+        let state = scheduler
+            .apply_collision_strategy(&dep, ts, None)
+            .await
+            .unwrap();
+        assert_eq!(state.state_type, StateType::Scheduled);
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(ids[0])
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Running
+        );
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(ids[1])
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Cancelling
+        );
     }
 
     #[tokio::test]
