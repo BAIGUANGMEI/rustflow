@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Folder, GitBranch, Globe, HardDriveDownload, Plus, Trash2 } from 'lucide-react';
 import type { BlockDocument, PullStep } from '../../types/api';
 import { useI18n } from '../../i18n';
@@ -62,7 +62,7 @@ export function PullStepsBuilder({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jsonErr]);
 
-  const blockNames = blocks.map((b) => `${b.block_type_slug}/${b.name}`);
+  const blockList = useId();
 
   const updateStep = (idx: number, patch: Partial<PullStep>) => {
     onChange(steps.map((s, i) => (i === idx ? ({ ...s, ...patch } as PullStep) : s)));
@@ -244,10 +244,11 @@ export function PullStepsBuilder({
                     <div>
                       <label className="text-[11px] text-[var(--text-muted)]">{t('pull.credentialsBlock')}</label>
                       <input
-                        list="rf-block-refs"
+                        list={`${blockList}-secret-credential`}
+                        aria-label={t('pull.credentialsBlock')}
                         className="rf-input font-mono-code"
                         value={step.credentials_block ?? ''}
-                        placeholder="secret-credential/git-token"
+                        placeholder="git-token"
                         onChange={(e) => updateStep(idx, { credentials_block: e.target.value || null })}
                       />
                     </div>
@@ -277,20 +278,22 @@ export function PullStepsBuilder({
                     <div>
                       <label className="text-[11px] text-[var(--text-muted)]">{t('pull.s3Block')}</label>
                       <input
-                        list="rf-block-refs"
+                        list={`${blockList}-s3-bucket`}
+                        aria-label={t('pull.s3Block')}
                         className="rf-input font-mono-code"
                         value={step.s3_bucket_block ?? ''}
-                        placeholder="s3-bucket/flows"
+                        placeholder="flows"
                         onChange={(e) => updateStep(idx, { s3_bucket_block: e.target.value || null })}
                       />
                     </div>
                     <div>
                       <label className="text-[11px] text-[var(--text-muted)]">{t('pull.credentialsBlock')}</label>
                       <input
-                        list="rf-block-refs"
+                        list={`${blockList}-aws-credentials`}
+                        aria-label={t('pull.credentialsBlock')}
                         className="rf-input font-mono-code"
                         value={step.credentials_block ?? ''}
-                        placeholder="secret-credential/aws"
+                        placeholder="aws"
                         onChange={(e) => updateStep(idx, { credentials_block: e.target.value || null })}
                       />
                     </div>
@@ -320,10 +323,11 @@ export function PullStepsBuilder({
                     <div>
                       <label className="text-[11px] text-[var(--text-muted)]">{t('pull.credentialsBlock')}</label>
                       <input
-                        list="rf-block-refs"
+                        list={`${blockList}-secret-credential`}
+                        aria-label={t('pull.credentialsBlock')}
                         className="rf-input font-mono-code"
                         value={step.credentials_block ?? ''}
-                        placeholder="optional bearer block"
+                        placeholder="archive-token"
                         onChange={(e) => updateStep(idx, { credentials_block: e.target.value || null })}
                       />
                     </div>
@@ -347,13 +351,13 @@ export function PullStepsBuilder({
         </div>
       )}
 
-      {blockNames.length > 0 && (
-        <datalist id="rf-block-refs">
-          {blockNames.map((name) => (
-            <option key={name} value={name} />
+      {['secret-credential', 's3-bucket', 'aws-credentials'].map((slug) => (
+        <datalist key={slug} id={`${blockList}-${slug}`}>
+          {blocks.filter((block) => block.block_type_slug === slug).map((block) => (
+            <option key={block.id} value={block.name} />
           ))}
         </datalist>
-      )}
+      ))}
     </div>
   );
 }

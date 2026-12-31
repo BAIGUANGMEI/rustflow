@@ -81,6 +81,35 @@ function mockJsonFetch(routes: Record<string, unknown>) {
 }
 
 describe('WebUI interactive components', () => {
+  it('PullStepsBuilder suggests the exact block names used by each Python loader', () => {
+    const blocks = ['secret-credential', 's3-bucket', 'aws-credentials', 'postgres-connector'].map((slug, i) => ({
+      id: String(i), block_type_slug: slug, name: `team/token-${i}`, data: {}, description: null,
+      created_at: '', updated_at: '',
+    }));
+    function Harness() {
+      const [steps, setSteps] = React.useState<PullStep[]>([
+        { kind: 'git_clone', repository: 'repo' }, { kind: 's3_pull', prefix: '' },
+        { kind: 'http_archive', url: 'https://example.org/code.zip' },
+      ]);
+      return <PullStepsBuilder steps={steps} onChange={setSteps} blocks={blocks} />;
+    }
+    withProviders(<Harness />);
+    const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[list]'));
+    expect(inputs).toHaveLength(4);
+    for (const [index, name] of ['team/token-0', 'team/token-1', 'team/token-2', 'team/token-0'].entries()) {
+      const options = inputs[index].list!.options;
+      expect(Array.from(options, (option) => option.value)).toEqual([name]);
+      fireEvent.change(inputs[index], { target: { value: name } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Raw JSON' }));
+    const raw = (screen.getByLabelText('Pull steps JSON') as HTMLTextAreaElement).value;
+    expect(JSON.parse(raw)).toMatchObject([
+      { credentials_block: 'team/token-0' },
+      { s3_bucket_block: 'team/token-1', credentials_block: 'team/token-2' },
+      { credentials_block: 'team/token-0' },
+    ]);
+  });
+
   it('PullStepsBuilder adds steps, reorders them, and syncs Raw JSON', () => {
     const fetchSpy = mockJsonFetch({});
     function Harness() {
