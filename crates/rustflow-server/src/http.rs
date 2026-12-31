@@ -729,7 +729,6 @@ async fn list_flow_run_logs(
     Path(id): Path<String>,
     Query(q): Query<http_m7::LogsQuery>,
 ) -> Response {
-    let coord = state.coordinator;
     let flow_run_id = match FlowRunId::from_str(&id) {
         Ok(id) => id,
         Err(err) => {
@@ -738,31 +737,7 @@ async fn list_flow_run_logs(
             )));
         }
     };
-    let task_run_id = match q.task_run_id {
-        Some(raw) if !raw.trim().is_empty() => match rustflow_core::TaskRunId::from_str(&raw) {
-            Ok(id) => Some(id),
-            Err(err) => {
-                return error_response(RustflowError::InvalidInput(format!(
-                    "invalid task_run_id: {err}"
-                )));
-            }
-        },
-        _ => None,
-    };
-    let filter = rustflow_core::LogFilter {
-        flow_run_id: Some(flow_run_id),
-        task_run_id,
-        level: http_m7::normalize_log_level_filter(q.level),
-        search: q.q,
-        since: q.since,
-        until: q.until,
-    };
-    let pagination = Pagination::new(q.limit.unwrap_or(200), q.offset.unwrap_or(0));
-
-    match coord.storage().logs().query_logs(&filter, pagination).await {
-        Ok(logs) => (StatusCode::OK, Json(json!({ "logs": logs }))).into_response(),
-        Err(err) => error_response(err),
-    }
+    http_m7::query_filtered_logs(state, q, Some(flow_run_id)).await
 }
 
 async fn cancel_flow_run(

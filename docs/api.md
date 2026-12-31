@@ -135,7 +135,7 @@ Role matrix: `viewer` (read-only), `operator` (read + operational writes), `admi
 | --- | --- | --- |
 | `GET /api/v1/logs` | `?flow_run_id&task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
 | `POST /api/v1/logs` | Single log item or `{ "logs": LogItem[] }` | `201 { "accepted": number }` |
-| `GET /api/v1/logs/stream` | `?flow_run_id&task_run_id&level&q` | `200 text/event-stream` (`LogEntry` JSON events) |
+| `GET /api/v1/logs/stream` | `?flow_run_id&task_run_id&level&q&since&until` | `200 text/event-stream` (`LogEntry` JSON events) |
 
 ### Artifacts
 

@@ -188,14 +188,14 @@ fn build_openapi_spec() -> Value {
             "name": "level",
             "in": "query",
             "required": false,
-            "description": "Filter logs by level (e.g. DEBUG, INFO, WARN, ERROR).",
+            "description": "Filter by level, ignoring case. WARN and WARNING are aliases.",
             "schema": { "type": "string" }
         }),
         json!({
             "name": "q",
             "in": "query",
             "required": false,
-            "description": "Case-insensitive substring search across log messages.",
+            "description": "Literal substring in the message or logger name, ignoring ASCII case.",
             "schema": { "type": "string" }
         }),
         json!({
@@ -245,14 +245,14 @@ fn build_openapi_spec() -> Value {
             "name": "level",
             "in": "query",
             "required": false,
-            "description": "Filter logs by level (e.g. DEBUG, INFO, WARN, ERROR).",
+            "description": "Filter by level, ignoring case. WARN and WARNING are aliases.",
             "schema": { "type": "string" }
         }),
         json!({
             "name": "q",
             "in": "query",
             "required": false,
-            "description": "Case-insensitive substring search across log messages.",
+            "description": "Literal substring in the message or logger name, ignoring ASCII case.",
             "schema": { "type": "string" }
         }),
         json!({
@@ -1123,12 +1123,9 @@ fn build_paths(
                 "operationId": "streamLogs",
                 "tags": ["Logs"],
                 "summary": "Real-time SSE log stream",
-                "parameters": [
-                    { "name": "flow_run_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } },
-                    { "name": "task_run_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } },
-                    { "name": "level", "in": "query", "required": false, "schema": { "type": "string" } },
-                    { "name": "q", "in": "query", "required": false, "schema": { "type": "string" } }
-                ],
+                "parameters": global_logs_params.iter()
+                    .filter(|p| p["name"] != "limit" && p["name"] != "offset")
+                    .collect::<Vec<_>>(),
                 "responses": merge_responses(
                     json!({
                         "200": {

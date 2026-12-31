@@ -821,3 +821,66 @@ async fn log_stream_replay_preserves_new_entries_and_publishes_each_id_once() {
     drop(observer);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn live_and_historical_filters_share_inclusive_microsecond_time_bounds() {
+    let srv = M7TestServer::start(|s| s).await;
+    let query =
+        "since=2030-04-01T01:02:03.001Z&until=2030-04-01T01:02:03.001Z&level=warning&q=ETL%25";
+    let stream = TcpStream::connect(srv.addr).await.unwrap();
+    let (mut sender, conn) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = Request::builder()
+        .uri(format!("/api/v1/logs/stream?{query}"))
+        .header(header::HOST, "127.0.0.1")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let mut response = sender.send_request(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let logs = [
+        ("too early", "2030-04-01T01:02:03.000999999Z", "etl%"),
+        ("too late", "2030-04-01T01:02:03.001001Z", "etl%"),
+        ("wrong logger", "2030-04-01T01:02:03.001Z", "etlX"),
+        ("in range", "2030-04-01T01:02:03.001000999Z", "etl%"),
+    ].map(|(message, timestamp, logger_name)| json!({
+        "level": "Warning", "logger_name": logger_name, "timestamp": timestamp, "message": message
+    }));
+    let (status, _) = srv
+        .http_req(
+            Method::POST,
+            "/api/v1/logs",
+            None,
+            None,
+            Some(json!({"logs": logs})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, history) = srv
+        .http_req(
+            Method::GET,
+            &format!("/api/v1/logs?{query}"),
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["logs"].as_array().unwrap().len(), 1);
+    assert_eq!(history["logs"][0]["message"], "in range");
+    let frame = tokio::time::timeout(Duration::from_secs(2), response.body_mut().frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap();
+    let first = std::str::from_utf8(&frame).unwrap().lines().next().unwrap();
+    let live: Value = serde_json::from_str(first.strip_prefix("data:").unwrap()).unwrap();
+    assert_eq!(live, history["logs"][0]);
+    drop(response);
+    drop(sender);
+    srv.stop().await;
+}

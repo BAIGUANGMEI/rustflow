@@ -16,7 +16,7 @@ use rustflow_core::{
     ApiKeyId, ArtifactFilter, ArtifactId, ArtifactKind, AuditLogFilter, BlockDocument, BlockType,
     CreateApiKeyRecord, CreateArtifact, FlowRunId, LogEntry, LogFilter, Pagination, Role,
     RustflowError, TaskRunId, UpsertBlockDocument, UpsertBlockType, UpsertWorkspace,
-    builtin_block_types, mask_block_data, now_utc, validate_parameters,
+    builtin_block_types, mask_block_data, now_utc, truncate_micros, validate_parameters,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,14 +31,14 @@ const LOG_SSE_BUFFER: usize = 256;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct LogsQuery {
-    pub(crate) flow_run_id: Option<String>,
-    pub(crate) task_run_id: Option<String>,
-    pub(crate) level: Option<String>,
-    pub(crate) q: Option<String>,
-    pub(crate) since: Option<DateTime<Utc>>,
-    pub(crate) until: Option<DateTime<Utc>>,
-    pub(crate) limit: Option<u32>,
-    pub(crate) offset: Option<u32>,
+    flow_run_id: Option<String>,
+    task_run_id: Option<String>,
+    level: Option<String>,
+    q: Option<String>,
+    since: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+    limit: Option<u32>,
+    offset: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,39 +163,49 @@ where
     }
 }
 
-pub(crate) fn normalize_log_level_filter(raw: Option<String>) -> Option<String> {
-    let s = raw?.trim().to_ascii_lowercase();
-    if s.is_empty() {
-        return None;
+fn normalized_text(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+impl LogsQuery {
+    fn into_filter(self, run_id: Option<FlowRunId>) -> Result<LogFilter, Response> {
+        let flow_run_id = match run_id {
+            Some(id) => Some(id),
+            None => parse_opt_id(self.flow_run_id, "flow_run_id")?,
+        };
+        let mut level = normalized_text(self.level);
+        if level.as_deref() == Some("warning") {
+            level = Some("warn".into());
+        }
+        Ok(LogFilter {
+            flow_run_id,
+            task_run_id: parse_opt_id(self.task_run_id, "task_run_id")?,
+            level,
+            search: normalized_text(self.q),
+            since: self.since.map(truncate_micros),
+            until: self.until.map(truncate_micros),
+        })
     }
-    Some(if s == "warning" {
-        "warn".to_string()
-    } else {
-        s
-    })
 }
 
 pub(crate) async fn query_logs(
     State(state): State<HttpState>,
     Query(q): Query<LogsQuery>,
 ) -> Response {
-    let flow_run_id = match parse_opt_id::<FlowRunId>(q.flow_run_id, "flow_run_id") {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let task_run_id = match parse_opt_id::<TaskRunId>(q.task_run_id, "task_run_id") {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let filter = LogFilter {
-        flow_run_id,
-        task_run_id,
-        level: normalize_log_level_filter(q.level),
-        search: q.q,
-        since: q.since,
-        until: q.until,
-    };
+    query_filtered_logs(state, q, None).await
+}
+
+pub(crate) async fn query_filtered_logs(
+    state: HttpState,
+    q: LogsQuery,
+    run_id: Option<FlowRunId>,
+) -> Response {
     let pagination = Pagination::new(q.limit.unwrap_or(200), q.offset.unwrap_or(0));
+    let filter = match q.into_filter(run_id) {
+        Ok(filter) => filter,
+        Err(response) => return response,
+    };
     match state
         .coordinator
         .storage()
@@ -239,7 +249,7 @@ pub(crate) async fn ingest_logs(
             level: item.level,
             message: item.message,
             logger_name: item.logger_name,
-            timestamp: item.timestamp.unwrap_or_else(now_utc),
+            timestamp: item.timestamp.map_or_else(now_utc, truncate_micros),
         });
     }
     match state
@@ -259,23 +269,38 @@ pub(crate) async fn ingest_logs(
     }
 }
 
+fn matches_live_log(filter: &LogFilter, entry: &LogEntry) -> bool {
+    if filter
+        .flow_run_id
+        .is_some_and(|id| entry.flow_run_id != Some(id))
+        || filter
+            .task_run_id
+            .is_some_and(|id| entry.task_run_id != Some(id))
+        || filter.since.is_some_and(|since| entry.timestamp < since)
+        || filter.until.is_some_and(|until| entry.timestamp > until)
+    {
+        return false;
+    }
+    if let Some(level) = filter.level.as_deref()
+        && !entry.level.eq_ignore_ascii_case(level)
+        && !(level == "warn" && entry.level.eq_ignore_ascii_case("warning"))
+    {
+        return false;
+    }
+    filter.search.as_ref().is_none_or(|needle| {
+        entry.message.to_ascii_lowercase().contains(needle)
+            || entry.logger_name.to_ascii_lowercase().contains(needle)
+    })
+}
+
 pub(crate) async fn stream_logs_sse(
     State(state): State<HttpState>,
     Query(q): Query<LogsQuery>,
 ) -> Response {
-    let flow_run_id = match parse_opt_id::<FlowRunId>(q.flow_run_id, "flow_run_id") {
-        Ok(v) => v,
-        Err(resp) => return resp,
+    let filter = match q.into_filter(None) {
+        Ok(filter) => filter,
+        Err(response) => return response,
     };
-    let task_run_id = match parse_opt_id::<TaskRunId>(q.task_run_id, "task_run_id") {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let level_filter = normalize_log_level_filter(q.level);
-    let search_filter =
-        q.q.map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty());
-
     let mut rx = state.log_hub.subscribe();
     let shutdown = state.shutdown.clone();
     let (tx, out_rx) = mpsc::channel::<Result<SseEvent, Infallible>>(LOG_SSE_BUFFER);
@@ -291,23 +316,7 @@ pub(crate) async fn stream_logs_sse(
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
-                    if let Some(fr) = flow_run_id && entry.flow_run_id != Some(fr) {
-                        continue;
-                    }
-                    if let Some(tr) = task_run_id && entry.task_run_id != Some(tr) {
-                        continue;
-                    }
-                    if let Some(ref lvl) = level_filter {
-                        let entry_lvl = entry.level.to_ascii_lowercase();
-                        let normalized_entry = if entry_lvl == "warning" { "warn" } else { entry_lvl.as_str() };
-                        if normalized_entry != lvl.as_str() {
-                            continue;
-                        }
-                    }
-                    if let Some(ref needle) = search_filter
-                        && !entry.message.to_ascii_lowercase().contains(needle)
-                        && !entry.logger_name.to_ascii_lowercase().contains(needle)
-                    {
+                    if !matches_live_log(&filter, &entry) {
                         continue;
                     }
                     let Ok(data) = serde_json::to_string(&entry) else {
