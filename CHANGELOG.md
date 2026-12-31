@@ -2,6 +2,21 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.1.3] - 2026-12-31
+
+### Python task execution
+- Flows wait for submitted dependency chains and capture task logs through shutdown, including on failure. A failed or cancelled dependency now settles deep graphs without recursive callbacks.
+- Async cancellation waits for in-flight native state changes, releases leases and settles the run. Both sync and async tasks observe server cancellation while waiting for retries or concurrency slots.
+- Both `@task` and `@flow` work with or without parentheses. Served flows use the workspace selected by the runtime. Release checks now exercise a mixed sync and async task chain with one worker on each platform.
+
+### Results and deployment parameters
+- Missing or malformed cached results return a `CachedResult` reference. Valid JSON nulls and the string `"DELAY"` round-trip as ordinary values.
+- S3 reads respect the configured bucket and prefix, handle encoded object keys and close the response stream.
+- Invalid retry and concurrency settings fail at task definition. Parameters without a Python default are required even when they accept null.
+
+### Upgrade notes
+No new migrations since v0.1.2. Update the Python wheel, restart workers and refresh deployed schemas with `.deploy()` or `.serve()`. For a nullable argument that callers may omit, declare a default such as `label: str | None = None`.
+
 ## [0.1.2] - 2026-12-31
 
 ### Reliable retries and automation
