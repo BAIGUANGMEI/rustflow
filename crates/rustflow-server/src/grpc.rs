@@ -603,7 +603,12 @@ impl OrchestrationService for OrchestrationGrpcService {
 
         loop {
             let next_msg = tokio::select! {
-                () = shutdown.cancelled() => break,
+                () = shutdown.cancelled() => {
+                    // A normal response tells clients that the entire stream
+                    // arrived. Flush our prefix and let them replay stable IDs.
+                    self.flush_logs(&mut buffer).await?;
+                    return Err(Status::unavailable("shutdown interrupted the log stream"));
+                }
                 res = stream.message() => res,
             };
             let msg = match next_msg {

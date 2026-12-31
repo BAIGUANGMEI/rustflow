@@ -124,3 +124,42 @@ async fn a_dropped_session_drains_queued_logs_even_with_an_outstanding_sender() 
     assert_eq!(last.message, "final line");
     drop(sender);
 }
+
+#[tokio::test]
+async fn shutdown_does_not_acknowledge_an_unfinished_log_stream_as_complete() {
+    use rustflow_proto::v1::{
+        LogEntryMessage, orchestration_service_client::OrchestrationServiceClient,
+    };
+    let mut server = LogServer::start(false).await;
+    let mut client = OrchestrationServiceClient::connect(server.url.clone())
+        .await
+        .unwrap();
+    let prefix = tokio_stream::iter((0..128).map(|n| LogEntryMessage {
+        id: uuid::Uuid::now_v7().to_string(),
+        message: format!("before shutdown {n}"),
+        ..Default::default()
+    }));
+    // Keep the client stream open even after the first storage batch commits.
+    let stream = futures_util::StreamExt::chain(prefix, futures_util::stream::pending());
+    let rpc = client.stream_logs(stream);
+    let interrupt = async {
+        assert_eq!(
+            server.live.recv().await.unwrap().message,
+            "before shutdown 0"
+        );
+        server.shutdown.cancel();
+    };
+    let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(rpc, interrupt)
+    })
+    .await
+    .expect("log RPC did not terminate");
+    assert_eq!(response.unwrap_err().code(), tonic::Code::Unavailable);
+    let stored = server
+        .storage
+        .logs()
+        .query_logs(&LogFilter::default(), Pagination::new(200, 0))
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 128);
+}
