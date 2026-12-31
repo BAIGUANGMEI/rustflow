@@ -215,29 +215,8 @@ impl ApiAuth {
         self.authenticate_credentials(basic_hit, token).await
     }
 
-    pub(crate) async fn record_audit(
-        &self,
-        actor: String,
-        role: String,
-        workspace: String,
-        method: String,
-        path: String,
-        status: StatusCode,
-        detail: Option<String>,
-    ) {
-        write_audit_best_effort(
-            self.storage.as_ref(),
-            AuditEvent {
-                actor,
-                role,
-                workspace,
-                method,
-                path,
-                status,
-                detail,
-            },
-        )
-        .await;
+    pub(crate) async fn record_audit(&self, event: AuditEvent) {
+        write_audit_best_effort(self.storage.as_ref(), event).await;
     }
 
     /// Synchronously verifies a token against static & scoped keys (used by unit tests & gRPC).
@@ -474,14 +453,14 @@ fn should_audit(method: &Method, path: &str, status: StatusCode) -> bool {
         || !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
-struct AuditEvent {
-    actor: String,
-    role: String,
-    workspace: String,
-    method: String,
-    path: String,
-    status: StatusCode,
-    detail: Option<String>,
+pub(crate) struct AuditEvent {
+    pub(crate) actor: String,
+    pub(crate) role: String,
+    pub(crate) workspace: String,
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) status: StatusCode,
+    pub(crate) detail: Option<String>,
 }
 
 async fn write_audit_best_effort(storage: Option<&Arc<dyn StorageBackend>>, event: AuditEvent) {
@@ -929,10 +908,6 @@ mod tests {
             b"what do ya want for nothing?",
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         ));
-        assert!(!verify_hmac_sha256_hex(
-            b"Jefe",
-            b"tampered",
-            expected
-        ));
+        assert!(!verify_hmac_sha256_hex(b"Jefe", b"tampered", expected));
     }
 }

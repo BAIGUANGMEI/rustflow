@@ -1696,15 +1696,15 @@ async fn receive_webhook(
         if !sig_ok && !token_ok {
             state
                 .auth
-                .record_audit(
-                    "webhook-caller".to_string(),
-                    "none".to_string(),
-                    "default".to_string(),
-                    "POST".to_string(),
-                    req_path,
-                    StatusCode::UNAUTHORIZED,
-                    Some("missing or invalid webhook signature/token".to_string()),
-                )
+                .record_audit(crate::auth::AuditEvent {
+                    actor: "webhook-caller".to_string(),
+                    role: "none".to_string(),
+                    workspace: "default".to_string(),
+                    method: "POST".to_string(),
+                    path: req_path,
+                    status: StatusCode::UNAUTHORIZED,
+                    detail: Some("missing or invalid webhook signature/token".to_string()),
+                })
                 .await;
             return (
                 StatusCode::UNAUTHORIZED,
@@ -1718,15 +1718,15 @@ async fn receive_webhook(
                 let Some(principal) = state.auth.authenticate_http_headers(&headers).await else {
                     state
                         .auth
-                        .record_audit(
-                            "unauthenticated".to_string(),
-                            "none".to_string(),
-                            "default".to_string(),
-                            "POST".to_string(),
-                            req_path,
-                            StatusCode::UNAUTHORIZED,
-                            Some("missing or invalid webhook credentials".to_string()),
-                        )
+                        .record_audit(crate::auth::AuditEvent {
+                            actor: "unauthenticated".to_string(),
+                            role: "none".to_string(),
+                            workspace: "default".to_string(),
+                            method: "POST".to_string(),
+                            path: req_path,
+                            status: StatusCode::UNAUTHORIZED,
+                            detail: Some("missing or invalid webhook credentials".to_string()),
+                        })
                         .await;
                     return (
                         StatusCode::UNAUTHORIZED,
@@ -1738,15 +1738,15 @@ async fn receive_webhook(
                     let msg = "forbidden: webhook ingestion requires operator or admin role";
                     state
                         .auth
-                        .record_audit(
-                            principal.actor,
-                            principal.role.as_str().to_string(),
-                            "default".to_string(),
-                            "POST".to_string(),
-                            req_path,
-                            StatusCode::FORBIDDEN,
-                            Some(msg.to_string()),
-                        )
+                        .record_audit(crate::auth::AuditEvent {
+                            actor: principal.actor,
+                            role: principal.role.as_str().to_string(),
+                            workspace: "default".to_string(),
+                            method: "POST".to_string(),
+                            path: req_path,
+                            status: StatusCode::FORBIDDEN,
+                            detail: Some(msg.to_string()),
+                        })
                         .await;
                     return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
                 }
