@@ -449,7 +449,7 @@ def _register_deployment(
         "POST",
         f"{endpoint}/api/v1/flows",
         token,
-        body={"namespace": namespace, "name": flow_name, "labels": {}},
+        body={"namespace": namespace, "name": flow_name},
         workspace=workspace,
     )
     flow_id = flow_resp["flow"]["id"]

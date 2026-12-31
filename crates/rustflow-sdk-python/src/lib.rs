@@ -108,7 +108,7 @@ impl NativeFlowSession {
                         client.get_flow_run(id).await?
                     } else {
                         let flow = client
-                            .upsert_flow(&namespace, &flow_name, serde_json::json!({}))
+                            .get_or_create_flow(&namespace, &flow_name)
                             .await?;
                         client
                             .create_flow_run(v1::CreateFlowRunRequest {
