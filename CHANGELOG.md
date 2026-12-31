@@ -2,6 +2,22 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.2.4] - 2026-12-31
+
+### Schedule correctness
+- SQLite and PostgreSQL validate every effective rule before activating a deployment. Invalid updates leave the saved version intact. Keep an unfinished schedule paused until it is ready.
+- `POST /api/v1/schedules/preview` accepts an optional RFC 3339 `default_anchor`. Send an existing deployment's `created_at` to preserve the original phase and expiry. Explicit interval anchors and RRULE start dates take precedence.
+- The workbench preserves multiline RRULEs, cancels obsolete previews and rejects blank rows and fractional intervals. Remove a row explicitly to clear its schedule.
+
+### Upcoming runs and catch-up
+- Upcoming runs now include older active deployments beyond the first 500 records. The server retains only the earliest requested slots, merging coincident rules per deployment.
+- Interval and plain UTC or fixed `Etc/` RRULE calculations seek directly into the requested window. Simple local recurrences with steps of at least one minute and no `COUNT` can skip old periods while retaining the library's clock-change behavior.
+- Complex RRULEs, sub-minute local rules and local rules with a count still use a bounded scan. Reaching 50,000 steps can cause evaluation to fail even when the syntax is valid.
+
+### Upgrade
+- Upgrade servers first and refresh the workbench. Review existing schedules with errors before reactivating them. No new database migration since v0.2.3.
+- Rust consumers can keep using `rustflow_services::schedule`. Include the new `rustflow-schedule` crate when copying a workspace or packaging a source build.
+
 ## [0.2.3] - 2026-12-31
 
 ### Flow registration
