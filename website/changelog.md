@@ -8,6 +8,8 @@ All notable changes to `rustflow` are documented here (matching repository `CHAN
 - Process and Docker workers preserve long lines, blank lines and UTF-8 characters across read boundaries. Oversized lines are split into fragments of at most 64 KiB. Each stream has a separate 4 KiB diagnostic tail. Live forwarding remains best effort when the queue is full.
 - A child that inherits open pipes no longer delays a completed process indefinitely. Output collection allows 500 ms after process exit or 2 seconds after Docker exit. The worker stops pending log forwarding after a 5-second flush budget. Windows uses cancellable pipes and Unix cancellation no longer requires an external `kill` command.
 - Docker skips startup if cancellation arrived during creation and force-removes the assigned container on cancellation. CI now exercises the real Docker daemon.
+- Docker connects to stdout and stderr before starting the container to avoid character corruption at `json-file` record boundaries. If attach is unavailable it falls back to the log API, which may already have replaced characters.
+- Shutdown interrupts a stalled registration or work stream handshake. After the drain deadline, an interrupted pre-launch request leaves an unstarted pending claim available for orphan recovery.
 - Kubernetes forwards up to 200 lines and 64 KiB of combined pod output after completion. Status polling and final logs are interruptible. Request timeouts bound retries and best-effort cleanup. The Kubernetes tests use a real client against an in-memory API.
 
 ### Upgrade
