@@ -26,9 +26,8 @@ fn row_to_work_queue(row: &SqliteRow) -> Result<WorkQueue> {
     })
 }
 
-#[async_trait]
-impl WorkQueueRepo for SqliteStorage {
-    async fn upsert_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue> {
+impl SqliteStorage {
+    async fn write_work_queue(&self, cmd: UpsertWorkQueue, overwrite: bool) -> Result<WorkQueue> {
         let name = cmd.name.trim();
         if name.is_empty() {
             return Err(RustflowError::InvalidInput(
@@ -61,6 +60,7 @@ impl WorkQueueRepo for SqliteStorage {
                 paused = excluded.paused,
                 description = excluded.description,
                 updated_at = excluded.updated_at
+            WHERE ?9
             RETURNING id, work_pool_id, name, priority, concurrency_limit, paused, description, created_at, updated_at
             "#,
         )
@@ -72,11 +72,34 @@ impl WorkQueueRepo for SqliteStorage {
         .bind(i64::from(cmd.paused))
         .bind(&cmd.description)
         .bind(now)
-        .fetch_one(self.write_pool())
+        .bind(overwrite)
+        .fetch_optional(self.write_pool())
         .await
         .map_err(map_sqlx_err)?;
 
-        row_to_work_queue(&row)
+        if let Some(row) = row {
+            return row_to_work_queue(&row);
+        }
+
+        // A conditional insert lost the race. Read the committed winner
+        // in a new statement without touching its settings or timestamp.
+        self.get_work_queue_by_name(cmd.work_pool_id, name)
+            .await?
+            .ok_or_else(|| RustflowError::NotFound {
+                entity: "work_queue",
+                id: format!("{}/{}", cmd.work_pool_id, name),
+            })
+    }
+}
+
+#[async_trait]
+impl WorkQueueRepo for SqliteStorage {
+    async fn upsert_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue> {
+        self.write_work_queue(cmd, true).await
+    }
+
+    async fn get_or_create_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue> {
+        self.write_work_queue(cmd, false).await
     }
 
     async fn get_work_queue(&self, id: WorkQueueId) -> Result<WorkQueue> {

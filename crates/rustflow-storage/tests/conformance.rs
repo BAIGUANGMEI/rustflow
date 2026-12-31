@@ -59,6 +59,75 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     concurrent_idempotent_inserts(backend.clone(), backend).await;
 }
 
+async fn concurrent_work_registration(left: &dyn StorageBackend, right: &dyn StorageBackend) {
+    let defaults = UpsertWorkPool::new("pool-race", "process");
+    let mut configured = UpsertWorkPool::new("pool-race", "docker");
+    configured.base_job_template = json!({"image":"owner:1"});
+    configured.paused = true;
+    let (first, second, owner) = tokio::join!(
+        left.work_pools().get_or_create_work_pool(defaults.clone()),
+        right.work_pools().get_or_create_work_pool(defaults.clone()),
+        left.work_pools().upsert_work_pool(configured),
+    );
+    let owner = owner.unwrap();
+    assert_eq!(first.unwrap().id, owner.id);
+    assert_eq!(second.unwrap().id, owner.id);
+    assert_eq!(
+        right
+            .work_pools()
+            .get_or_create_work_pool(defaults)
+            .await
+            .unwrap(),
+        owner
+    );
+    assert_eq!(
+        left.work_pools().get_work_pool(owner.id).await.unwrap(),
+        owner
+    );
+
+    let defaults = UpsertWorkQueue::new(owner.id, "priority");
+    let mut configured = defaults.clone();
+    configured.priority = 7;
+    configured.concurrency_limit = Some(3);
+    configured.paused = true;
+    configured.description = Some("managed by operator".into());
+    let (first, second, queue) = tokio::join!(
+        left.work_queues()
+            .get_or_create_work_queue(defaults.clone()),
+        right.work_queues().get_or_create_work_queue(defaults),
+        right.work_queues().upsert_work_queue(configured),
+    );
+    let queue = queue.unwrap();
+    assert_eq!(first.unwrap().id, queue.id);
+    assert_eq!(second.unwrap().id, queue.id);
+    let padded = UpsertWorkQueue::new(owner.id, " priority ");
+    assert_eq!(
+        left.work_queues()
+            .get_or_create_work_queue(padded)
+            .await
+            .unwrap(),
+        queue
+    );
+    assert_eq!(
+        right.work_queues().get_work_queue(queue.id).await.unwrap(),
+        queue
+    );
+
+    let other = left
+        .work_pools()
+        .get_or_create_work_pool(UpsertWorkPool::new("other-race", "process"))
+        .await
+        .unwrap();
+    let other_queue = left
+        .work_queues()
+        .get_or_create_work_queue(UpsertWorkQueue::new(other.id, "priority"))
+        .await
+        .unwrap();
+    assert_ne!(queue.id, other_queue.id);
+    assert_eq!(other_queue.work_pool_id, other.id);
+    assert!(!other_queue.paused);
+}
+
 async fn concurrent_idempotent_inserts(
     left: Arc<dyn StorageBackend>,
     right: Arc<dyn StorageBackend>,
@@ -77,6 +146,8 @@ async fn concurrent_idempotent_inserts(
     assert_eq!(second.unwrap().id, owner.id);
     assert_eq!(left.flows().get_flow(owner.id).await.unwrap(), owner);
     assert_eq!(owner.labels, labels);
+
+    concurrent_work_registration(left.as_ref(), right.as_ref()).await;
 
     let flow = left
         .flows()

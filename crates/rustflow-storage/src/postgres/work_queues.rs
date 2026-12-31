@@ -24,9 +24,8 @@ fn row_to_work_queue(row: &PgRow) -> WorkQueue {
     }
 }
 
-#[async_trait]
-impl WorkQueueRepo for PostgresStorage {
-    async fn upsert_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue> {
+impl PostgresStorage {
+    async fn write_work_queue(&self, cmd: UpsertWorkQueue, overwrite: bool) -> Result<WorkQueue> {
         let name = cmd.name.trim();
         if name.is_empty() {
             return Err(RustflowError::InvalidInput(
@@ -59,6 +58,7 @@ impl WorkQueueRepo for PostgresStorage {
                 paused = EXCLUDED.paused,
                 description = EXCLUDED.description,
                 updated_at = EXCLUDED.updated_at
+            WHERE $9
             RETURNING id, work_pool_id, name, priority, concurrency_limit, paused, description, created_at, updated_at
             "#,
         )
@@ -70,11 +70,34 @@ impl WorkQueueRepo for PostgresStorage {
         .bind(cmd.paused)
         .bind(&cmd.description)
         .bind(now)
-        .fetch_one(self.pool())
+        .bind(overwrite)
+        .fetch_optional(self.pool())
         .await
         .map_err(map_pg_err)?;
 
-        Ok(row_to_work_queue(&row))
+        if let Some(row) = row {
+            return Ok(row_to_work_queue(&row));
+        }
+
+        // A conditional insert lost the race. Read the committed winner
+        // in a new statement without touching its settings or timestamp.
+        self.get_work_queue_by_name(cmd.work_pool_id, name)
+            .await?
+            .ok_or_else(|| RustflowError::NotFound {
+                entity: "work_queue",
+                id: format!("{}/{}", cmd.work_pool_id, name),
+            })
+    }
+}
+
+#[async_trait]
+impl WorkQueueRepo for PostgresStorage {
+    async fn upsert_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue> {
+        self.write_work_queue(cmd, true).await
+    }
+
+    async fn get_or_create_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue> {
+        self.write_work_queue(cmd, false).await
     }
 
     async fn get_work_queue(&self, id: WorkQueueId) -> Result<WorkQueue> {

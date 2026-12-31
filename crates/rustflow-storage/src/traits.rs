@@ -108,6 +108,15 @@ pub trait WorkPoolRepo: Send + Sync {
     /// Inserts or updates a work pool keyed by `name`.
     async fn upsert_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool>;
 
+    /// Creates a missing pool without replacing a registered template or pause state.
+    /// Concurrent backends should override this fallback with a conflict-safe insert.
+    async fn get_or_create_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool> {
+        match self.get_work_pool_by_name(&cmd.name).await? {
+            Some(pool) => Ok(pool),
+            None => self.upsert_work_pool(cmd).await,
+        }
+    }
+
     /// Retrieves a work pool by its primary identifier.
     async fn get_work_pool(&self, id: WorkPoolId) -> Result<WorkPool>;
 
@@ -123,6 +132,18 @@ pub trait WorkPoolRepo: Send + Sync {
 pub trait WorkQueueRepo: Send + Sync {
     /// Creates or updates a work queue keyed by `(work_pool_id, name)`.
     async fn upsert_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue>;
+
+    /// Resolves a queue without resetting its settings. Concurrent backends
+    /// should override this fallback with a conflict-safe insert.
+    async fn get_or_create_work_queue(&self, cmd: UpsertWorkQueue) -> Result<WorkQueue> {
+        match self
+            .get_work_queue_by_name(cmd.work_pool_id, cmd.name.trim())
+            .await?
+        {
+            Some(queue) => Ok(queue),
+            None => self.upsert_work_queue(cmd).await,
+        }
+    }
 
     /// Retrieves a work queue by its primary identifier.
     async fn get_work_queue(&self, id: WorkQueueId) -> Result<WorkQueue>;

@@ -22,9 +22,8 @@ fn row_to_work_pool(row: &PgRow) -> WorkPool {
     }
 }
 
-#[async_trait]
-impl WorkPoolRepo for PostgresStorage {
-    async fn upsert_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool> {
+impl PostgresStorage {
+    async fn write_work_pool(&self, cmd: UpsertWorkPool, overwrite: bool) -> Result<WorkPool> {
         let now = now_utc();
         let id = WorkPoolId::new().into_uuid();
 
@@ -37,6 +36,7 @@ impl WorkPoolRepo for PostgresStorage {
                 base_job_template = EXCLUDED.base_job_template,
                 paused = EXCLUDED.paused,
                 updated_at = EXCLUDED.updated_at
+            WHERE $7
             RETURNING id, name, pool_type, base_job_template, paused, created_at, updated_at
             "#,
         )
@@ -46,11 +46,34 @@ impl WorkPoolRepo for PostgresStorage {
         .bind(&cmd.base_job_template)
         .bind(cmd.paused)
         .bind(now)
-        .fetch_one(self.pool())
+        .bind(overwrite)
+        .fetch_optional(self.pool())
         .await
         .map_err(map_pg_err)?;
 
-        Ok(row_to_work_pool(&row))
+        if let Some(row) = row {
+            return Ok(row_to_work_pool(&row));
+        }
+
+        // A conditional insert lost the race. Read the committed winner
+        // in a new statement without touching its settings or timestamp.
+        self.get_work_pool_by_name(&cmd.name)
+            .await?
+            .ok_or_else(|| RustflowError::NotFound {
+                entity: "work_pool",
+                id: cmd.name,
+            })
+    }
+}
+
+#[async_trait]
+impl WorkPoolRepo for PostgresStorage {
+    async fn upsert_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool> {
+        self.write_work_pool(cmd, true).await
+    }
+
+    async fn get_or_create_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool> {
+        self.write_work_pool(cmd, false).await
     }
 
     async fn get_work_pool(&self, id: WorkPoolId) -> Result<WorkPool> {

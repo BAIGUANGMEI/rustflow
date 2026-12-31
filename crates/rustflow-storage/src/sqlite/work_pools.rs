@@ -26,9 +26,8 @@ fn row_to_work_pool(row: &SqliteRow) -> Result<WorkPool> {
     })
 }
 
-#[async_trait]
-impl WorkPoolRepo for SqliteStorage {
-    async fn upsert_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool> {
+impl SqliteStorage {
+    async fn write_work_pool(&self, cmd: UpsertWorkPool, overwrite: bool) -> Result<WorkPool> {
         let now = encode_ts(now_utc());
         let id = encode_uuid(WorkPoolId::new().into_uuid());
         let template_json = encode_json(&cmd.base_job_template)?;
@@ -42,6 +41,7 @@ impl WorkPoolRepo for SqliteStorage {
                 base_job_template_json = excluded.base_job_template_json,
                 paused = excluded.paused,
                 updated_at = excluded.updated_at
+            WHERE ?7
             RETURNING id, name, pool_type, base_job_template_json, paused, created_at, updated_at
             "#,
         )
@@ -51,11 +51,34 @@ impl WorkPoolRepo for SqliteStorage {
         .bind(template_json)
         .bind(i64::from(cmd.paused))
         .bind(now)
-        .fetch_one(self.write_pool())
+        .bind(overwrite)
+        .fetch_optional(self.write_pool())
         .await
         .map_err(map_sqlx_err)?;
 
-        row_to_work_pool(&row)
+        if let Some(row) = row {
+            return row_to_work_pool(&row);
+        }
+
+        // A conditional insert lost the race. Read the committed winner
+        // in a new statement without touching its settings or timestamp.
+        self.get_work_pool_by_name(&cmd.name)
+            .await?
+            .ok_or_else(|| RustflowError::NotFound {
+                entity: "work_pool",
+                id: cmd.name,
+            })
+    }
+}
+
+#[async_trait]
+impl WorkPoolRepo for SqliteStorage {
+    async fn upsert_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool> {
+        self.write_work_pool(cmd, true).await
+    }
+
+    async fn get_or_create_work_pool(&self, cmd: UpsertWorkPool) -> Result<WorkPool> {
+        self.write_work_pool(cmd, false).await
     }
 
     async fn get_work_pool(&self, id: WorkPoolId) -> Result<WorkPool> {
