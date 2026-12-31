@@ -164,8 +164,7 @@ impl StorageBackend for SqliteStorage {
     }
 
     async fn migrate(&self) -> Result<()> {
-        SQLITE_MIGRATOR
-            .run(&self.write_pool)
+        crate::migrations::run(&self.write_pool, &SQLITE_MIGRATOR)
             .await
             .map_err(|err| RustflowError::Database(format!("sqlite migration failed: {err}")))
     }

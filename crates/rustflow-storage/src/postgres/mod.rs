@@ -104,8 +104,7 @@ impl StorageBackend for PostgresStorage {
     }
 
     async fn migrate(&self) -> Result<()> {
-        POSTGRES_MIGRATOR
-            .run(&self.pool)
+        crate::migrations::run(&self.pool, &POSTGRES_MIGRATOR)
             .await
             .map_err(|err| RustflowError::Database(format!("postgres migration failed: {err}")))
     }
