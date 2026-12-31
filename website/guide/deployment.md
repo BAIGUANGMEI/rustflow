@@ -120,7 +120,17 @@ rustflow worker start \
 }
 ```
 
-Ensure the worker's ServiceAccount has RBAC permissions for `batch/jobs` (`create`, `get`, `delete`, `list`) and `pods` / `pods/log` (`list`, `get`).
+In each target namespace, grant the worker ServiceAccount `create` and `delete` on `jobs` and `get` on `jobs/status` in the `batch` API group. For logs, it needs `list` on `pods` and `get` on `pods/log` in the core API group.
+
+### Worker output and shutdown
+
+Restart workers after upgrading the CLI. Process and Docker workers forward stdout and stderr as the job runs. They strip LF or CRLF and split long lines into UTF-8 fragments of at most 64 KiB. A saturated queue can drop fragments. The driver keeps the last 4 KiB per stream for diagnostics independently of the queue. Use a durable log sink if you need every line.
+
+- **Process** waits up to 500 ms for output after the direct child exits. Redirect stdout and stderr for any background processes that outlive it. Later output may be lost.
+- **Docker** waits up to 2 seconds for remaining output after container exit. Cancellation during creation skips startup once the container ID arrives. The worker requests forced removal using that ID.
+- **Kubernetes** fetches combined pod output after the Job finishes, up to 200 lines and 64 KiB. It allows 5 seconds for pod lookup and log retrieval. Success maps to INFO and failure to ERROR. A log timeout preserves the Job result. Create and status requests each allow 30 seconds. After three consecutive status errors the worker reports a failure and attempts cleanup. Deletion is best effort with a 10-second timeout. Check the cluster if cleanup fails.
+
+The worker gives queued log batches up to 5 seconds to finish sending before reporting the final infrastructure event.
 
 ## 4. Security, RBAC, Workspaces & Multi-Active Controls
 

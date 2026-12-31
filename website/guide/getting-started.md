@@ -38,7 +38,7 @@ Honor `Vary: Accept-Encoding` and pass through `ETag` and `If-None-Match`. The s
 
 - **19-Scenario Dual-Backend Conformance**: Verified on SQLite `:memory:` and SQLite file WAL (PostgreSQL 17 harness runs in CI or locally via `--ignored` with `RUSTFLOW_TEST_POSTGRES_URL`).
 - **Live Infrastructure Integration**: Passed against Redis 7 Streams, NATS 2 JetStream, Docker (`python:3.12-slim`), and PyO3 Python SDK E2E tests.
-- **Known Gaps**: `KubernetesDriver` is verified by compilation, template rendering, `build_job_manifest`, and status evaluation unit tests (not yet run against a live K8s cluster); HTTPS webhook delivery is verified for `rustls` config initialization, scheme validation, and local HTTP round-trips (not yet tested against a live trusted-certificate HTTPS receiver).
+- **Known Gaps**: `KubernetesDriver` tests cover manifests, status polling, cancellation, logs and cleanup using the real Kubernetes client with an in-memory API. Live cluster behavior remains unverified. Webhook tests cover `rustls` initialization, scheme validation and local HTTP requests. A live HTTPS receiver with a trusted certificate is still untested.
 
 ## Next Steps
 

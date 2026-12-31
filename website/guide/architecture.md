@@ -73,7 +73,7 @@ If the server cannot read a deployment after claiming a run, it returns the run 
 
 - **`ProcessDriver`**: local OS subprocess with bounded stdout/stderr tail capture and `kill_on_drop`.
 - **`DockerDriver`** (default feature `docker`): `bollard 0.22` ephemeral containers, `auto_remove=false` for reliable log collection, exit-code decoding, and forced cleanup.
-- **`KubernetesDriver`** (feature `kubernetes`): `kube 5.3` + `k8s-openapi 0.29` Batch v1 `Job` manifests with `backoff_limit = 0`, `restart_policy = "Never"`, RFC-1123 sanitized labels, pod log tailing, and background deletion cleanup.
+- **`KubernetesDriver`** (feature `kubernetes`): `kube 5.3` + `k8s-openapi 0.29` Batch v1 `Job` manifests with `backoff_limit = 0`, `restart_policy = "Never"`, RFC-1123 sanitized labels, post-completion pod logs (up to 200 lines and 64 KiB), and best-effort background deletion.
 
 ## Event Bus & Automation Engine
 

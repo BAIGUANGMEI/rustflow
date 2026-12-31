@@ -111,7 +111,17 @@ rustflow worker start \
   --api-url http://rustflow-server:4200
 ```
 
-请确保 Worker 使用的 ServiceAccount 拥有 `batch/jobs`（`create`/`get`/`delete`/`list`）与 `pods` / `pods/log`（`list`/`get`）RBAC 权限。
+在每个目标命名空间中，为 Worker 的 ServiceAccount 授予 `batch` API 组中 `jobs` 的 `create`、`delete` 权限，以及 `jobs/status` 的 `get` 权限。读取日志还需要核心 API 组中 `pods` 的 `list` 权限和 `pods/log` 的 `get` 权限。
+
+### Worker 日志与退出
+
+升级 CLI 后请重启 Worker。Process 和 Docker 会在作业运行期间转发标准输出与标准错误，去掉行尾的 LF 或 CRLF，并把超长行拆成每段最多 64 KiB 的 UTF-8 文本。队列满时可能丢弃部分片段。驱动会为每路输出单独保留最后 4 KiB 用于诊断。需要完整留存时，请另行写入持久化日志系统。
+
+- **Process** 在直接子进程退出后最多等待 500 毫秒收集输出。后台进程若要继续运行，请重定向它们的标准输出和标准错误。超过等待时间的内容可能丢失。
+- **Docker** 在容器退出后最多等待 2 秒收集剩余输出。如果创建容器期间收到取消信号，Worker 拿到容器 ID 后会跳过启动，并按该 ID 请求强制删除。
+- **Kubernetes** 在 Job 结束后读取 Pod 合并日志，最多 200 行、64 KiB，查找 Pod 和获取日志合计最多 5 秒。作业成功时记为 INFO，失败时记为 ERROR。获取日志超时会保留作业实际结果。创建 Job 和单次状态查询各限 30 秒。连续三次查询失败后，Worker 会报告失败并尝试清理。删除请求最多等 10 秒，若清理失败，请在集群中核查残留 Job。
+
+上报最终基础设施事件之前，Worker 最多等待 5 秒发送队列中的日志。
 
 ## 4. 安全治理、RBAC、Workspaces 与多活控制
 

@@ -67,7 +67,7 @@ Each worker renders the work pool's `base_job_template` with MiniJinja (`command
 
 - **`ProcessDriver`**: local OS subprocess with bounded stdout/stderr tail capture and `kill_on_drop`.
 - **`DockerDriver`** (default feature `docker`): `bollard 0.22` ephemeral containers, `auto_remove=false` for reliable log collection, `DockerContainerWaitError` non-zero exit decoding, and forced container cleanup on finish or cancellation.
-- **`KubernetesDriver`** (feature `kubernetes`): `kube 5.3` + `k8s-openapi 0.29` Batch v1 `Job` manifests with `backoff_limit = 0`, `restart_policy = "Never"`, sorted env vars, RFC-1123 sanitized labels, pod log tailing, and background deletion cleanup.
+- **`KubernetesDriver`** (feature `kubernetes`): `kube 5.3` + `k8s-openapi 0.29` Batch v1 `Job` manifests with `backoff_limit = 0`, `restart_policy = "Never"`, sorted env vars, RFC-1123 sanitized labels, post-completion pod logs (up to 200 lines and 64 KiB), and best-effort background deletion.
 
 ## Event Bus & Automation Engine
 

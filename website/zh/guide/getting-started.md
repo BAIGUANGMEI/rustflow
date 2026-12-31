@@ -38,7 +38,7 @@
 
 - **19 场景双后端一致性套件**：SQLite `:memory:` 与 SQLite 文件 WAL 全部通过（PostgreSQL 17 套件在 CI 中执行，本地需设置 `RUSTFLOW_TEST_POSTGRES_URL` 后 `--ignored` 运行）。
 - **真实外部基础设施集成**：Redis 7 Streams、NATS 2 JetStream、Docker 守护进程（`python:3.12-slim`）与 PyO3 Python SDK 端到端测试均已实测通过。
-- **已知边界**：`KubernetesDriver` 当前完成编译、模板渲染、`build_job_manifest` 与状态机单测，尚未在真实 K8s 集群执行 Job；HTTPS Webhook 已完成 `rustls` 配置与协议校验测试，尚未对带证书的外部 HTTPS 接收端做实机握手测试。
+- **已知边界**：`KubernetesDriver` 已通过作业清单测试，并使用真实 Kubernetes 客户端和内存模拟 API 测试了状态轮询、取消、日志与清理。尚未在真实集群运行 Job。Webhook 已测试 `rustls` 初始化、协议校验与本机 HTTP 请求，尚未连接使用可信证书的外部 HTTPS 接收端。
 
 ## 下一步
 
