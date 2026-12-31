@@ -1,8 +1,10 @@
 """Run in the isolated interpreter created by smoke_release.py."""
 
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 import sys
+import urllib.error
 import urllib.request
 
 
@@ -94,6 +96,40 @@ def main() -> None:
     dep = served.deploy("daily", rrule=rule, paused=True, **settings)
     if dep["schedule"]["kind"] != "rrule" or dep["schedule"]["rrule"] != rule:
         raise SystemExit("the installed SDK and CLI disagree on RRULE format")
+
+    if version >= (0, 2, 4):
+        # Check the installed server, including the time-zone data in each platform build.
+        def preview(rule, zone):
+            payload = {
+                "schedules": [{"kind": "rrule", "rrule": rule, "timezone": zone}],
+                "default_anchor": "2020-01-01T00:05:07Z",
+                "count": 3,
+            }
+            times = request("schedules/preview", payload, "occurrences")
+            return [datetime.fromisoformat(ts) for ts in times]
+
+        for zone in ("UTC", "Asia/Shanghai"):
+            times = preview("FREQ=MINUTELY;INTERVAL=15", zone)
+            if (len(times) != 3 or (times[0].minute % 15, times[0].second) != (5, 7)
+                    or times != [times[0] + timedelta(minutes=15 * n) for n in range(3)]):
+                raise SystemExit(f"incorrect long-running {zone} schedule: {times}")
+        if preview("FREQ=DAILY;COUNT=2", "UTC"):
+            raise SystemExit("preview restarted an expired recurrence")
+
+        invalid = {
+            "flow_id": dep["flow_id"], "name": dep["name"], "paused": False,
+            "schedules": [{"kind": "interval", "seconds": 0}],
+        }
+        try:
+            request("deployments", invalid, "deployment")
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+        else:
+            raise SystemExit("an invalid schedule was activated")
+        saved = next(d for d in request("deployments", field="deployments") if d["id"] == dep["id"])
+        if not saved["paused"] or saved["version"] != dep["version"] or saved["schedule"] != dep["schedule"]:
+            raise SystemExit("invalid schedule activation overwrote an existing deployment")
 
     # Two deployments use identical module names. A long-lived interpreter
     # must load the current directory's code and bind positional parameters.
