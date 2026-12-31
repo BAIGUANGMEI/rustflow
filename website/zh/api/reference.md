@@ -34,6 +34,7 @@
 | `GET /metrics` | Prometheus 文本指标（`0.0.4`） |
 | `GET /openapi.json` | OpenAPI 3.1.0 规范文档 |
 | `GET /api/v1/stats` | 返回 `storage_backend`、`messaging_broker` 与原子计数器快照 |
+| `GET /api/v1/overview` | `work_pool_count`、`online_worker_count` 和 `enabled_automation_count` 统计全库。`work_pools` 按名称升序预览前 5 个池，含各池 Worker 总数 `workers`、在线数 `online` 和排空中数量 `draining`。暂停池计入总数。 |
 
 ### Flow 与 FlowRun
 

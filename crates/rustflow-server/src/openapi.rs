@@ -481,6 +481,20 @@ fn build_paths(
         }),
     );
     map.insert(
+        "/api/v1/overview".to_string(),
+        json!({
+            "get": {
+                "operationId": "getOverview",
+                "tags": ["System"],
+                "summary": "All pool, online worker and enabled rule counts with a five-pool preview",
+                "responses": merge_responses(
+                    json!({ "200": json_response("Storage snapshot", schema_ref("Overview")) }),
+                    std_errors.clone()
+                )
+            }
+        }),
+    );
+    map.insert(
         "/api/v1/flows".to_string(),
         json!({
             "get": {
@@ -1922,6 +1936,35 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
         }),
     );
     map.insert(
+        "Overview".to_string(),
+        json!({
+            "type": "object",
+            "required": ["work_pool_count", "online_worker_count", "enabled_automation_count", "work_pools"],
+            "properties": {
+                "work_pool_count": { "type": "integer", "minimum": 0 },
+                "online_worker_count": { "type": "integer", "minimum": 0 },
+                "enabled_automation_count": { "type": "integer", "minimum": 0 },
+                "work_pools": {
+                    "type": "array", "maxItems": 5,
+                    "description": "First five pools ordered by name. The worker total includes all statuses.",
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "name", "pool_type", "paused", "workers", "online", "draining"],
+                        "properties": {
+                            "id": { "type": "string", "format": "uuid" },
+                            "name": { "type": "string" },
+                            "pool_type": { "type": "string" },
+                            "paused": { "type": "boolean" },
+                            "workers": { "type": "integer", "minimum": 0 },
+                            "online": { "type": "integer", "minimum": 0 },
+                            "draining": { "type": "integer", "minimum": 0 }
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    map.insert(
         "Flow".to_string(),
         json!({
             "type": "object",
@@ -2535,6 +2578,7 @@ mod tests {
         ("/metrics", &["get"]),
         ("/openapi.json", &["get"]),
         ("/api/v1/stats", &["get"]),
+        ("/api/v1/overview", &["get"]),
         ("/api/v1/flows", &["get", "post"]),
         ("/api/v1/flow-runs", &["get"]),
         ("/api/v1/flow-runs/{id}", &["get"]),

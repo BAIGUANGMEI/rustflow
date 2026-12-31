@@ -34,6 +34,7 @@ Errors return `{ "error": "..." }` with standard HTTP mapping:
 | `GET /metrics` | Prometheus text counters (`0.0.4`) |
 | `GET /openapi.json` | OpenAPI 3.1.0 document |
 | `GET /api/v1/stats` | `storage_backend`, `messaging_broker`, and atomic counter snapshot |
+| `GET /api/v1/overview` | `work_pool_count`, `online_worker_count` and `enabled_automation_count` count the entire database, including paused pools. `work_pools` previews the first five pools ordered by name with per-pool `workers` (all statuses), `online` and `draining` counts. |
 
 ### Flows & Flow Runs
 

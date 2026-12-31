@@ -372,6 +372,62 @@ async fn m10_upcoming_deployments_and_schedule_preview() {
 }
 
 #[tokio::test]
+async fn overview_requires_a_viewer_and_omits_job_and_worker_payloads() {
+    use rustflow_core::{RegisterWorker, UpsertWorkPool, now_utc};
+    let srv = M10TestServer::start(vec![BasicUserConfig {
+        username: "reader".into(),
+        password: "test-password".into(),
+        role: Role::Viewer,
+        workspace: "*".into(),
+    }])
+    .await;
+    let path = "/api/v1/overview";
+    assert_eq!(
+        srv.http_raw(Method::GET, path, None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let auth = encode_basic("reader", "test-password");
+    let (status, _, body) = srv.http_raw(Method::GET, path, None, Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({
+            "work_pool_count": 0, "online_worker_count": 0, "enabled_automation_count": 0,
+            "work_pools": []
+        })
+    );
+
+    let mut cmd = UpsertWorkPool::new("alpha", "process");
+    cmd.base_job_template = json!({"env": {"example": "not-in-overview"}});
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(cmd)
+        .await
+        .unwrap();
+    let mut worker = RegisterWorker::new(pool.id, "sample");
+    worker.metadata = json!({"data": "not-in-overview"});
+    srv.storage
+        .workers()
+        .register_worker(worker, now_utc())
+        .await
+        .unwrap();
+    let (status, _, body) = srv.http_raw(Method::GET, path, None, Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({
+            "work_pool_count": 1, "online_worker_count": 1, "enabled_automation_count": 0,
+            "work_pools": [{
+                "id": pool.id, "name": "alpha", "pool_type": "process", "paused": false,
+                "workers": 1, "online": 1, "draining": 0
+            }]
+        })
+    );
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn m10_events_stream_accepts_basic_auth_and_rejects_unauthenticated() {
     let basic_users = vec![BasicUserConfig {
         username: "ops".to_string(),

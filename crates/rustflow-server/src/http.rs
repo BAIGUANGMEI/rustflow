@@ -286,6 +286,7 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
 
     let protected_routes = Router::new()
         .route("/api/v1/stats", get(get_stats))
+        .route("/api/v1/overview", get(get_overview))
         .route("/api/v1/flows", get(list_flows).post(upsert_flow))
         .route("/api/v1/flow-runs", get(list_flow_runs))
         .route("/api/v1/flow-runs/{id}", get(get_flow_run))
@@ -457,6 +458,13 @@ async fn get_stats(State(state): State<HttpState>) -> impl IntoResponse {
             "metrics": state.metrics.snapshot(),
         })),
     )
+}
+
+async fn get_overview(State(state): State<HttpState>) -> Response {
+    match state.coordinator.storage().overview().await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(err) => error_response(err),
+    }
 }
 
 async fn healthz() -> impl IntoResponse {
