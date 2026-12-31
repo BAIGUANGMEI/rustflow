@@ -18,7 +18,7 @@ use rustflow_core::{
     UpsertConcurrencyLimit, UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool,
     UpsertWorkQueue, WorkPoolId, now_utc,
 };
-use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend};
+use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend, WorkClaim};
 use serde_json::json;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Executor, PgPool};
@@ -49,6 +49,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_artifacts_dag_logs_blocks_governance(backend.clone()).await;
     conformance_resilience_recovery_queries(backend.clone()).await;
     conformance_worker_capacity_across_streams(backend.clone()).await;
+    conformance_deployment_claim(backend.clone()).await;
     conformance_automation_dedup_and_saturated_queue_claiming(backend.clone()).await;
     conformance_atomic_reactive_trigger_and_event_dedup(backend).await;
 }
@@ -722,6 +723,105 @@ async fn conformance_lease_renewal_and_expiration_reaping(backend: Arc<dyn Stora
         .await
         .expect("acquire freed slot");
     assert!(matches!(replacement, AcquireLeaseOutcome::Acquired(_)));
+}
+
+async fn conformance_deployment_claim(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("core", "shared-serve"))
+        .await
+        .unwrap();
+    let pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("shared-serve", "process"))
+        .await
+        .unwrap();
+    let queue = backend
+        .work_queues()
+        .upsert_work_queue(UpsertWorkQueue {
+            concurrency_limit: Some(1),
+            ..UpsertWorkQueue::new(pool.id, "limited")
+        })
+        .await
+        .unwrap();
+    let mut deployments = Vec::new();
+    for name in ["other", "target"] {
+        let dep = backend
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                work_pool_id: Some(pool.id),
+                concurrency_limit: Some(2),
+                ..UpsertDeployment::new(flow.id, name)
+            })
+            .await
+            .unwrap();
+        deployments.push(dep.id);
+    }
+    let now = now_utc();
+    let worker = backend
+        .workers()
+        .register_worker(RegisterWorker::new(pool.id, "serve"), now)
+        .await
+        .unwrap();
+    let target = Some(deployments[1]);
+    let mut ids = Vec::new();
+    for (i, dep) in [None, Some(deployments[0]), target, target, target, target]
+        .into_iter()
+        .enumerate()
+    {
+        let mut cmd = CreateFlowRun::new(
+            flow.id,
+            format!("shared-{i}"),
+            RunState::scheduled(Some(now - Duration::seconds(10 - i as i64))),
+        );
+        cmd.work_pool_id = Some(pool.id);
+        cmd.deployment_id = dep;
+        if i == 2 || i == 3 {
+            cmd.work_queue_id = Some(queue.id);
+        }
+        ids.push(backend.flow_runs().create_flow_run(cmd).await.unwrap().id);
+    }
+    let mut claim = WorkClaim {
+        work_pool_id: pool.id,
+        deployment_id: target,
+        worker_id: Some(worker.id),
+        session_id: worker.session_id,
+        limit: 10,
+        max_active: Some(1),
+    };
+    let first = backend.flow_runs().claim_work(claim, now).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, ids[2]);
+    assert_eq!(first[0].worker_id, Some(worker.id));
+    assert!(
+        backend
+            .flow_runs()
+            .claim_work(claim, now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Existing worker, queue and deployment limits still apply with the filter.
+    claim.max_active = Some(5);
+    let second = backend.flow_runs().claim_work(claim, now).await.unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].id, ids[4]);
+    assert!(
+        backend
+            .flow_runs()
+            .claim_work(claim, now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Neither the unbound run nor another deployment was claimed and requeued.
+    let rest = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool.id, 10, now)
+        .await
+        .unwrap();
+    assert_eq!(rest.iter().map(|run| run.id).collect::<Vec<_>>(), ids[..2]);
+    assert!(rest.iter().all(|run| run.version == first[0].version));
 }
 
 async fn conformance_worker_capacity_across_streams(backend: Arc<dyn StorageBackend>) {

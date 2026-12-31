@@ -129,6 +129,23 @@ pub trait WorkQueueRepo: Send + Sync {
     async fn delete_work_queue(&self, id: WorkQueueId) -> Result<bool>;
 }
 
+/// Constraints checked in the same transaction as assigning a batch of ready runs.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkClaim {
+    /// Only consider runs queued in this pool.
+    pub work_pool_id: WorkPoolId,
+    /// When set, exclude both other deployments and runs without a deployment.
+    pub deployment_id: Option<DeploymentId>,
+    /// Owner of the claimed runs, if registered.
+    pub worker_id: Option<WorkerId>,
+    /// Reject claims from a superseded registration.
+    pub session_id: Option<Uuid>,
+    /// Maximum number of runs to return from this call.
+    pub limit: u32,
+    /// Maximum active runs for this worker across all its claims.
+    pub max_active: Option<u32>,
+}
+
 /// Flow run persistence, atomic CAS transitions, and worker claiming.
 #[async_trait]
 pub trait FlowRunRepo: Send + Sync {
@@ -234,6 +251,25 @@ pub trait FlowRunRepo: Send + Sync {
             worker_id,
             session_id,
             limit,
+            now,
+        )
+        .await
+    }
+
+    /// Atomically applies the full set of claim constraints. Older backends can
+    /// continue handling pool-wide claims, but must never silently widen a filter.
+    async fn claim_work(&self, claim: WorkClaim, now: DateTime<Utc>) -> Result<Vec<FlowRun>> {
+        if claim.deployment_id.is_some() {
+            return Err(rustflow_core::RustflowError::Config(
+                "this storage backend does not support deployment-scoped claims".into(),
+            ));
+        }
+        self.claim_pending_flow_runs_with_capacity(
+            claim.work_pool_id,
+            claim.worker_id,
+            claim.session_id,
+            claim.limit,
+            claim.max_active,
             now,
         )
         .await

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{PostgresStorage, map_pg_err};
 use crate::query::FlowRunsCol;
-use crate::traits::FlowRunRepo;
+use crate::traits::{FlowRunRepo, WorkClaim};
 
 const COUNT_ACTIVE_FOR_WORKER: &str = "SELECT COUNT(*) FROM flow_runs WHERE worker_id = $1 AND state_type IN ('pending', 'running', 'cancelling')";
 
@@ -623,6 +623,30 @@ impl FlowRunRepo for PostgresStorage {
         max_active: Option<u32>,
         now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>> {
+        self.claim_work(
+            WorkClaim {
+                work_pool_id,
+                deployment_id: None,
+                worker_id,
+                session_id,
+                limit,
+                max_active,
+            },
+            now,
+        )
+        .await
+    }
+
+    async fn claim_work(&self, claim: WorkClaim, now: DateTime<Utc>) -> Result<Vec<FlowRun>> {
+        let WorkClaim {
+            work_pool_id,
+            deployment_id,
+            worker_id,
+            session_id,
+            limit,
+            max_active,
+        } = claim;
+        let deployment_filter = deployment_id.map(|id| id.into_uuid());
         const MAX_CLAIM_LIMIT: u32 = 1_000;
         let mut limit = Ord::min(limit, MAX_CLAIM_LIMIT);
         if limit == 0 {
@@ -709,6 +733,7 @@ impl FlowRunRepo for PostgresStorage {
             SELECT id, concurrency_limit
             FROM deployments
             WHERE concurrency_limit IS NOT NULL
+              AND ($2::uuid IS NULL OR id = $2)
               AND (
                 work_pool_id = $1
                 OR id IN (
@@ -722,6 +747,7 @@ impl FlowRunRepo for PostgresStorage {
             "#,
         )
         .bind(pool_uuid)
+        .bind(deployment_filter)
         .fetch_all(&mut *tx)
         .await
         .map_err(map_pg_err)?;
@@ -832,6 +858,7 @@ impl FlowRunRepo for PostgresStorage {
                   AND (q.id IS NULL OR q.paused = FALSE)
                   AND (fr.work_queue_id IS NULL OR NOT (fr.work_queue_id = ANY($4)))
                   AND (fr.deployment_id IS NULL OR NOT (fr.deployment_id = ANY($5)))
+                  AND ($6::uuid IS NULL OR fr.deployment_id = $6)
                 ORDER BY COALESCE(q.priority, 1000) ASC, COALESCE(fr.scheduled_start_time, fr.created_at) ASC, fr.id ASC
                 LIMIT $3
                 FOR UPDATE OF fr SKIP LOCKED
@@ -842,6 +869,7 @@ impl FlowRunRepo for PostgresStorage {
             .bind(fetch_limit)
             .bind(&saturated_queues)
             .bind(&saturated_deps)
+            .bind(deployment_filter)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_pg_err)?;

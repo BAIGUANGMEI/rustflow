@@ -18,6 +18,6 @@ pub use postgres::PostgresStorage;
 pub use sqlite::SqliteStorage;
 pub use traits::{
     ArtifactRepo, AutomationRepo, BlockRepo, DeploymentRepo, EventRepo, FlowRepo, FlowRunRepo,
-    GovernanceRepo, LeaseRepo, LogRepo, StorageBackend, TaskRunRepo, VariableRepo, WorkPoolRepo,
-    WorkQueueRepo, WorkerRepo,
+    GovernanceRepo, LeaseRepo, LogRepo, StorageBackend, TaskRunRepo, VariableRepo, WorkClaim,
+    WorkPoolRepo, WorkQueueRepo, WorkerRepo,
 };

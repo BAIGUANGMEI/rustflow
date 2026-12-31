@@ -19,7 +19,7 @@ use super::codec::{
     decode_json, decode_ts, decode_uuid, encode_json, encode_ts, encode_uuid, map_sqlx_err,
 };
 use crate::query::FlowRunsCol;
-use crate::traits::FlowRunRepo;
+use crate::traits::{FlowRunRepo, WorkClaim};
 
 fn opt_uuid(raw: Option<String>, column: &str) -> Result<Option<Uuid>> {
     raw.as_deref().map(|s| decode_uuid(s, column)).transpose()
@@ -563,6 +563,30 @@ impl FlowRunRepo for SqliteStorage {
         max_active: Option<u32>,
         now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>> {
+        self.claim_work(
+            WorkClaim {
+                work_pool_id,
+                deployment_id: None,
+                worker_id,
+                session_id,
+                limit,
+                max_active,
+            },
+            now,
+        )
+        .await
+    }
+
+    async fn claim_work(&self, claim: WorkClaim, now: DateTime<Utc>) -> Result<Vec<FlowRun>> {
+        let WorkClaim {
+            work_pool_id,
+            deployment_id,
+            worker_id,
+            session_id,
+            limit,
+            max_active,
+        } = claim;
+        let deployment_filter = deployment_id.map(|id| encode_uuid(id.into_uuid()));
         const MAX_CLAIM_LIMIT: u32 = 1_000;
         let mut limit = Ord::min(limit, MAX_CLAIM_LIMIT);
         if limit == 0 {
@@ -664,6 +688,7 @@ impl FlowRunRepo for SqliteStorage {
             ) AS remaining
             FROM deployments d
             WHERE d.concurrency_limit IS NOT NULL
+              AND (?2 IS NULL OR d.id = ?2)
               AND (
                 d.work_pool_id = ?1
                 OR d.id IN (
@@ -676,6 +701,7 @@ impl FlowRunRepo for SqliteStorage {
             "#,
         )
         .bind(&pool_id_str)
+        .bind(deployment_filter.as_deref())
         .fetch_all(&mut *tx)
         .await
         .map_err(map_sqlx_err)?;
@@ -735,6 +761,10 @@ impl FlowRunRepo for SqliteStorage {
                 "#,
             );
             let mut next_idx = 5usize;
+            if deployment_filter.is_some() {
+                sql.push_str(" AND fr.deployment_id = ?5");
+                next_idx += 1;
+            }
             if !saturated_queues.is_empty() {
                 sql.push_str(" AND (fr.work_queue_id IS NULL OR fr.work_queue_id NOT IN (");
                 for i in 0..saturated_queues.len() {
@@ -767,6 +797,9 @@ impl FlowRunRepo for SqliteStorage {
                 .bind(cutoff_us)
                 .bind(fetch_limit)
                 .bind(offset);
+            if let Some(deployment) = &deployment_filter {
+                query = query.bind(deployment.as_str());
+            }
             for q in &saturated_queues {
                 query = query.bind(q.as_str());
             }
