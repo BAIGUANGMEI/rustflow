@@ -243,6 +243,15 @@ impl OrchestrationService for OrchestrationGrpcService {
             None => RunState::pending(),
         };
         let parameters = parse_json_object(&req.parameters_json, "parameters_json")?;
+        if req
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|key| key.trim().is_empty())
+        {
+            return Err(Status::invalid_argument(
+                "idempotency_key must not be blank",
+            ));
+        }
 
         let outcome = self
             .coordinator
@@ -265,7 +274,24 @@ impl OrchestrationService for OrchestrationGrpcService {
             .map_err(map_err_to_status)?;
         let run = match outcome {
             FlowRunCreation::Created(run) => run,
-            FlowRunCreation::Existing(run) => return Ok(Response::new(flow_run_to_proto(run))),
+            FlowRunCreation::Existing(run) => {
+                // Keys are globally unique. Never return another flow's data
+                // on a collision. Re-parse only on a replay to avoid cloning
+                // large inputs on the normal insert path.
+                if run.flow_id != flow_id
+                    || run.deployment_id != deployment_id
+                    || run.work_pool_id != work_pool_id
+                    || run.work_queue_id.is_some()
+                    || run.parent_task_run_id != parent_task_run_id
+                    || run.root_flow_run_id != root_flow_run_id
+                    || run.parameters != parse_json_object(&req.parameters_json, "parameters_json")?
+                {
+                    return Err(Status::failed_precondition(
+                        "idempotency_key was already used for a different flow invocation",
+                    ));
+                }
+                return Ok(Response::new(flow_run_to_proto(run)));
+            }
         };
 
         if run.state_type == StateType::Scheduled

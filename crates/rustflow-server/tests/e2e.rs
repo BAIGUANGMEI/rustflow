@@ -314,6 +314,68 @@ async fn e2e_idempotent_replay_recovers_a_matching_unstarted_run() {
 }
 
 #[tokio::test]
+async fn e2e_idempotent_keys_do_not_return_other_flows_or_incompatible_inputs() {
+    use v1::orchestration_service_client::OrchestrationServiceClient;
+    let server = TestServer::start().await;
+    let client = server.client().await;
+    let mut grpc = OrchestrationServiceClient::connect(server.grpc_endpoint())
+        .await
+        .unwrap();
+    let first = client.get_or_create_flow("etl", "first").await.unwrap();
+    let second = client.get_or_create_flow("etl", "second").await.unwrap();
+    let original = v1::CreateFlowRunRequest {
+        flow_id: first.id,
+        name: "daily".into(),
+        parameters_json: r#"{"amount":2,"active":true}"#.into(),
+        idempotency_key: Some("replay-1".into()),
+        ..Default::default()
+    };
+    let stored = grpc
+        .create_flow_run(original.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    for other in [
+        v1::CreateFlowRunRequest {
+            flow_id: second.id,
+            ..original.clone()
+        },
+        v1::CreateFlowRunRequest {
+            parameters_json: r#"{"amount":3,"active":true}"#.into(),
+            ..original.clone()
+        },
+        v1::CreateFlowRunRequest {
+            root_flow_run_id: Some(stored.id.clone()),
+            ..original.clone()
+        },
+    ] {
+        let err = grpc.create_flow_run(other).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+        assert!(!err.message().contains(&stored.id));
+    }
+    for empty in ["", "  "] {
+        let err = grpc
+            .create_flow_run(v1::CreateFlowRunRequest {
+                idempotency_key: Some(empty.into()),
+                ..original.clone()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    }
+    let replay = grpc
+        .create_flow_run(v1::CreateFlowRunRequest {
+            parameters_json: r#"{ "active": true, "amount": 2 }"#.into(),
+            ..original
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(stored, replay);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn e2e_retry_budget_survives_transitions_without_an_attempt_override() {
     use rustflow_core::{CreateFlowRun, CreateTaskRun, StateType, UpsertFlow};
 

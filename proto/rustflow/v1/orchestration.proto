@@ -64,6 +64,8 @@ message CreateFlowRunRequest {
   string name = 6;
   RunState initial_state = 7;
   string parameters_json = 8;
+  // Non-blank and globally unique. Reuse only for retries with the same
+  // flow, deployment, pool, parent and root IDs and parameter values.
   optional string idempotency_key = 9;
 }
 
