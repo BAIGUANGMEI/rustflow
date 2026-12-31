@@ -51,6 +51,8 @@
 
 gRPC 客户端可省略 `UpsertFlow.labels_json` 或将其设为空字符串。非空的 `labels_json` 和 `CreateFlowRun.parameters_json` 必须编码为 JSON 对象。Rust SDK 可通过 `FlowOptions::with_labels` 指定替换值。请先升级所有服务端，再升级 SDK 和 Worker。旧客户端仍可能主动发送 `{}`。
 
+**幂等创建运行记录**。`CreateFlowRun.idempotency_key` 可省略。提供时，键在同一存储中全局唯一，不能为空或纯空白。同一调用重试时，流程、部署、工作池、父任务、根流程运行的 ID 及参数必须保持一致。参数对象的字段顺序不影响比较。不匹配时返回 `FailedPrecondition`，匹配时返回原运行记录。
+
 规范 `StateType` 值：`scheduled`、`pending`、`running`、`paused`、`awaiting_retry`、`awaiting_concurrency_slot`、`cancelling`、`completed`、`failed`、`crashed`、`cancelled`。
 
 ### Deployments

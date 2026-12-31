@@ -51,6 +51,8 @@ Errors return `{ "error": "..." }` with standard HTTP mapping:
 
 gRPC callers may omit `UpsertFlow.labels_json` or send an empty string. Nonempty `labels_json` and `CreateFlowRun.parameters_json` must encode JSON objects. The Rust SDK uses `FlowOptions::with_labels` for explicit replacement. Upgrade all servers before SDKs and workers. Old clients can still send an explicit `{}`.
 
+**Idempotent run creation.** `CreateFlowRun.idempotency_key` is optional. A supplied key must be nonblank and globally unique within the storage backend. Retries must match the original flow, deployment, pool, parent task and root run IDs and parameter values. JSON object order is immaterial. A mismatch returns `FailedPrecondition`. A match returns the original run.
+
 Canonical `StateType` values: `scheduled`, `pending`, `running`, `paused`, `awaiting_retry`, `awaiting_concurrency_slot`, `cancelling`, `completed`, `failed`, `crashed`, `cancelled`.
 
 ### Deployments

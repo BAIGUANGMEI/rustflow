@@ -28,6 +28,14 @@ let exec = FlowRunner::run(
 ).await?;
 ```
 
+### Retrying a flow invocation
+
+Give each logical invocation its own key and keep it stable across transport retries. For example, a daily job could use `FlowOptions::new("analytics", "daily-etl").with_idempotency_key("analytics/daily-etl/2026-12-31")`. Use a fresh key for a deliberate rerun.
+
+`FlowRunner` can pick up a matching pending run if the original response was lost. Once execution starts, another invocation with that key returns `SdkError::Aborted` without entering the body. Run history does not store the generic Rust return value. Two callers racing to start one pending run use the same expected version, so only one can start it.
+
+The client retries keyed flow creation on `Unavailable` or `DeadlineExceeded`. An unkeyed create, task creation or lease acquisition can commit before a transport error reaches the caller. The SDK reports that error without reissuing the operation. Inspect the stored runs or active slots before attempting it again. Task retry options still govern failures inside your task.
+
 ## Single-Binary CLI (`rustflow`)
 
 All management commands support `--api-url` (`RUSTFLOW_API_URL`, falls back to active `profiles.json` entry, then `http://127.0.0.1:4200`), `--api-key` (`RUSTFLOW_API_KEY`), `--workspace` (`RUSTFLOW_WORKSPACE` → `X-Rustflow-Workspace`), and `--json` for machine-readable output.

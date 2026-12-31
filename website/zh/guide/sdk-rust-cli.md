@@ -28,6 +28,14 @@ let exec = FlowRunner::run(
 ).await?;
 ```
 
+### 重试一次流程调用
+
+为每次逻辑调用分配一个独立的幂等键，网络重试时沿用这个键。例如，每天的作业可以使用 `FlowOptions::new("analytics", "daily-etl").with_idempotency_key("analytics/daily-etl/2026-12-31")`。主动重新运行时请换新键。
+
+如果创建成功后响应丢失，`FlowRunner` 可以接续参数相同且尚未开始的 `Pending` 记录。运行开始后，使用同一幂等键再次调用会返回 `SdkError::Aborted`，业务代码不会重复执行。历史记录无法还原 Rust 泛型返回值。两个调用同时尝试启动同一条待运行记录时，版本检查只允许其中一个成功。
+
+创建流程运行时提供幂等键，客户端会在收到 `Unavailable` 或 `DeadlineExceeded` 时重试。未提供幂等键的流程创建、任务创建和并发租约申请可能已在响应丢失前提交。SDK 会返回传输错误，请在再次操作前核对运行记录或已用并发名额。任务代码本身的失败仍按任务重试配置处理。
+
 ## 单二进制 CLI (`rustflow`)
 
 所有管理子命令均支持 `--api-url`（环境变量 `RUSTFLOW_API_URL`，回退至当前激活的 `profiles.json`，默认 `http://127.0.0.1:4200`）、`--api-key`（`RUSTFLOW_API_KEY`）、`--workspace`（`RUSTFLOW_WORKSPACE` → `X-Rustflow-Workspace`）与 `--json` 机器可读输出。
