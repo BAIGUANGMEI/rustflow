@@ -12,6 +12,7 @@ use figment::providers::{Env, Format, Serialized, Toml};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, RustflowError};
+use crate::model::OrphanRunAction;
 
 /// Root configuration for `rustflow`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -20,6 +21,60 @@ pub struct RustflowConfig {
     pub storage: StorageConfig,
     pub messaging: MessagingConfig,
     pub observability: ObservabilityConfig,
+    #[serde(default)]
+    pub scheduler: SchedulerSettings,
+    #[serde(default)]
+    pub reaper: ReaperSettings,
+}
+
+/// Scheduler timing, lookahead, and misfire catch-up configuration (`[scheduler]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SchedulerSettings {
+    pub poll_interval_secs: u64,
+    pub lookahead_secs: u64,
+    pub max_runs_per_deployment: usize,
+    pub default_catchup_window_secs: u64,
+    pub default_late_run_expiration_secs: u64,
+}
+
+impl Default for SchedulerSettings {
+    fn default() -> Self {
+        Self {
+            poll_interval_secs: 5,
+            lookahead_secs: 60,
+            max_runs_per_deployment: 10,
+            default_catchup_window_secs: 300,
+            default_late_run_expiration_secs: 0,
+        }
+    }
+}
+
+/// Lease reaper, worker liveness, and orphan flow-run recovery configuration (`[reaper]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaperSettings {
+    pub interval_secs: u64,
+    pub worker_stale_after_secs: u64,
+    pub startup_grace_secs: u64,
+    pub pending_timeout_secs: u64,
+    pub orphan_pending_action: OrphanRunAction,
+    pub orphan_running_action: OrphanRunAction,
+    pub max_orphan_requeues: u32,
+}
+
+impl Default for ReaperSettings {
+    fn default() -> Self {
+        Self {
+            interval_secs: 5,
+            worker_stale_after_secs: 60,
+            startup_grace_secs: 60,
+            pending_timeout_secs: 120,
+            orphan_pending_action: OrphanRunAction::Requeue,
+            orphan_running_action: OrphanRunAction::Crash,
+            max_orphan_requeues: 3,
+        }
+    }
 }
 
 /// Execution role for a `rustflow-server` process.
@@ -397,6 +452,32 @@ impl RustflowConfig {
             ));
         }
 
+        if self.scheduler.poll_interval_secs == 0 {
+            return Err(RustflowError::Config(
+                "scheduler.poll_interval_secs must be >= 1".to_string(),
+            ));
+        }
+        if self.scheduler.lookahead_secs == 0 {
+            return Err(RustflowError::Config(
+                "scheduler.lookahead_secs must be >= 1".to_string(),
+            ));
+        }
+        if self.scheduler.max_runs_per_deployment == 0 {
+            return Err(RustflowError::Config(
+                "scheduler.max_runs_per_deployment must be >= 1".to_string(),
+            ));
+        }
+        if self.reaper.interval_secs == 0 {
+            return Err(RustflowError::Config(
+                "reaper.interval_secs must be >= 1".to_string(),
+            ));
+        }
+        if self.reaper.worker_stale_after_secs == 0 {
+            return Err(RustflowError::Config(
+                "reaper.worker_stale_after_secs must be >= 1".to_string(),
+            ));
+        }
+
         Ok(())
     }
 }
@@ -500,5 +581,61 @@ log_format = "json"
             ServerRole::Background
         );
         assert!("invalid".parse::<ServerRole>().is_err());
+
+        let mut bad_sched = RustflowConfig::default();
+        bad_sched.scheduler.poll_interval_secs = 0;
+        assert!(bad_sched.validate().is_err());
+
+        let mut bad_sched = RustflowConfig::default();
+        bad_sched.scheduler.lookahead_secs = 0;
+        assert!(bad_sched.validate().is_err());
+
+        let mut bad_sched = RustflowConfig::default();
+        bad_sched.scheduler.max_runs_per_deployment = 0;
+        assert!(bad_sched.validate().is_err());
+
+        let mut bad_reaper = RustflowConfig::default();
+        bad_reaper.reaper.interval_secs = 0;
+        assert!(bad_reaper.validate().is_err());
+
+        let mut bad_reaper = RustflowConfig::default();
+        bad_reaper.reaper.worker_stale_after_secs = 0;
+        assert!(bad_reaper.validate().is_err());
+    }
+
+    #[test]
+    fn figment_parses_scheduler_and_reaper_sections() {
+        let toml_str = r#"
+[scheduler]
+poll_interval_secs = 2
+lookahead_secs = 120
+max_runs_per_deployment = 25
+default_catchup_window_secs = 900
+default_late_run_expiration_secs = 600
+
+[reaper]
+interval_secs = 3
+worker_stale_after_secs = 45
+startup_grace_secs = 15
+pending_timeout_secs = 90
+orphan_pending_action = "crash"
+orphan_running_action = "requeue"
+max_orphan_requeues = 5
+"#;
+        let figment =
+            Figment::from(Serialized::defaults(RustflowConfig::default())).merge(Toml::string(toml_str));
+        let cfg = RustflowConfig::load_from_figment(figment).expect("valid config");
+        assert_eq!(cfg.scheduler.poll_interval_secs, 2);
+        assert_eq!(cfg.scheduler.lookahead_secs, 120);
+        assert_eq!(cfg.scheduler.max_runs_per_deployment, 25);
+        assert_eq!(cfg.scheduler.default_catchup_window_secs, 900);
+        assert_eq!(cfg.scheduler.default_late_run_expiration_secs, 600);
+        assert_eq!(cfg.reaper.interval_secs, 3);
+        assert_eq!(cfg.reaper.worker_stale_after_secs, 45);
+        assert_eq!(cfg.reaper.startup_grace_secs, 15);
+        assert_eq!(cfg.reaper.pending_timeout_secs, 90);
+        assert_eq!(cfg.reaper.orphan_pending_action, OrphanRunAction::Crash);
+        assert_eq!(cfg.reaper.orphan_running_action, OrphanRunAction::Requeue);
+        assert_eq!(cfg.reaper.max_orphan_requeues, 5);
     }
 }

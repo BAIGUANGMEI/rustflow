@@ -43,7 +43,8 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_work_queues_decay_and_deployment_limits(backend.clone()).await;
     conformance_audit_lease_fixes(backend.clone()).await;
     conformance_audit_storage_hardening(backend.clone()).await;
-    conformance_artifacts_dag_logs_blocks_governance(backend).await;
+    conformance_artifacts_dag_logs_blocks_governance(backend.clone()).await;
+    conformance_resilience_recovery_queries(backend).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
@@ -1649,6 +1650,7 @@ async fn conformance_work_queues_decay_and_deployment_limits(backend: Arc<dyn St
             working_dir: None,
             pull_steps: Vec::new(),
             paused: false,
+            ..UpsertDeployment::new(flow.id, "multi-capped")
         })
         .await
         .expect("multi dep");
@@ -2574,6 +2576,195 @@ async fn conformance_artifacts_dag_logs_blocks_governance(backend: Arc<dyn Stora
         .await
         .expect("list audit");
     assert_eq!(audits.len(), 1);
+}
+
+async fn conformance_resilience_recovery_queries(backend: Arc<dyn StorageBackend>) {
+    use rustflow_core::MisfirePolicy;
+
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("m10", "resilience-flow"))
+        .await
+        .expect("m10 flow");
+    let pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("m10-pool", "process"))
+        .await
+        .expect("m10 pool");
+
+    // 1. Deployment misfire policy & recovery window round-trip + negative validation.
+    let dep = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            flow_id: flow.id,
+            work_pool_id: Some(pool.id),
+            name: "resilient-dep".to_string(),
+            misfire_policy: MisfirePolicy::CatchUpAll,
+            catchup_window_secs: Some(900),
+            late_run_expiration_secs: Some(1800),
+            ..UpsertDeployment::new(flow.id, "resilient-dep")
+        })
+        .await
+        .expect("upsert resilient dep");
+    assert_eq!(dep.misfire_policy, MisfirePolicy::CatchUpAll);
+    assert_eq!(dep.catchup_window_secs, Some(900));
+    assert_eq!(dep.late_run_expiration_secs, Some(1800));
+
+    let fetched_dep = backend
+        .deployments()
+        .get_deployment(dep.id)
+        .await
+        .expect("get resilient dep");
+    assert_eq!(fetched_dep.misfire_policy, MisfirePolicy::CatchUpAll);
+    assert_eq!(fetched_dep.catchup_window_secs, Some(900));
+    assert_eq!(fetched_dep.late_run_expiration_secs, Some(1800));
+
+    let neg_catchup = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            catchup_window_secs: Some(-1),
+            ..UpsertDeployment::new(flow.id, "bad-catchup")
+        })
+        .await;
+    assert!(neg_catchup.is_err());
+
+    let neg_expire = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            late_run_expiration_secs: Some(-5),
+            ..UpsertDeployment::new(flow.id, "bad-expire")
+        })
+        .await;
+    assert!(neg_expire.is_err());
+
+    // 2. Worker session tracking, stale worker detection (offline + re-registered session), and requeue clearing.
+    let now = now_utc();
+    let w1 = backend
+        .workers()
+        .register_worker(RegisterWorker::new(pool.id, "m10-w1"), now)
+        .await
+        .expect("register m10-w1");
+
+    let run_a = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: Some(dep.id),
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "m10-run-a".to_string(),
+            initial_state: RunState::scheduled(Some(now - Duration::seconds(10))),
+            parameters: json!({}),
+            idempotency_key: None,
+        })
+        .await
+        .expect("create run_a");
+
+    let overdue = backend
+        .flow_runs()
+        .list_overdue_scheduled_runs(now, 200)
+        .await
+        .expect("list overdue");
+    assert!(overdue.iter().any(|r| r.id == run_a.id));
+
+    let claimed = backend
+        .flow_runs()
+        .claim_pending_flow_runs_for_worker(pool.id, Some(w1.id), 1, now)
+        .await
+        .expect("claim for w1");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, run_a.id);
+    assert_eq!(claimed[0].worker_id, Some(w1.id));
+
+    // Pending run updated right now is not stale for an earlier cutoff, but is stale for a future cutoff.
+    assert!(
+        backend
+            .flow_runs()
+            .list_stale_pending_flow_runs(now - Duration::seconds(60), 200)
+            .await
+            .expect("list stale pending earlier cutoff")
+            .iter()
+            .all(|r| r.id != run_a.id)
+    );
+    assert!(
+        backend
+            .flow_runs()
+            .list_stale_pending_flow_runs(now + Duration::seconds(60), 200)
+            .await
+            .expect("list stale pending future cutoff")
+            .iter()
+            .any(|r| r.id == run_a.id)
+    );
+    assert!(
+        backend
+            .flow_runs()
+            .list_active_runs_with_stale_worker(200)
+            .await
+            .expect("active stale none")
+            .iter()
+            .all(|r| r.id != run_a.id)
+    );
+
+    // Re-registering the same worker name creates a new session_id -> previous session's run becomes stale.
+    let w1_restarted = backend
+        .workers()
+        .register_worker(RegisterWorker::new(pool.id, "m10-w1"), now)
+        .await
+        .expect("re-register m10-w1");
+    assert_eq!(w1_restarted.id, w1.id);
+    let stale_after_restart = backend
+        .flow_runs()
+        .list_active_runs_with_stale_worker(200)
+        .await
+        .expect("stale after worker restart");
+    assert!(stale_after_restart.iter().any(|r| r.id == run_a.id));
+
+    // Requeue to Scheduled clears worker_id & worker_session_id so it is no longer treated as stale.
+    let requeued = backend
+        .flow_runs()
+        .apply_flow_run_state(ApplyFlowRunState {
+            flow_run_id: run_a.id,
+            expected_version: claimed[0].version,
+            state: RunState::scheduled(Some(now)),
+            reason: Some("requeued".to_string()),
+        })
+        .await
+        .expect("requeue run_a");
+    assert_eq!(requeued.worker_id, None);
+    assert_eq!(requeued.start_time, None);
+    assert!(
+        backend
+            .flow_runs()
+            .list_active_runs_with_stale_worker(200)
+            .await
+            .expect("no stale after requeue")
+            .iter()
+            .all(|r| r.id != run_a.id)
+    );
+
+    // Re-claim, mark worker offline -> detected as stale via w.status = 'offline'.
+    let claimed2 = backend
+        .flow_runs()
+        .claim_pending_flow_runs_for_worker(pool.id, Some(w1_restarted.id), 1, now)
+        .await
+        .expect("re-claim for w1");
+    assert_eq!(claimed2.len(), 1);
+    backend
+        .workers()
+        .heartbeat_worker(w1_restarted.id, "offline", now)
+        .await
+        .expect("mark offline");
+    assert!(
+        backend
+            .flow_runs()
+            .list_active_runs_with_stale_worker(200)
+            .await
+            .expect("stale when worker offline")
+            .iter()
+            .any(|r| r.id == run_a.id)
+    );
 }
 
 #[tokio::test]

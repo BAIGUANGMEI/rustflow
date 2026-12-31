@@ -12,8 +12,8 @@ pub mod time;
 
 pub use blocks::{builtin_block_types, mask_block_data};
 pub use config::{
-    BasicUserConfig, LogFormat, MessagingConfig, ObservabilityConfig, Role, RustflowConfig,
-    ScopedApiKeyConfig, ServerConfig, ServerRole, StorageConfig,
+    BasicUserConfig, LogFormat, MessagingConfig, ObservabilityConfig, ReaperSettings, Role,
+    RustflowConfig, SchedulerSettings, ScopedApiKeyConfig, ServerConfig, ServerRole, StorageConfig,
 };
 pub use error::{Result, RustflowError};
 pub use id::{
@@ -27,7 +27,8 @@ pub use model::{
     Automation, AutomationBucket, BlockDocument, BlockType, CollisionStrategy, ConcurrencyLease,
     ConcurrencyLimit, CreateApiKeyRecord, CreateArtifact, CreateFlowRun, CreateTaskRun, Deployment,
     Event, EventFilter, Flow, FlowRun, FlowRunFilter, LogEntry, LogFilter, MAX_TRIGGER_WITHIN_MS,
-    Pagination, PullStep, ReapLeasesSummary, RegisterWorker, Schedule, TaskRun, TriggerSpec,
+    MisfirePolicy, OrphanRunAction, Pagination, PullStep, ReapLeasesSummary, RegisterWorker,
+    Schedule, TaskRun, TriggerSpec,
     UpsertAutomation, UpsertBlockDocument, UpsertBlockType, UpsertConcurrencyLimit,
     UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool, UpsertWorkQueue, UpsertWorkspace,
     Variable, WorkPool, WorkQueue, Worker, Workspace,

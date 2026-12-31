@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
-    CollisionStrategy, Deployment, DeploymentId, FlowId, Pagination, PullStep, Result,
-    RustflowError, Schedule, UpsertDeployment, WorkPoolId, WorkQueueId, now_utc,
+    CollisionStrategy, Deployment, DeploymentId, FlowId, MisfirePolicy, Pagination, PullStep,
+    Result, RustflowError, Schedule, UpsertDeployment, WorkPoolId, WorkQueueId, now_utc,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -31,6 +31,8 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
     }
     let collision_raw: String = row.get("collision_strategy");
     let collision_strategy: CollisionStrategy = collision_raw.parse()?;
+    let misfire_raw: String = row.get("misfire_policy");
+    let misfire_policy: MisfirePolicy = misfire_raw.parse()?;
     let pull_steps_val: serde_json::Value = row.get("pull_steps");
     let pull_steps: Vec<PullStep> = serde_json::from_value(pull_steps_val).map_err(|err| {
         RustflowError::Serialization(format!("invalid deployment pull_steps JSONB: {err}"))
@@ -52,6 +54,9 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
         parameter_schema: row.get::<serde_json::Value, _>("parameter_schema"),
         concurrency_limit: row.get("concurrency_limit"),
         collision_strategy,
+        misfire_policy,
+        catchup_window_secs: row.get("catchup_window_secs"),
+        late_run_expiration_secs: row.get("late_run_expiration_secs"),
         entrypoint: row.get("entrypoint"),
         working_dir: row.get("working_dir"),
         pull_steps,
@@ -62,7 +67,7 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
     })
 }
 
-const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules, parameters, parameter_schema, concurrency_limit, collision_strategy, entrypoint, working_dir, pull_steps, paused, version, created_at, updated_at";
+const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules, parameters, parameter_schema, concurrency_limit, collision_strategy, misfire_policy, catchup_window_secs, late_run_expiration_secs, entrypoint, working_dir, pull_steps, paused, version, created_at, updated_at";
 
 #[async_trait]
 impl DeploymentRepo for PostgresStorage {
@@ -70,6 +75,16 @@ impl DeploymentRepo for PostgresStorage {
         if cmd.concurrency_limit.is_some_and(|n| n < 1) {
             return Err(RustflowError::InvalidInput(
                 "deployment concurrency_limit must be >= 1".to_string(),
+            ));
+        }
+        if cmd.catchup_window_secs.is_some_and(|n| n < 0) {
+            return Err(RustflowError::InvalidInput(
+                "deployment catchup_window_secs must be >= 0".to_string(),
+            ));
+        }
+        if cmd.late_run_expiration_secs.is_some_and(|n| n < 0) {
+            return Err(RustflowError::InvalidInput(
+                "deployment late_run_expiration_secs must be >= 0".to_string(),
             ));
         }
 
@@ -116,9 +131,10 @@ impl DeploymentRepo for PostgresStorage {
             INSERT INTO deployments (
                 id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules,
                 parameters, parameter_schema, concurrency_limit, collision_strategy,
+                misfire_policy, catchup_window_secs, late_run_expiration_secs,
                 entrypoint, working_dir, pull_steps, paused, version, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1, $16, $16)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 1, $19, $19)
             ON CONFLICT (flow_id, name) DO UPDATE SET
                 work_pool_id = EXCLUDED.work_pool_id,
                 work_queue_id = EXCLUDED.work_queue_id,
@@ -128,6 +144,9 @@ impl DeploymentRepo for PostgresStorage {
                 parameter_schema = EXCLUDED.parameter_schema,
                 concurrency_limit = EXCLUDED.concurrency_limit,
                 collision_strategy = EXCLUDED.collision_strategy,
+                misfire_policy = EXCLUDED.misfire_policy,
+                catchup_window_secs = EXCLUDED.catchup_window_secs,
+                late_run_expiration_secs = EXCLUDED.late_run_expiration_secs,
                 entrypoint = EXCLUDED.entrypoint,
                 working_dir = EXCLUDED.working_dir,
                 pull_steps = EXCLUDED.pull_steps,
@@ -150,6 +169,9 @@ impl DeploymentRepo for PostgresStorage {
             .bind(&cmd.parameter_schema)
             .bind(cmd.concurrency_limit)
             .bind(cmd.collision_strategy.as_str())
+            .bind(cmd.misfire_policy.as_str())
+            .bind(cmd.catchup_window_secs)
+            .bind(cmd.late_run_expiration_secs)
             .bind(cmd.entrypoint)
             .bind(cmd.working_dir)
             .bind(pull_steps_val)

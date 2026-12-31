@@ -28,14 +28,16 @@ impl WorkerRepo for PostgresStorage {
     async fn register_worker(&self, cmd: RegisterWorker, now: DateTime<Utc>) -> Result<Worker> {
         let now_ts = truncate_micros(now);
         let id = WorkerId::new().into_uuid();
+        let session_id = Uuid::now_v7();
 
         let row = sqlx::query(
             r#"
-            INSERT INTO workers (id, work_pool_id, name, status, metadata, last_heartbeat_at, created_at, updated_at)
-            VALUES ($1, $2, $3, 'online', $4, $5, $5, $5)
+            INSERT INTO workers (id, work_pool_id, name, status, metadata, session_id, last_heartbeat_at, created_at, updated_at)
+            VALUES ($1, $2, $3, 'online', $4, $5, $6, $6, $6)
             ON CONFLICT (work_pool_id, name) DO UPDATE SET
                 status = 'online',
                 metadata = EXCLUDED.metadata,
+                session_id = EXCLUDED.session_id,
                 last_heartbeat_at = EXCLUDED.last_heartbeat_at,
                 updated_at = EXCLUDED.updated_at
             RETURNING id, work_pool_id, name, status, metadata, last_heartbeat_at, created_at, updated_at
@@ -45,6 +47,7 @@ impl WorkerRepo for PostgresStorage {
         .bind(cmd.work_pool_id.into_uuid())
         .bind(&cmd.name)
         .bind(&cmd.metadata)
+        .bind(session_id)
         .bind(now_ts)
         .fetch_one(self.pool())
         .await

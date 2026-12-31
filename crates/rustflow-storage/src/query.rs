@@ -12,6 +12,7 @@ pub enum FlowRunsCol {
     DeploymentId,
     WorkPoolId,
     WorkQueueId,
+    WorkerId,
     ParentTaskRunId,
     RootFlowRunId,
     Name,

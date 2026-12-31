@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use rustflow_core::{
     ApplyFlowRunState, CreateFlowRun, DeploymentId, FlowId, FlowRun, FlowRunFilter, FlowRunId,
     Pagination, Result, RunKind, RustflowError, StateTransition, StateTransitionId, StateType,
-    TaskRunId, WorkPoolId, WorkQueueId, now_utc, truncate_micros,
+    TaskRunId, WorkPoolId, WorkQueueId, WorkerId, now_utc, truncate_micros,
 };
 use sea_query::{Expr, ExprTrait, Order, PostgresQueryBuilder, Query};
 use sea_query_sqlx::SqlxBinder;
@@ -32,6 +32,9 @@ fn row_to_flow_run(row: &PgRow) -> Result<FlowRun> {
         work_queue_id: row
             .get::<Option<Uuid>, _>("work_queue_id")
             .map(WorkQueueId::from_uuid),
+        worker_id: row
+            .get::<Option<Uuid>, _>("worker_id")
+            .map(WorkerId::from_uuid),
         parent_task_run_id: row
             .get::<Option<Uuid>, _>("parent_task_run_id")
             .map(TaskRunId::from_uuid),
@@ -98,7 +101,7 @@ impl FlowRunRepo for PostgresStorage {
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 1, $19, $19)
                 ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
                 RETURNING
-                    id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                    id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
                     name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 "#,
@@ -135,7 +138,7 @@ impl FlowRunRepo for PostgresStorage {
                 )
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 1, $19, $19)
                 RETURNING
-                    id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                    id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
                     name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 "#,
@@ -190,7 +193,7 @@ impl FlowRunRepo for PostgresStorage {
                 sqlx::query(
                     r#"
                     SELECT
-                        id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                        id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
                         name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                         idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                     FROM flow_runs
@@ -212,7 +215,7 @@ impl FlowRunRepo for PostgresStorage {
         let row = sqlx::query(
             r#"
             SELECT
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
@@ -237,7 +240,7 @@ impl FlowRunRepo for PostgresStorage {
         let row = sqlx::query(
             r#"
             SELECT
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
@@ -264,6 +267,7 @@ impl FlowRunRepo for PostgresStorage {
             FlowRunsCol::DeploymentId,
             FlowRunsCol::WorkPoolId,
             FlowRunsCol::WorkQueueId,
+            FlowRunsCol::WorkerId,
             FlowRunsCol::ParentTaskRunId,
             FlowRunsCol::RootFlowRunId,
             FlowRunsCol::Name,
@@ -328,7 +332,7 @@ impl FlowRunRepo for PostgresStorage {
         let id = cmd.flow_run_id.into_uuid();
 
         let current = sqlx::query(
-            "SELECT state_type, version, start_time, end_time FROM flow_runs WHERE id = $1 FOR UPDATE",
+            "SELECT state_type, version, start_time, end_time, worker_id, worker_session_id FROM flow_runs WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -355,11 +359,22 @@ impl FlowRunRepo for PostgresStorage {
         let from_state_raw: String = current.get("state_type");
         let existing_start: Option<DateTime<Utc>> = current.get("start_time");
         let existing_end: Option<DateTime<Utc>> = current.get("end_time");
+        let existing_worker_id: Option<Uuid> = current.get("worker_id");
+        let existing_worker_session_id: Option<Uuid> = current.get("worker_session_id");
 
         let now = now_utc();
         let scheduled_start_time = cmd.state.scheduled_time.map(truncate_micros);
-        let start_time =
-            existing_start.or_else(|| (cmd.state.state_type == StateType::Running).then_some(now));
+        let (start_time, worker_id, worker_session_id) =
+            if cmd.state.state_type == StateType::Scheduled {
+                (None, None, None)
+            } else {
+                (
+                    existing_start
+                        .or_else(|| (cmd.state.state_type == StateType::Running).then_some(now)),
+                    existing_worker_id,
+                    existing_worker_session_id,
+                )
+            };
         let end_time = if cmd.state.state_type.is_terminal() {
             existing_end.or(Some(now))
         } else {
@@ -377,11 +392,13 @@ impl FlowRunRepo for PostgresStorage {
                 scheduled_start_time = COALESCE($6, scheduled_start_time),
                 start_time = $7,
                 end_time = $8,
+                worker_id = $9,
+                worker_session_id = $10,
                 version = version + 1,
-                updated_at = $9
-            WHERE id = $10 AND version = $11
+                updated_at = $11
+            WHERE id = $12 AND version = $13
             RETURNING
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             "#,
@@ -394,6 +411,8 @@ impl FlowRunRepo for PostgresStorage {
         .bind(scheduled_start_time)
         .bind(start_time)
         .bind(end_time)
+        .bind(worker_id)
+        .bind(worker_session_id)
         .bind(now)
         .bind(id)
         .bind(cmd.expected_version)
@@ -461,7 +480,7 @@ impl FlowRunRepo for PostgresStorage {
         let rows = sqlx::query(
             r#"
             SELECT
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
@@ -477,9 +496,10 @@ impl FlowRunRepo for PostgresStorage {
         rows.iter().map(row_to_flow_run).collect()
     }
 
-    async fn claim_pending_flow_runs(
+    async fn claim_pending_flow_runs_for_worker(
         &self,
         work_pool_id: WorkPoolId,
+        worker_id: Option<WorkerId>,
         limit: u32,
         now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>> {
@@ -493,6 +513,21 @@ impl FlowRunRepo for PostgresStorage {
         let pool_uuid = work_pool_id.into_uuid();
         let cutoff_ts = truncate_micros(now);
         let committed_ts = now_utc();
+
+        let (resolved_worker_id, resolved_session_id) = if let Some(wid) = worker_id {
+            let wid_uuid = wid.into_uuid();
+            let row = sqlx::query("SELECT session_id FROM workers WHERE id = $1")
+                .bind(wid_uuid)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_pg_err)?;
+            match row {
+                Some(r) => (Some(wid_uuid), r.get::<Option<Uuid>, _>("session_id")),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
 
         // Lock pool's queues and capped deployments in deterministic order so concurrent workers
         // cannot breach queue-level or deployment-level concurrency limits.
@@ -657,17 +692,21 @@ impl FlowRunRepo for PostgresStorage {
                     SET state_type = 'pending',
                         state_name = 'Pending',
                         state_message = 'claimed by worker pool',
+                        worker_id = $3,
+                        worker_session_id = $4,
                         version = version + 1,
                         updated_at = $1
                     WHERE id = $2
                     RETURNING
-                        id, flow_id, deployment_id, work_pool_id, work_queue_id, parent_task_run_id, root_flow_run_id,
+                        id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
                         name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
                         idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                     "#,
                 )
                 .bind(committed_ts)
                 .bind(id)
+                .bind(resolved_worker_id)
+                .bind(resolved_session_id)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(map_pg_err)?;
@@ -702,5 +741,90 @@ impl FlowRunRepo for PostgresStorage {
 
         tx.commit().await.map_err(map_pg_err)?;
         Ok(claimed)
+    }
+
+    async fn list_stale_pending_flow_runs(
+        &self,
+        updated_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<FlowRun>> {
+        let limit = limit.clamp(1, 1_000);
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
+                name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
+                idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
+            FROM flow_runs
+            WHERE state_type = 'pending' AND updated_at <= $1
+            ORDER BY updated_at ASC, id ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(truncate_micros(updated_before))
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        rows.iter().map(row_to_flow_run).collect()
+    }
+
+    async fn list_active_runs_with_stale_worker(&self, limit: u32) -> Result<Vec<FlowRun>> {
+        let limit = limit.clamp(1, 1_000);
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                fr.id, fr.flow_id, fr.deployment_id, fr.work_pool_id, fr.work_queue_id, fr.worker_id,
+                fr.parent_task_run_id, fr.root_flow_run_id, fr.name, fr.state_type, fr.state_name,
+                fr.state_message, fr.state_data_ref, fr.state_details, fr.parameters,
+                fr.idempotency_key, fr.scheduled_start_time, fr.start_time, fr.end_time, fr.version,
+                fr.created_at, fr.updated_at
+            FROM flow_runs fr
+            INNER JOIN workers w ON w.id = fr.worker_id
+            WHERE fr.state_type IN ('pending', 'running')
+              AND (
+                w.status = 'offline'
+                OR (fr.worker_session_id IS NOT NULL AND w.session_id IS NOT NULL AND fr.worker_session_id != w.session_id)
+              )
+            ORDER BY fr.updated_at ASC, fr.id ASC
+            LIMIT $1
+            "#,
+        )
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        rows.iter().map(row_to_flow_run).collect()
+    }
+
+    async fn list_overdue_scheduled_runs(
+        &self,
+        before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<FlowRun>> {
+        let limit = limit.clamp(1, 1_000);
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, parent_task_run_id, root_flow_run_id,
+                name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
+                idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
+            FROM flow_runs
+            WHERE state_type = 'scheduled'
+              AND scheduled_start_time IS NOT NULL
+              AND scheduled_start_time < $1
+            ORDER BY scheduled_start_time ASC, id ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(truncate_micros(before))
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+
+        rows.iter().map(row_to_flow_run).collect()
     }
 }

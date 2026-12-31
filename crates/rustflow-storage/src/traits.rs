@@ -172,6 +172,36 @@ pub trait FlowRunRepo: Send + Sync {
         work_pool_id: WorkPoolId,
         limit: u32,
         now: DateTime<Utc>,
+    ) -> Result<Vec<FlowRun>> {
+        self.claim_pending_flow_runs_for_worker(work_pool_id, None, limit, now)
+            .await
+    }
+
+    /// Atomically claims up to `limit` ready `Scheduled` flow runs for a specific worker,
+    /// recording the worker's ID and current registration session ID when present.
+    async fn claim_pending_flow_runs_for_worker(
+        &self,
+        work_pool_id: WorkPoolId,
+        worker_id: Option<WorkerId>,
+        limit: u32,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<FlowRun>>;
+
+    /// Lists `Pending` flow runs whose `updated_at <= updated_before` ordered oldest first.
+    async fn list_stale_pending_flow_runs(
+        &self,
+        updated_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<FlowRun>>;
+
+    /// Lists `Pending` or `Running` flow runs owned by an offline worker or a stale worker session.
+    async fn list_active_runs_with_stale_worker(&self, limit: u32) -> Result<Vec<FlowRun>>;
+
+    /// Lists `Scheduled` flow runs with `scheduled_start_time < before` ordered oldest first.
+    async fn list_overdue_scheduled_runs(
+        &self,
+        before: DateTime<Utc>,
+        limit: u32,
     ) -> Result<Vec<FlowRun>>;
 }
 

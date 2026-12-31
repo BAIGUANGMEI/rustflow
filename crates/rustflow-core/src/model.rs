@@ -161,6 +161,92 @@ impl std::str::FromStr for CollisionStrategy {
     }
 }
 
+/// Policy applied when a deployment misses scheduled trigger times (e.g. during server downtime).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MisfirePolicy {
+    /// Do not backfill missed triggers; wait for the next future occurrence.
+    Skip,
+    /// Coalesce missed triggers inside the catch-up window into the single most recent run.
+    #[default]
+    CatchUpLatest,
+    /// Backfill every missed trigger inside the catch-up window (bounded per tick).
+    CatchUpAll,
+}
+
+impl MisfirePolicy {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::CatchUpLatest => "catch_up_latest",
+            Self::CatchUpAll => "catch_up_all",
+        }
+    }
+}
+
+impl std::fmt::Display for MisfirePolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for MisfirePolicy {
+    type Err = RustflowError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "skip" => Ok(Self::Skip),
+            "catch_up_latest" => Ok(Self::CatchUpLatest),
+            "catch_up_all" => Ok(Self::CatchUpAll),
+            other => Err(RustflowError::InvalidInput(format!(
+                "invalid misfire_policy `{other}` (expected skip, catch_up_latest, or catch_up_all)"
+            ))),
+        }
+    }
+}
+
+/// Recovery action taken by the reaper when an active flow run is orphaned.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrphanRunAction {
+    /// Move the run back to `Scheduled` so an available worker can claim it (up to `max_orphan_requeues`).
+    #[default]
+    Requeue,
+    /// Mark the run `Crashed` immediately to release concurrency slots.
+    Crash,
+}
+
+impl OrphanRunAction {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Requeue => "requeue",
+            Self::Crash => "crash",
+        }
+    }
+}
+
+impl std::fmt::Display for OrphanRunAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for OrphanRunAction {
+    type Err = RustflowError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "requeue" => Ok(Self::Requeue),
+            "crash" => Ok(Self::Crash),
+            other => Err(RustflowError::InvalidInput(format!(
+                "invalid orphan run action `{other}` (expected requeue or crash)"
+            ))),
+        }
+    }
+}
+
 /// Registered worker polling/streaming from a work pool.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Worker {
@@ -270,6 +356,12 @@ pub struct Deployment {
     #[serde(default)]
     pub collision_strategy: CollisionStrategy,
     #[serde(default)]
+    pub misfire_policy: MisfirePolicy,
+    #[serde(default)]
+    pub catchup_window_secs: Option<i64>,
+    #[serde(default)]
+    pub late_run_expiration_secs: Option<i64>,
+    #[serde(default)]
     pub entrypoint: Option<String>,
     #[serde(default)]
     pub working_dir: Option<String>,
@@ -312,6 +404,12 @@ pub struct UpsertDeployment {
     #[serde(default)]
     pub collision_strategy: CollisionStrategy,
     #[serde(default)]
+    pub misfire_policy: MisfirePolicy,
+    #[serde(default)]
+    pub catchup_window_secs: Option<i64>,
+    #[serde(default)]
+    pub late_run_expiration_secs: Option<i64>,
+    #[serde(default)]
     pub entrypoint: Option<String>,
     #[serde(default)]
     pub working_dir: Option<String>,
@@ -334,6 +432,9 @@ impl UpsertDeployment {
             parameter_schema: serde_json::Value::Object(serde_json::Map::new()),
             concurrency_limit: None,
             collision_strategy: CollisionStrategy::Enqueue,
+            misfire_policy: MisfirePolicy::CatchUpLatest,
+            catchup_window_secs: None,
+            late_run_expiration_secs: None,
             entrypoint: None,
             working_dir: None,
             pull_steps: Vec::new(),
@@ -361,6 +462,8 @@ pub struct FlowRun {
     pub work_pool_id: Option<WorkPoolId>,
     #[serde(default)]
     pub work_queue_id: Option<WorkQueueId>,
+    #[serde(default)]
+    pub worker_id: Option<WorkerId>,
     pub parent_task_run_id: Option<TaskRunId>,
     pub root_flow_run_id: Option<FlowRunId>,
     pub name: String,

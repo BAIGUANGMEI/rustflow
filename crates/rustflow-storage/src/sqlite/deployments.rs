@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use rustflow_core::{
-    CollisionStrategy, Deployment, DeploymentId, FlowId, Pagination, PullStep, Result,
-    RustflowError, Schedule, UpsertDeployment, WorkPoolId, WorkQueueId, now_utc,
+    CollisionStrategy, Deployment, DeploymentId, FlowId, MisfirePolicy, Pagination, PullStep,
+    Result, RustflowError, Schedule, UpsertDeployment, WorkPoolId, WorkQueueId, now_utc,
 };
 use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
@@ -34,6 +34,8 @@ fn row_to_deployment(row: &SqliteRow) -> Result<Deployment> {
     }
     let collision_raw: String = row.get("collision_strategy");
     let collision_strategy: CollisionStrategy = collision_raw.parse()?;
+    let misfire_raw: String = row.get("misfire_policy");
+    let misfire_policy: MisfirePolicy = misfire_raw.parse()?;
     let pull_steps_raw: String = row.get("pull_steps_json");
     let pull_steps: Vec<PullStep> = serde_json::from_str(&pull_steps_raw)
         .map_err(|err| RustflowError::Serialization(format!("invalid pull_steps_json: {err}")))?;
@@ -65,6 +67,9 @@ fn row_to_deployment(row: &SqliteRow) -> Result<Deployment> {
         )?,
         concurrency_limit: row.get("concurrency_limit"),
         collision_strategy,
+        misfire_policy,
+        catchup_window_secs: row.get("catchup_window_secs"),
+        late_run_expiration_secs: row.get("late_run_expiration_secs"),
         entrypoint: row.get("entrypoint"),
         working_dir: row.get("working_dir"),
         pull_steps,
@@ -75,7 +80,7 @@ fn row_to_deployment(row: &SqliteRow) -> Result<Deployment> {
     })
 }
 
-const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule_json, schedules_json, parameters_json, parameter_schema_json, concurrency_limit, collision_strategy, entrypoint, working_dir, pull_steps_json, paused, version, created_at, updated_at";
+const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule_json, schedules_json, parameters_json, parameter_schema_json, concurrency_limit, collision_strategy, misfire_policy, catchup_window_secs, late_run_expiration_secs, entrypoint, working_dir, pull_steps_json, paused, version, created_at, updated_at";
 
 #[async_trait]
 impl DeploymentRepo for SqliteStorage {
@@ -83,6 +88,16 @@ impl DeploymentRepo for SqliteStorage {
         if cmd.concurrency_limit.is_some_and(|n| n < 1) {
             return Err(RustflowError::InvalidInput(
                 "deployment concurrency_limit must be >= 1".to_string(),
+            ));
+        }
+        if cmd.catchup_window_secs.is_some_and(|n| n < 0) {
+            return Err(RustflowError::InvalidInput(
+                "deployment catchup_window_secs must be >= 0".to_string(),
+            ));
+        }
+        if cmd.late_run_expiration_secs.is_some_and(|n| n < 0) {
+            return Err(RustflowError::InvalidInput(
+                "deployment late_run_expiration_secs must be >= 0".to_string(),
             ));
         }
 
@@ -134,9 +149,10 @@ impl DeploymentRepo for SqliteStorage {
             INSERT INTO deployments (
                 id, flow_id, work_pool_id, work_queue_id, name, schedule_json, schedules_json,
                 parameters_json, parameter_schema_json, concurrency_limit, collision_strategy,
+                misfire_policy, catchup_window_secs, late_run_expiration_secs,
                 entrypoint, working_dir, pull_steps_json, paused, version, created_at, updated_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?16, ?16)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 1, ?19, ?19)
             ON CONFLICT (flow_id, name) DO UPDATE SET
                 work_pool_id = excluded.work_pool_id,
                 work_queue_id = excluded.work_queue_id,
@@ -146,6 +162,9 @@ impl DeploymentRepo for SqliteStorage {
                 parameter_schema_json = excluded.parameter_schema_json,
                 concurrency_limit = excluded.concurrency_limit,
                 collision_strategy = excluded.collision_strategy,
+                misfire_policy = excluded.misfire_policy,
+                catchup_window_secs = excluded.catchup_window_secs,
+                late_run_expiration_secs = excluded.late_run_expiration_secs,
                 entrypoint = excluded.entrypoint,
                 working_dir = excluded.working_dir,
                 pull_steps_json = excluded.pull_steps_json,
@@ -168,6 +187,9 @@ impl DeploymentRepo for SqliteStorage {
             .bind(parameter_schema_json)
             .bind(cmd.concurrency_limit)
             .bind(cmd.collision_strategy.as_str())
+            .bind(cmd.misfire_policy.as_str())
+            .bind(cmd.catchup_window_secs)
+            .bind(cmd.late_run_expiration_secs)
             .bind(cmd.entrypoint)
             .bind(cmd.working_dir)
             .bind(pull_steps_json)

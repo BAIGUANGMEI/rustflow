@@ -3,6 +3,7 @@ use chrono::{DateTime, Utc};
 use rustflow_core::{RegisterWorker, Result, RustflowError, WorkPoolId, Worker, WorkerId, now_utc};
 use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
+use uuid::Uuid;
 
 use super::SqliteStorage;
 use super::codec::{
@@ -34,15 +35,17 @@ impl WorkerRepo for SqliteStorage {
     async fn register_worker(&self, cmd: RegisterWorker, now: DateTime<Utc>) -> Result<Worker> {
         let now_us = encode_ts(now);
         let id_str = encode_uuid(WorkerId::new().into_uuid());
+        let session_id_str = encode_uuid(Uuid::now_v7());
         let metadata_json = encode_json(&cmd.metadata)?;
 
         let row = sqlx::query(
             r#"
-            INSERT INTO workers (id, work_pool_id, name, status, metadata_json, last_heartbeat_at, created_at, updated_at)
-            VALUES (?1, ?2, ?3, 'online', ?4, ?5, ?5, ?5)
+            INSERT INTO workers (id, work_pool_id, name, status, metadata_json, session_id, last_heartbeat_at, created_at, updated_at)
+            VALUES (?1, ?2, ?3, 'online', ?4, ?5, ?6, ?6, ?6)
             ON CONFLICT (work_pool_id, name) DO UPDATE SET
                 status = 'online',
                 metadata_json = excluded.metadata_json,
+                session_id = excluded.session_id,
                 last_heartbeat_at = excluded.last_heartbeat_at,
                 updated_at = excluded.updated_at
             RETURNING id, work_pool_id, name, status, metadata_json, last_heartbeat_at, created_at, updated_at
@@ -52,6 +55,7 @@ impl WorkerRepo for SqliteStorage {
         .bind(encode_uuid(cmd.work_pool_id.into_uuid()))
         .bind(&cmd.name)
         .bind(metadata_json)
+        .bind(session_id_str)
         .bind(now_us)
         .fetch_one(self.write_pool())
         .await
