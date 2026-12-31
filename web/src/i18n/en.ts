@@ -23,6 +23,10 @@ export const en = {
   'sidebar.metrics': 'Prometheus /metrics',
   'sidebar.apiDocs': 'API Docs (/docs)',
   'sidebar.collapse': 'Toggle navigation',
+  'sidebar.close': 'Close navigation',
+  'sidebar.navigation': 'Primary navigation',
+  'topbar.language': 'Switch language',
+  'topbar.autoRefresh': 'Auto refresh interval',
 
   'topbar.search': 'Search or jump to…',
   'topbar.auth': 'Auth',

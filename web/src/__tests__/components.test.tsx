@@ -1144,6 +1144,35 @@ describe('WebUI interactive components', () => {
     fetchSpy.mockRestore();
   });
 
+  it('Layout keeps compact settings in the drawer, closes nested popups first and restores focus', async () => {
+    localStorage.clear();
+    const spy = mockJsonFetch({ '/api/v1/stats': { metrics: {} } });
+    try {
+      withProviders(<Layout><span>Content</span></Layout>);
+      const menu = screen.getByRole('button', { name: 'Toggle navigation' });
+      fireEvent.click(menu);
+      const drawer = within(await screen.findByRole('dialog', { name: 'Primary navigation' }));
+      expect(drawer.getByRole('button', { name: 'Close navigation' })).toHaveFocus();
+      expect(menu).toHaveAttribute('aria-expanded', 'true');
+      expect(menu.closest('[inert]')).not.toBeNull();
+      const refresh = drawer.getByLabelText('Auto refresh interval');
+      await selectRadixOption(refresh, '15s');
+      expect(localStorage.getItem('rf_refresh_ms')).toBe('15000');
+      fireEvent.keyDown(drawer.getByLabelText('Timezone'), { key: 'ArrowDown' });
+      await screen.findByRole('listbox');
+      fireEvent.keyDown(document.activeElement || window, { key: 'Escape', bubbles: true, cancelable: true });
+      await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(menu).toHaveFocus();
+      expect(menu.closest('[inert]')).toBeNull();
+    } finally {
+      localStorage.clear();
+      spy.mockRestore();
+    }
+  });
+
   it('Layout timezone switcher persists selection and updates displayed timestamps immediately', async () => {
     localStorage.clear();
     localStorage.setItem(TIMEZONE_STORAGE_KEY, 'UTC');

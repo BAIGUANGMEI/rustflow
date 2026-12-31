@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -28,7 +28,7 @@ import { buildTimeZoneOptions } from '../lib/timezone';
 import { useI18n, type TranslationKey } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { RouteId } from '../types/api';
-import { Select } from './ui/Primitives';
+import { hasOpenRadixPopup, Select } from './ui/Primitives';
 
 interface NavDef {
   id: RouteId;
@@ -75,14 +75,35 @@ export function Layout({ children }: { children: React.ReactNode }) {
     manualRefreshAll,
   } = useWorkbench();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const closeMenu = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!sidebarOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSidebarOpen(false);
+    const trigger = menuTrigger.current;
+    closeMenu.current?.focus();
+    const desktop = window.matchMedia('(min-width: 64rem)');
+    const onResize = () => {
+      if (desktop.matches) setSidebarOpen(false);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const onKey = (e: KeyboardEvent) => {
+      if (hasOpenRadixPopup() || e.defaultPrevented) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSidebarOpen(false);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        setSidebarOpen(false);
+      }
+    };
+    desktop.addEventListener('change', onResize);
+    // The viewport can cross the breakpoint between opening and subscribing.
+    onResize();
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      desktop.removeEventListener('change', onResize);
+      window.removeEventListener('keydown', onKey, true);
+      if (!desktop.matches && !document.querySelector('[role="dialog"]')) trigger?.focus();
+    };
   }, [sidebarOpen]);
 
   const statsQuery = useQuery({
@@ -134,6 +155,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               key={item.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => handleNav(item.id)}
               className={`group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors ${
                 active
@@ -165,9 +187,50 @@ export function Layout({ children }: { children: React.ReactNode }) {
     </div>
   );
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col">
-      <div className="flex h-14 items-center justify-between border-b border-[var(--border-subtle)] px-4">
+  const refreshSelect = (mobile: boolean) => (
+    <Select
+      id={mobile ? 'mobile-auto-refresh-select' : 'auto-refresh-select'}
+      ariaLabel={t('topbar.autoRefresh')}
+      size={mobile ? 'sm' : 'md'}
+      value={String(refreshMs)}
+      onValueChange={(v) => setRefreshMs(Number(v))}
+      className="min-w-[78px]"
+      options={[
+        { value: '0', label: t('topbar.off') },
+        { value: '3000', label: '3s' },
+        { value: '5000', label: '5s' },
+        { value: '15000', label: '15s' },
+        { value: '30000', label: '30s' },
+      ]}
+    />
+  );
+
+  const appearanceControls = (
+    <>
+      <button
+        type="button"
+        onClick={toggleLang}
+        className="rf-btn rf-btn-ghost bg-[var(--surface)] font-medium"
+        title={t('topbar.language')}
+      >
+        {lang === 'en' ? '中文' : 'EN'}
+      </button>
+
+      <button
+        type="button"
+        onClick={toggleTheme}
+        title={t('topbar.theme')}
+        aria-label={t('topbar.theme')}
+        className="rf-btn rf-btn-ghost rf-btn-icon bg-[var(--surface)]"
+      >
+        {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+      </button>
+    </>
+  );
+
+  const sidebarContent = (mobile: boolean) => (
+    <div className="flex h-full flex-col overflow-y-auto">
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
         <button
           type="button"
           onClick={() => handleNav('overview')}
@@ -193,17 +256,20 @@ export function Layout({ children }: { children: React.ReactNode }) {
             </div>
           </div>
         </button>
-        <button
-          type="button"
-          onClick={() => setSidebarOpen(false)}
-          className="rf-btn rf-btn-ghost rf-btn-icon rf-btn-sm border-transparent lg:hidden"
-          aria-label="Close navigation"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        {mobile && (
+          <button
+            ref={closeMenu}
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            className="rf-btn rf-btn-ghost rf-btn-icon border-transparent"
+            aria-label={t('sidebar.close')}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4" aria-label="Primary navigation">
+      <nav className="min-h-36 flex-1 overflow-y-auto px-3 py-4" aria-label={t('sidebar.navigation')}>
         {renderSection('monitor')}
         {renderSection('operate')}
       </nav>
@@ -247,23 +313,35 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 {resolvedTimeZone} · {timeZoneOffset}
               </span>
             </div>
-            <div className="pt-1.5 md:hidden">
-              <Select
-                id="mobile-display-timezone-select"
-                ariaLabel={t('sidebar.timezone')}
-                size="sm"
-                value={timeZone}
-                onValueChange={setTimeZone}
-                className="w-full"
-                contentClassName="w-[228px]"
-                options={buildTimeZoneOptions(timeZone, lang)}
-              />
-            </div>
+            {mobile && (
+              <>
+                <div className="pt-1.5 md:hidden">
+                  <Select
+                    id="mobile-display-timezone-select"
+                    ariaLabel={t('sidebar.timezone')}
+                    size="sm"
+                    value={timeZone}
+                    onValueChange={setTimeZone}
+                    className="w-full"
+                    contentClassName="w-[228px]"
+                    options={buildTimeZoneOptions(timeZone, lang)}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1.5 sm:hidden">
+                  <label htmlFor="mobile-auto-refresh-select">{t('topbar.autoRefresh')}</label>
+                  {refreshSelect(true)}
+                </div>
+                <div className="flex items-center gap-2 pt-1.5 sm:hidden">{appearanceControls}</div>
+              </>
+            )}
           </div>
           <div className="mt-2.5 flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-2">
             <button
               type="button"
-              onClick={() => setMetricsModalOpen(true)}
+              onClick={() => {
+                setSidebarOpen(false);
+                setMetricsModalOpen(true);
+              }}
               className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
             >
               <BarChart3 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -286,7 +364,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     <div className="flex h-full overflow-hidden bg-[var(--bg)]">
       {/* Desktop Sidebar */}
       <aside className="hidden w-[236px] shrink-0 border-r border-[var(--border)] bg-[var(--bg-sidebar)] lg:block">
-        {sidebarContent}
+        {sidebarContent(false)}
       </aside>
 
       {/* Mobile Drawer Sidebar */}
@@ -295,7 +373,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           className="fixed inset-0 z-40 flex lg:hidden"
           role="dialog"
           aria-modal="true"
-          aria-label={t('nav.overview')}
+          aria-label={t('sidebar.navigation')}
         >
           <div
             className="fixed inset-0 backdrop-blur-[2px]"
@@ -303,23 +381,25 @@ export function Layout({ children }: { children: React.ReactNode }) {
             onClick={() => setSidebarOpen(false)}
           />
           <aside className="relative z-10 h-full w-[252px] border-r border-[var(--border)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-lg)]">
-            {sidebarContent}
+            {sidebarContent(true)}
           </aside>
         </div>
       )}
 
       {/* Main Column */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div inert={sidebarOpen} className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <header
-          className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-4 backdrop-blur-md lg:px-6"
+          className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-4 backdrop-blur-md max-sm:[&_button]:min-h-[38px] max-sm:[&_button]:min-w-[38px] lg:px-6"
           style={{ background: 'var(--bg-topbar)' }}
         >
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
+              ref={menuTrigger}
+              aria-expanded={sidebarOpen}
               onClick={() => setSidebarOpen(true)}
               aria-label={t('sidebar.collapse')}
-              className="rf-btn rf-btn-ghost rf-btn-icon bg-[var(--surface)] lg:hidden"
+              className="rf-btn rf-btn-ghost rf-btn-icon shrink-0 bg-[var(--surface)] lg:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -338,41 +418,28 @@ export function Layout({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
               aria-label={t('topbar.search')}
-              className="flex h-[32px] w-8 cursor-pointer items-center justify-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-0 text-[12px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)] sm:w-56 sm:justify-start sm:px-2.5"
+              className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-0 text-[12px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)] xl:w-56 xl:justify-start xl:px-2.5"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden flex-1 truncate text-left sm:inline">{t('topbar.search')}</span>
-              <kbd className="hidden rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] sm:inline">
+              <span className="hidden flex-1 truncate text-left xl:inline">{t('topbar.search')}</span>
+              <kbd className="hidden rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] xl:inline">
                 Ctrl K
               </kbd>
             </button>
 
-            <Select
-              id="auto-refresh-select"
-              ariaLabel="Auto refresh interval"
-              size="md"
-              value={String(refreshMs)}
-              onValueChange={(v) => setRefreshMs(Number(v))}
-              className="hidden min-w-[78px] sm:inline-flex"
-              options={[
-                { value: '0', label: t('topbar.off') },
-                { value: '3000', label: '3s' },
-                { value: '5000', label: '5s' },
-                { value: '15000', label: '15s' },
-                { value: '30000', label: '30s' },
-              ]}
-            />
-
-            <Select
-              id="display-timezone-select"
-              ariaLabel={t('topbar.timezone')}
-              size="md"
-              value={timeZone}
-              onValueChange={setTimeZone}
-              className="hidden min-w-[84px] max-w-[128px] md:inline-flex"
-              contentClassName="w-[270px]"
-              options={buildTimeZoneOptions(timeZone, lang)}
-            />
+            <div className="hidden sm:block">{refreshSelect(false)}</div>
+            <div className="hidden md:block">
+              <Select
+                id="display-timezone-select"
+                ariaLabel={t('topbar.timezone')}
+                size="md"
+                value={timeZone}
+                onValueChange={setTimeZone}
+                className="min-w-[84px] max-w-[128px]"
+                contentClassName="w-[270px]"
+                options={buildTimeZoneOptions(timeZone, lang)}
+              />
+            </div>
 
             <button
               type="button"
@@ -387,15 +454,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className={`rf-btn ${
+              className={`rf-btn max-md:w-[32px] max-md:px-0 ${
                 authActive
                   ? 'border-[var(--ok)]/40 bg-[var(--ok-soft)] text-[var(--ok)] hover:border-[var(--ok)]/60'
                   : 'rf-btn-ghost bg-[var(--surface)]'
               }`}
+              aria-label={t('auth.title')}
               title={t('auth.title')}
             >
               <KeyRound className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">
+              <span className="hidden max-w-24 truncate md:inline lg:max-w-32">
                 {auth.workspace
                   ? auth.workspace
                   : authActive
@@ -404,24 +472,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={toggleLang}
-              className="rf-btn rf-btn-ghost bg-[var(--surface)] font-medium"
-              title="Switch language"
-            >
-              {lang === 'en' ? '中文' : 'EN'}
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={t('topbar.theme')}
-              aria-label={t('topbar.theme')}
-              className="rf-btn rf-btn-ghost rf-btn-icon bg-[var(--surface)]"
-            >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            </button>
+            <div className="hidden items-center gap-2 sm:flex">{appearanceControls}</div>
           </div>
         </header>
 
