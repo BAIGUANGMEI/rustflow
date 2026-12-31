@@ -64,3 +64,33 @@ def test_flow_exit_drains_unawaited_dependency_chain(rustflow_server: str, async
     assert detail["flow_run"]["state_type"] == "completed"
     assert len(detail["task_runs"]) == 3
     assert {row["state_type"] for row in detail["task_runs"]} == {"completed"}
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_deep_dependency_failure_resolves_every_future(cancel: bool) -> None:
+    from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+
+    from rustflow import FlowRunContext, TaskFuture
+    from rustflow.context import _current_flow
+
+    @task(name="skipped")
+    def skipped(value):
+        raise AssertionError("a downstream task must not run after its dependency fails")
+
+    root = Future()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        context = FlowRunContext(session=None, flow_run_id="test", executor=executor)
+        token = _current_flow.set(context)
+        try:
+            last = TaskFuture(root, "root")
+            for _ in range(500):
+                last = skipped.submit(last)
+            if cancel:
+                root.cancel()
+            else:
+                root.set_exception(ValueError("upstream failure"))
+            with pytest.raises(CancelledError if cancel else ValueError):
+                last.result(timeout=3)
+        finally:
+            _current_flow.reset(token)
+    assert context._pending_submissions == 0

@@ -1598,36 +1598,40 @@ def task(
             fut._future = outer
             flow_ctx._track_submission(outer)
             gate_lock = threading.Lock()
-            remaining = [len(pending_underlying)]
-            dispatched = [False]
+            remaining = len(pending_underlying)
+            dispatched = False
 
-            def _run_into_outer() -> None:
+            def _run_into_outer(cancelled: bool, failure: Optional[BaseException]) -> None:
+                if cancelled:
+                    outer.cancel()
+                    return
                 if not outer.set_running_or_notify_cancel():
                     return
+                if failure is not None:
+                    outer.set_exception(failure)
+                    return
                 try:
-                    outer.set_result(_run_in_thread())
+                    result = _run_in_thread()
                 except BaseException as exc:
                     outer.set_exception(exc)
+                else:
+                    outer.set_result(result)
 
             def _on_upstream_done(done_fut: Future[Any]) -> None:
+                nonlocal remaining, dispatched
                 with gate_lock:
-                    if dispatched[0]:
+                    if dispatched:
                         return
-                    if done_fut.cancelled():
-                        dispatched[0] = True
-                        outer.cancel()
+                    cancelled = done_fut.cancelled()
+                    failure = None if cancelled else done_fut.exception()
+                    remaining -= 1
+                    if remaining and not cancelled and failure is None:
                         return
-                    exc = done_fut.exception()
-                    if exc is not None:
-                        dispatched[0] = True
-                        outer.set_exception(exc)
-                        return
-                    remaining[0] -= 1
-                    if remaining[0] > 0:
-                        return
-                    dispatched[0] = True
+                    dispatched = True
+                # Future callbacks run inline. Completing failures here would
+                # recurse through the entire DAG and strand deep descendants.
                 try:
-                    flow_ctx.executor.submit(_run_into_outer)
+                    flow_ctx.executor.submit(_run_into_outer, cancelled, failure)
                 except BaseException as exc:
                     outer.set_exception(exc)
 
