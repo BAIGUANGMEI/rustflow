@@ -15,11 +15,15 @@ from .exceptions import RustflowError
 DEFAULT_API_URL = "http://127.0.0.1:4200"
 
 
-def _resolve_endpoint(api_url: Optional[str], api_key: Optional[str]) -> tuple[str, Optional[str]]:
+def _resolve_endpoint(
+    api_url: Optional[str], api_key: Optional[str], workspace: Optional[str] = None
+) -> tuple[str, Optional[str], Optional[str]]:
     ctx = _current_flow.get()
     url = api_url or (ctx.api_url if ctx is not None else None) or os.environ.get("RUSTFLOW_API_URL") or DEFAULT_API_URL
     key = api_key if api_key is not None else (ctx.api_key if ctx is not None else os.environ.get("RUSTFLOW_API_KEY"))
-    return url.rstrip("/"), (key.strip() if key and key.strip() else None)
+    ws = workspace if workspace is not None else ((ctx.workspace if ctx is not None else None) or os.environ.get("RUSTFLOW_WORKSPACE"))
+    clean_ws = ws.strip() if ws and ws.strip() else None
+    return url.rstrip("/"), (key.strip() if key and key.strip() else None), clean_ws
 
 
 def _request_json(
@@ -27,10 +31,13 @@ def _request_json(
     url: str,
     api_key: Optional[str],
     body: Optional[dict[str, Any]] = None,
+    workspace: Optional[str] = None,
 ) -> tuple[int, Any]:
     headers: dict[str, str] = {}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    if workspace:
+        headers["X-Rustflow-Workspace"] = workspace
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
@@ -55,11 +62,12 @@ def get_variable(
     *,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> Any:
     """Fetches a variable value by key (returns `default` when not found)."""
-    base, token = _resolve_endpoint(api_url, api_key)
+    base, token, ws = _resolve_endpoint(api_url, api_key, workspace)
     encoded = urllib.parse.quote(key, safe="")
-    status, payload = _request_json("GET", f"{base}/api/v1/variables/{encoded}", token)
+    status, payload = _request_json("GET", f"{base}/api/v1/variables/{encoded}", token, workspace=ws)
     if status == 404:
         return default
     if status >= 400:
@@ -76,16 +84,17 @@ def set_variable(
     description: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
     """Creates or updates a variable or encrypted secret on the server."""
-    base, token = _resolve_endpoint(api_url, api_key)
+    base, token, ws = _resolve_endpoint(api_url, api_key, workspace)
     body = {
         "key": key,
         "value": value,
         "is_secret": is_secret,
         "description": description,
     }
-    status, payload = _request_json("POST", f"{base}/api/v1/variables", token, body=body)
+    status, payload = _request_json("POST", f"{base}/api/v1/variables", token, body=body, workspace=ws)
     if status >= 400:
         msg = payload.get("error") if isinstance(payload, dict) else str(payload)
         raise RustflowError(f"set_variable({key!r}) failed ({status}): {msg}")
@@ -97,11 +106,12 @@ def delete_variable(
     *,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> bool:
     """Deletes a variable by key. Returns True if deleted, False if absent."""
-    base, token = _resolve_endpoint(api_url, api_key)
+    base, token, ws = _resolve_endpoint(api_url, api_key, workspace)
     encoded = urllib.parse.quote(key, safe="")
-    status, payload = _request_json("DELETE", f"{base}/api/v1/variables/{encoded}", token)
+    status, payload = _request_json("DELETE", f"{base}/api/v1/variables/{encoded}", token, workspace=ws)
     if status == 404:
         return False
     if status >= 400:

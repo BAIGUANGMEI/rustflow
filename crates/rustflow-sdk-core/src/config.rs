@@ -8,6 +8,7 @@ use std::time::Duration;
 pub struct ClientConfig {
     pub endpoint: String,
     pub api_key: Option<String>,
+    pub workspace: Option<String>,
     pub connect_timeout: Duration,
     pub request_timeout: Duration,
     pub max_retries: u32,
@@ -23,6 +24,7 @@ impl fmt::Debug for ClientConfig {
         f.debug_struct("ClientConfig")
             .field("endpoint", &self.endpoint)
             .field("api_key", &self.api_key.as_deref().map(|_| "[REDACTED]"))
+            .field("workspace", &self.workspace)
             .field("connect_timeout", &self.connect_timeout)
             .field("request_timeout", &self.request_timeout)
             .field("max_retries", &self.max_retries)
@@ -42,9 +44,14 @@ impl ClientConfig {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let workspace = std::env::var("RUSTFLOW_WORKSPACE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Self {
             endpoint: endpoint.into(),
             api_key,
+            workspace,
             connect_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(30),
             max_retries: 3,
@@ -59,6 +66,14 @@ impl ClientConfig {
     #[must_use]
     pub fn with_api_key(mut self, api_key: Option<String>) -> Self {
         self.api_key = api_key
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    #[must_use]
+    pub fn with_workspace(mut self, workspace: Option<String>) -> Self {
+        self.workspace = workspace
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         self

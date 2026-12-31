@@ -15,7 +15,9 @@ from .exceptions import RustflowError
 DEFAULT_API_URL = "http://127.0.0.1:4200"
 
 
-def _resolve_endpoint(api_url: Optional[str], api_key: Optional[str]) -> tuple[str, Optional[str]]:
+def _resolve_endpoint(
+    api_url: Optional[str], api_key: Optional[str], workspace: Optional[str] = None
+) -> tuple[str, Optional[str], Optional[str]]:
     flow_ctx = _current_flow.get()
     endpoint = (
         api_url
@@ -29,7 +31,13 @@ def _resolve_endpoint(api_url: Optional[str], api_key: Optional[str]) -> tuple[s
         else ((flow_ctx.api_key if flow_ctx is not None else None) or os.environ.get("RUSTFLOW_API_KEY"))
     )
     token = token.strip() if token and token.strip() else None
-    return endpoint, token
+    ws = (
+        workspace
+        if workspace is not None
+        else ((flow_ctx.workspace if flow_ctx is not None else None) or os.environ.get("RUSTFLOW_WORKSPACE"))
+    )
+    ws = ws.strip() if ws and ws.strip() else None
+    return endpoint, token, ws
 
 
 def _http_json(
@@ -37,10 +45,13 @@ def _http_json(
     url: str,
     api_key: Optional[str],
     body: Optional[dict[str, Any]] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
     headers: dict[str, str] = {}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    if workspace:
+        headers["X-Rustflow-Workspace"] = workspace
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -56,10 +67,10 @@ def _http_json(
 
 
 def list_block_types(
-    *, api_url: Optional[str] = None, api_key: Optional[str] = None
+    *, api_url: Optional[str] = None, api_key: Optional[str] = None, workspace: Optional[str] = None
 ) -> list[dict[str, Any]]:
-    endpoint, token = _resolve_endpoint(api_url, api_key)
-    return _http_json("GET", f"{endpoint}/api/v1/block-types", token).get("block_types", [])
+    endpoint, token, ws = _resolve_endpoint(api_url, api_key, workspace)
+    return _http_json("GET", f"{endpoint}/api/v1/block-types", token, workspace=ws).get("block_types", [])
 
 
 def save_block(
@@ -70,15 +81,16 @@ def save_block(
     description: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
-    endpoint, token = _resolve_endpoint(api_url, api_key)
+    endpoint, token, ws = _resolve_endpoint(api_url, api_key, workspace)
     payload = {
         "block_type_slug": block_type_slug,
         "name": name,
         "data": data,
         "description": description,
     }
-    return _http_json("POST", f"{endpoint}/api/v1/blocks", token, payload)["block"]
+    return _http_json("POST", f"{endpoint}/api/v1/blocks", token, payload, workspace=ws)["block"]
 
 
 def load_block(
@@ -87,11 +99,12 @@ def load_block(
     *,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
-    endpoint, token = _resolve_endpoint(api_url, api_key)
+    endpoint, token, ws = _resolve_endpoint(api_url, api_key, workspace)
     t_seg = urllib.parse.quote(block_type_slug, safe="")
     n_seg = urllib.parse.quote(name, safe="")
-    return _http_json("GET", f"{endpoint}/api/v1/blocks/{t_seg}/{n_seg}", token)["block"]
+    return _http_json("GET", f"{endpoint}/api/v1/blocks/{t_seg}/{n_seg}", token, workspace=ws)["block"]
 
 
 def delete_block(
@@ -100,11 +113,12 @@ def delete_block(
     *,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> bool:
-    endpoint, token = _resolve_endpoint(api_url, api_key)
+    endpoint, token, ws = _resolve_endpoint(api_url, api_key, workspace)
     t_seg = urllib.parse.quote(block_type_slug, safe="")
     n_seg = urllib.parse.quote(name, safe="")
-    return bool(_http_json("DELETE", f"{endpoint}/api/v1/blocks/{t_seg}/{n_seg}", token).get("deleted"))
+    return bool(_http_json("DELETE", f"{endpoint}/api/v1/blocks/{t_seg}/{n_seg}", token, workspace=ws).get("deleted"))
 
 
 class Block:
@@ -117,7 +131,13 @@ class Block:
         self.data = data
         self.description = description
 
-    def save(self, *, api_url: Optional[str] = None, api_key: Optional[str] = None) -> dict[str, Any]:
+    def save(
+        self,
+        *,
+        api_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        workspace: Optional[str] = None,
+    ) -> dict[str, Any]:
         return save_block(
             self.block_type_slug,
             self.name,
@@ -125,13 +145,19 @@ class Block:
             description=self.description,
             api_url=api_url,
             api_key=api_key,
+            workspace=workspace,
         )
 
     @classmethod
     def load(
-        cls, name: str, *, api_url: Optional[str] = None, api_key: Optional[str] = None
+        cls,
+        name: str,
+        *,
+        api_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        workspace: Optional[str] = None,
     ) -> Block:
-        doc = load_block(cls.block_type_slug, name, api_url=api_url, api_key=api_key)
+        doc = load_block(cls.block_type_slug, name, api_url=api_url, api_key=api_key, workspace=workspace)
         return cls(name=doc["name"], data=doc["data"], description=doc.get("description"))
 
 

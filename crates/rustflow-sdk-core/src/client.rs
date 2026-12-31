@@ -23,6 +23,7 @@ pub struct RustflowClient {
     config: ClientConfig,
     channel: Channel,
     auth_header: Option<MetadataValue<Ascii>>,
+    workspace_header: Option<MetadataValue<Ascii>>,
 }
 
 fn map_status(status: Status) -> RustflowError {
@@ -62,6 +63,15 @@ impl RustflowClient {
             }
             None => None,
         };
+        let workspace_header = match config.workspace.as_deref() {
+            Some(ws) => {
+                let parsed: MetadataValue<Ascii> = ws.parse().map_err(|err| {
+                    RustflowError::Config(format!("invalid workspace header: {err}"))
+                })?;
+                Some(parsed)
+            }
+            None => None,
+        };
 
         let mut endpoint = Endpoint::from_shared(config.endpoint.clone())
             .map_err(|err| RustflowError::Config(format!("invalid endpoint URL: {err}")))?
@@ -82,6 +92,7 @@ impl RustflowClient {
             config,
             channel,
             auth_header,
+            workspace_header,
         })
     }
 
@@ -97,6 +108,7 @@ impl RustflowClient {
             config,
             channel,
             auth_header: None,
+            workspace_header: None,
         }
     }
 
@@ -112,6 +124,10 @@ impl RustflowClient {
         let mut req = Request::new(payload);
         if let Some(ref val) = self.auth_header {
             req.metadata_mut().insert("authorization", val.clone());
+        }
+        if let Some(ref ws) = self.workspace_header {
+            req.metadata_mut()
+                .insert("x-rustflow-workspace", ws.clone());
         }
         req
     }
@@ -395,6 +411,7 @@ impl RustflowClient {
     pub async fn heartbeat_worker(
         &self,
         worker_id: impl Into<String>,
+        session_id: impl Into<String>,
         status: impl Into<String>,
         active_runs: u32,
     ) -> Result<v1::HeartbeatResponse> {
@@ -403,6 +420,7 @@ impl RustflowClient {
             worker_id: worker_id.into(),
             status: status.into(),
             active_runs,
+            session_id: session_id.into(),
         };
         let resp = client
             .heartbeat(self.auth_request(req))
@@ -414,6 +432,7 @@ impl RustflowClient {
     pub async fn poll_work(
         &self,
         worker_id: impl Into<String>,
+        session_id: impl Into<String>,
         work_pool_id: impl Into<String>,
         limit: u32,
     ) -> Result<Vec<v1::WorkAssignment>> {
@@ -422,6 +441,7 @@ impl RustflowClient {
             worker_id: worker_id.into(),
             work_pool_id: work_pool_id.into(),
             limit: limit.max(1),
+            session_id: session_id.into(),
         };
         let resp = client
             .poll_work(self.auth_request(req))
@@ -433,6 +453,7 @@ impl RustflowClient {
     pub async fn report_infra_event(
         &self,
         worker_id: impl Into<String>,
+        session_id: impl Into<String>,
         flow_run_id: impl Into<String>,
         event_kind: impl Into<String>,
         message: impl Into<String>,
@@ -444,6 +465,7 @@ impl RustflowClient {
             event_kind: event_kind.into(),
             message: message.into(),
             occurred_at: Some(datetime_to_proto(rustflow_core::now_utc())),
+            session_id: session_id.into(),
         };
         client
             .report_infra_event(self.auth_request(req))

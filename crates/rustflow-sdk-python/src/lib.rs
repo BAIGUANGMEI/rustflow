@@ -72,7 +72,7 @@ struct NativeFlowSession {
 #[pymethods]
 impl NativeFlowSession {
     #[staticmethod]
-    #[pyo3(signature = (endpoint, namespace, flow_name, run_name, parameters_json="{}", attach_flow_run_id=None, parent_task_run_id=None, root_flow_run_id=None, api_key=None))]
+    #[pyo3(signature = (endpoint, namespace, flow_name, run_name, parameters_json="{}", attach_flow_run_id=None, parent_task_run_id=None, root_flow_run_id=None, api_key=None, workspace=None))]
     #[allow(clippy::too_many_arguments)]
     fn start(
         py: Python<'_>,
@@ -85,6 +85,7 @@ impl NativeFlowSession {
         parent_task_run_id: Option<String>,
         root_flow_run_id: Option<String>,
         api_key: Option<String>,
+        workspace: Option<String>,
     ) -> PyResult<Self> {
         let rt = runtime()?;
         let params = parameters_json.to_string();
@@ -95,6 +96,9 @@ impl NativeFlowSession {
                     let mut cfg = ClientConfig::new(endpoint);
                     if let Some(key) = api_key {
                         cfg = cfg.with_api_key(Some(key));
+                    }
+                    if let Some(ws) = workspace {
+                        cfg = cfg.with_workspace(Some(ws));
                     }
                     cfg.log_flush_interval = std::time::Duration::from_millis(50);
                     let client = RustflowClient::connect(cfg).await?;
@@ -134,13 +138,48 @@ impl NativeFlowSession {
                     let log_batcher = LogBatcher::spawn(client.clone());
                     let cancel_token = CancellationToken::new();
 
-                    let mut signal_stream = client.subscribe_signals(flow_run_id).await?;
+                    let initial_signal_stream = client.subscribe_signals(flow_run_id).await?;
                     let signal_cancel = cancel_token.clone();
+                    let signal_client = client.clone();
                     let signal_task = tokio::spawn(async move {
-                        while let Ok(Some(signal)) = signal_stream.message().await {
-                            if signal.signal_type == "cancel" {
-                                signal_cancel.cancel();
+                        let mut current_stream = Some(initial_signal_stream);
+                        loop {
+                            if signal_cancel.is_cancelled() {
                                 break;
+                            }
+                            let Some(mut stream) = current_stream.take() else {
+                                tokio::select! {
+                                    () = signal_cancel.cancelled() => break,
+                                    () = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+                                }
+                                if let Ok(latest) = signal_client.get_flow_run(flow_run_id).await
+                                    && latest
+                                        .state
+                                        .as_ref()
+                                        .and_then(|s| v1::StateType::try_from(s.state_type).ok())
+                                        .and_then(|s| StateType::try_from(s).ok())
+                                        .is_some_and(|st| {
+                                            matches!(st, StateType::Cancelling | StateType::Cancelled)
+                                        })
+                                {
+                                    signal_cancel.cancel();
+                                    break;
+                                }
+                                current_stream = signal_client.subscribe_signals(flow_run_id).await.ok();
+                                continue;
+                            };
+                            loop {
+                                tokio::select! {
+                                    () = signal_cancel.cancelled() => return,
+                                    res = stream.message() => match res {
+                                        Ok(Some(signal)) if signal.signal_type == "cancel" => {
+                                            signal_cancel.cancel();
+                                            return;
+                                        }
+                                        Ok(Some(_)) => {}
+                                        Ok(None) | Err(_) => break,
+                                    }
+                                }
                             }
                         }
                     });
@@ -365,26 +404,32 @@ impl NativeFlowSession {
         let accepted = py
             .detach(move || {
                 rt.block_on(async move {
-                    let latest_version = match client.get_flow_run(flow_run_id).await {
+                    let latest_state = match client.get_flow_run(flow_run_id).await {
                         Ok(run) => {
-                            let is_terminal = run
+                            let current_st = run
                                 .state
                                 .as_ref()
                                 .and_then(|s| v1::StateType::try_from(s.state_type).ok())
-                                .and_then(|s| StateType::try_from(s).ok())
-                                .is_some_and(StateType::is_terminal);
-                            if is_terminal {
+                                .and_then(|s| StateType::try_from(s).ok());
+                            if current_st.is_some_and(StateType::is_terminal) {
                                 None
                             } else {
-                                Some(run.version)
+                                Some((run.version, current_st))
                             }
                         }
-                        Err(_) => Some(known_version),
+                        Err(_) => Some((known_version, None)),
                     };
 
-                    if let Some(ver) = latest_version {
+                    if let Some((ver, current_st)) = latest_state {
+                        let effective_target = if current_st == Some(StateType::Cancelling)
+                            && target.state_type == StateType::Completed
+                        {
+                            RunState::cancelled().with_message("cancelled during execution")
+                        } else {
+                            target
+                        };
                         match client
-                            .propose_flow_run_state(flow_run_id, ver, target, None)
+                            .propose_flow_run_state(flow_run_id, ver, effective_target, None)
                             .await
                         {
                             Ok((TransitionDecision::Abort { reason }, _)) => {
@@ -441,6 +486,7 @@ impl Drop for NativeFlowSession {
 struct NativeWorkerClient {
     client: RustflowClient,
     worker_id: String,
+    session_id: String,
     work_pool_id: String,
     heartbeat_interval_ms: u64,
 }
@@ -448,7 +494,8 @@ struct NativeWorkerClient {
 #[pymethods]
 impl NativeWorkerClient {
     #[staticmethod]
-    #[pyo3(signature = (endpoint, work_pool_name, worker_name, metadata_json="{}", api_key=None))]
+    #[pyo3(signature = (endpoint, work_pool_name, worker_name, metadata_json="{}", api_key=None, workspace=None))]
+    #[allow(clippy::too_many_arguments)]
     fn connect_and_register(
         py: Python<'_>,
         endpoint: String,
@@ -456,6 +503,7 @@ impl NativeWorkerClient {
         worker_name: String,
         metadata_json: &str,
         api_key: Option<String>,
+        workspace: Option<String>,
     ) -> PyResult<Self> {
         let metadata: serde_json::Value = if metadata_json.trim().is_empty() {
             serde_json::json!({})
@@ -470,6 +518,9 @@ impl NativeWorkerClient {
                     if let Some(key) = api_key {
                         cfg = cfg.with_api_key(Some(key));
                     }
+                    if let Some(ws) = workspace {
+                        cfg = cfg.with_workspace(Some(ws));
+                    }
                     let client = RustflowClient::connect(cfg).await?;
                     let reg = client
                         .register_worker(work_pool_name, worker_name, metadata)
@@ -482,6 +533,7 @@ impl NativeWorkerClient {
         Ok(Self {
             client,
             worker_id: reg.worker_id,
+            session_id: reg.session_id,
             work_pool_id: reg.work_pool_id,
             heartbeat_interval_ms: reg.heartbeat_interval_ms,
         })
@@ -490,6 +542,11 @@ impl NativeWorkerClient {
     #[getter]
     fn worker_id(&self) -> String {
         self.worker_id.clone()
+    }
+
+    #[getter]
+    fn session_id(&self) -> String {
+        self.session_id.clone()
     }
 
     #[getter]
@@ -507,11 +564,12 @@ impl NativeWorkerClient {
         let rt = runtime()?;
         let client = self.client.clone();
         let worker_id = self.worker_id.clone();
+        let session_id = self.session_id.clone();
         let status = status.to_string();
         py.detach(move || {
             rt.block_on(async move {
                 let _ = client
-                    .heartbeat_worker(worker_id, status, active_runs)
+                    .heartbeat_worker(worker_id, session_id, status, active_runs)
                     .await?;
                 Ok::<_, rustflow_core::RustflowError>(())
             })
@@ -524,10 +582,11 @@ impl NativeWorkerClient {
         let rt = runtime()?;
         let client = self.client.clone();
         let worker_id = self.worker_id.clone();
+        let session_id = self.session_id.clone();
         let work_pool_id = self.work_pool_id.clone();
         let assignments = py
             .detach(move || {
-                rt.block_on(client.poll_work(worker_id, work_pool_id, limit))
+                rt.block_on(client.poll_work(worker_id, session_id, work_pool_id, limit))
             })
             .map_err(to_py_err)?;
 
@@ -560,8 +619,15 @@ impl NativeWorkerClient {
         let rt = runtime()?;
         let client = self.client.clone();
         let worker_id = self.worker_id.clone();
+        let session_id = self.session_id.clone();
         py.detach(move || {
-            rt.block_on(client.report_infra_event(worker_id, flow_run_id, event_kind, message))
+            rt.block_on(client.report_infra_event(
+                worker_id,
+                session_id,
+                flow_run_id,
+                event_kind,
+                message,
+            ))
         })
         .map_err(to_py_err)
     }

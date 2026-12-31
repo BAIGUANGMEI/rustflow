@@ -48,6 +48,7 @@ class FlowRunContext:
     root_flow_run_id: str = ""
     api_url: str = "http://127.0.0.1:4200"
     api_key: Optional[str] = None
+    workspace: Optional[str] = None
     result_store: Any = None
     executor: Optional[ThreadPoolExecutor] = None
 

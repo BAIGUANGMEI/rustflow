@@ -15,7 +15,9 @@ from .exceptions import RustflowError
 DEFAULT_API_URL = "http://127.0.0.1:4200"
 
 
-def _resolve_endpoint(api_url: Optional[str], api_key: Optional[str]) -> tuple[str, Optional[str]]:
+def _resolve_endpoint(
+    api_url: Optional[str], api_key: Optional[str], workspace: Optional[str] = None
+) -> tuple[str, Optional[str], Optional[str]]:
     flow_ctx = _current_flow.get()
     endpoint = (
         api_url
@@ -29,7 +31,13 @@ def _resolve_endpoint(api_url: Optional[str], api_key: Optional[str]) -> tuple[s
         else ((flow_ctx.api_key if flow_ctx is not None else None) or os.environ.get("RUSTFLOW_API_KEY"))
     )
     token = token.strip() if token and token.strip() else None
-    return endpoint, token
+    ws = (
+        workspace
+        if workspace is not None
+        else ((flow_ctx.workspace if flow_ctx is not None else None) or os.environ.get("RUSTFLOW_WORKSPACE"))
+    )
+    ws = ws.strip() if ws and ws.strip() else None
+    return endpoint, token, ws
 
 
 def _http_json(
@@ -37,10 +45,13 @@ def _http_json(
     url: str,
     api_key: Optional[str],
     body: Optional[dict[str, Any]] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
     headers: dict[str, str] = {}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    if workspace:
+        headers["X-Rustflow-Workspace"] = workspace
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -65,10 +76,11 @@ def _create_artifact(
     task_run_id: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
     flow_ctx = _current_flow.get()
     task_ctx = _current_task.get()
-    endpoint, token = _resolve_endpoint(api_url, api_key)
+    endpoint, token, ws = _resolve_endpoint(api_url, api_key, workspace)
     payload = {
         "key": key,
         "kind": kind,
@@ -77,7 +89,7 @@ def _create_artifact(
         "description": description,
         "data": data,
     }
-    resp = _http_json("POST", f"{endpoint}/api/v1/artifacts", token, payload)
+    resp = _http_json("POST", f"{endpoint}/api/v1/artifacts", token, payload, workspace=ws)
     return resp["artifact"]
 
 
@@ -90,6 +102,7 @@ def create_markdown_artifact(
     task_run_id: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
     return _create_artifact(
         "markdown",
@@ -100,6 +113,7 @@ def create_markdown_artifact(
         task_run_id=task_run_id,
         api_url=api_url,
         api_key=api_key,
+        workspace=workspace,
     )
 
 
@@ -112,6 +126,7 @@ def create_table_artifact(
     task_run_id: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
     return _create_artifact(
         "table",
@@ -122,6 +137,7 @@ def create_table_artifact(
         task_run_id=task_run_id,
         api_url=api_url,
         api_key=api_key,
+        workspace=workspace,
     )
 
 
@@ -135,6 +151,7 @@ def create_link_artifact(
     task_run_id: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
     return _create_artifact(
         "link",
@@ -145,6 +162,7 @@ def create_link_artifact(
         task_run_id=task_run_id,
         api_url=api_url,
         api_key=api_key,
+        workspace=workspace,
     )
 
 
@@ -157,6 +175,7 @@ def create_progress_artifact(
     task_run_id: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> dict[str, Any]:
     clamped = max(0.0, min(100.0, float(progress)))
     return _create_artifact(
@@ -168,6 +187,7 @@ def create_progress_artifact(
         task_run_id=task_run_id,
         api_url=api_url,
         api_key=api_key,
+        workspace=workspace,
     )
 
 
@@ -178,8 +198,9 @@ def list_artifacts(
     kind: Optional[str] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    endpoint, token = _resolve_endpoint(api_url, api_key)
+    endpoint, token, ws = _resolve_endpoint(api_url, api_key, workspace)
     params: dict[str, str] = {}
     if flow_run_id:
         params["flow_run_id"] = flow_run_id
@@ -188,5 +209,5 @@ def list_artifacts(
     if kind:
         params["kind"] = kind
     qs = f"?{urllib.parse.urlencode(params)}" if params else ""
-    resp = _http_json("GET", f"{endpoint}/api/v1/artifacts{qs}", token)
+    resp = _http_json("GET", f"{endpoint}/api/v1/artifacts{qs}", token, workspace=ws)
     return resp.get("artifacts", [])

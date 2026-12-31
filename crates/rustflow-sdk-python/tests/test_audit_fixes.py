@@ -475,3 +475,250 @@ def test_unawaited_submit_completes_before_flow_and_cancelled_attach_rejected(
     with pytest.raises(RustflowError):
         attach_cancelled_flow()
     assert executed["ran"] is False
+
+
+def test_task_cancel_passes_json_object_and_not_none(rustflow_server: str) -> None:
+    # Verifies @task cancel handler does not fail with TypeError when proposing cancelled state.
+    seen_details: list[Any] = []
+    from rustflow.context import _current_flow, FlowRunContext
+
+    class _FakeSession:
+        flow_run_id = "00000000-0000-0000-0000-000000000001"
+
+        def is_cancelled(self) -> bool:
+            return False
+
+        def create_task_run(self, **_: Any) -> tuple[str, int]:
+            return ("00000000-0000-0000-0000-000000000002", 1)
+
+        def propose_task_state(
+            self,
+            task_run_id: str,
+            expected_version: int,
+            state_type: str,
+            message: str | None = None,
+            data_ref: str | None = None,
+            details_json: str = "{}",
+        ) -> str:
+            if not isinstance(details_json, str):
+                raise TypeError(f"details_json must be str, got {type(details_json)}")
+            seen_details.append((state_type, details_json))
+            return json.dumps({"decision": {"decision": "accept", "state": {"details": {}}}, "new_version": expected_version + 1})
+
+    @task(name="cancel-details-task")
+    def cancel_sync() -> None:
+        raise KeyboardInterrupt("stop")
+
+    @task(name="cancel-details-async-task")
+    async def cancel_async() -> None:
+        raise asyncio.CancelledError("stop-async")
+
+    tok = _current_flow.set(FlowRunContext(session=_FakeSession(), flow_run_id="00000000-0000-0000-0000-000000000001", api_url=rustflow_server))
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cancel_sync()
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(cancel_async())
+    finally:
+        _current_flow.reset(tok)
+
+    cancelled_calls = [d for st, d in seen_details if st == "cancelled"]
+    assert cancelled_calls == ["{}", "{}"]
+
+
+def test_register_deployment_preserves_existing_work_queue_settings(rustflow_server: str) -> None:
+    from rustflow.decorators import _register_deployment
+
+    _, pool_resp = _http_json(
+        "POST",
+        f"{rustflow_server}/api/v1/work-pools",
+        {"name": "preserve-q-pool", "pool_type": "process", "base_job_template": {}, "paused": False},
+    )
+    pool_id = pool_resp["work_pool"]["id"]
+    _, q_resp = _http_json(
+        "POST",
+        f"{rustflow_server}/api/v1/work-pools/{pool_id}/queues",
+        {"name": "critical", "priority": 7, "concurrency_limit": 3, "paused": True},
+    )
+    orig_q_id = q_resp["work_queue"]["id"]
+
+    dep, _, q_id = _register_deployment(
+        endpoint=rustflow_server,
+        token=None,
+        namespace="audit",
+        flow_name="preserve-q-flow",
+        deployment_name="d1",
+        param_schema={},
+        cron=None,
+        interval=None,
+        rrule=None,
+        schedules=None,
+        timezone_name="UTC",
+        parameters={},
+        work_pool="preserve-q-pool",
+        work_pool_type="process",
+        image=None,
+        work_queue="critical",
+        concurrency_limit=None,
+        collision_strategy="enqueue",
+        entrypoint="flow.py:fn",
+        working_dir=None,
+        paused=False,
+    )
+    assert dep["work_queue_id"] == orig_q_id
+    assert q_id == orig_q_id
+
+    _, queues_after = _http_json("GET", f"{rustflow_server}/api/v1/work-pools/{pool_id}/queues")
+    q_after = next(q for q in queues_after["work_queues"] if q["id"] == orig_q_id)
+    assert q_after["priority"] == 7
+    assert q_after["concurrency_limit"] == 3
+    assert q_after["paused"] is True
+
+
+def test_execute_entrypoint_chdir_inside_pulled_dir_and_restores_cwd(
+    rustflow_server: str, tmp_path: Path
+) -> None:
+    archive_buf = io.BytesIO()
+    with tarfile.open(fileobj=archive_buf, mode="w:gz") as tf:
+        data_bytes = b"hello-from-relative-cwd"
+        data_info = tarfile.TarInfo("data.txt")
+        data_info.size = len(data_bytes)
+        tf.addfile(data_info, io.BytesIO(data_bytes))
+
+        py_src = (
+            "from pathlib import Path\n"
+            "from rustflow import flow\n"
+            "@flow(name='chdir-flow', namespace='audit')\n"
+            "def main() -> str:\n"
+            "    return Path('data.txt').read_text(encoding='utf-8')\n"
+        ).encode("utf-8")
+        py_info = tarfile.TarInfo("job.py")
+        py_info.size = len(py_src)
+        tf.addfile(py_info, io.BytesIO(py_src))
+    tar_bytes = archive_buf.getvalue()
+
+    class _ArchiveHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Length", str(len(tar_bytes)))
+            self.end_headers()
+            self.wfile.write(tar_bytes)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ArchiveHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    before_cwd = os.getcwd()
+    try:
+        res = execute_entrypoint(
+            "job.py:main",
+            pull_steps=[http_archive_step(f"http://127.0.0.1:{port}/bundle.tar.gz")],
+            api_url=rustflow_server,
+        )
+        assert res == "hello-from-relative-cwd"
+        assert os.getcwd() == before_cwd
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_s3_pull_enforces_prefix_directory_boundary(tmp_path: Path) -> None:
+    objects = {
+        "app/main.py": b"print('ok')",
+        "app-v2/evil.py": b"print('wrong')",
+        "app_other/skip.py": b"print('skip')",
+    }
+
+    class _FakeS3:
+        def list_objects_v2(self, Bucket: str, Prefix: str, **_: Any) -> dict[str, Any]:
+            return {
+                "Contents": [{"Key": k} for k in objects if k.startswith(Prefix)],
+                "IsTruncated": False,
+            }
+
+        def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+            return {"Body": io.BytesIO(objects[Key])}
+
+    dest = tmp_path / "s3_out"
+    execute_pull_steps(
+        [{"kind": "s3_pull", "bucket": "b", "prefix": "app", "directory": "s3_out"}],
+        base_dir=tmp_path,
+        s3_client=_FakeS3(),
+    )
+    assert (dest / "main.py").exists()
+    assert not (dest / "evil.py").exists()
+    assert not (dest / "skip.py").exists()
+    assert not (dest / "-v2" / "evil.py").exists()
+
+
+def test_workspace_header_forwarded_across_python_http_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rustflow import blocks as rf_blocks
+    from rustflow import variables as rf_vars
+
+    seen_headers: list[tuple[str, str | None]] = []
+
+    class _HeaderHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen_headers.append((self.path, self.headers.get("X-Rustflow-Workspace")))
+            if self.path.startswith("/api/v1/variables/"):
+                payload = {"variable": {"key": "k", "value": "v"}}
+            elif self.path.startswith("/api/v1/block-types"):
+                payload = {"block_types": []}
+            else:
+                payload = {"artifacts": []}
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _HeaderHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        monkeypatch.setenv("RUSTFLOW_WORKSPACE", "team-ws")
+        assert rf_vars.get_variable("k", api_url=base) == "v"
+        assert rf_blocks.list_block_types(api_url=base) == []
+        assert rf_artifacts.list_artifacts(api_url=base) == []
+        assert all(ws == "team-ws" for _, ws in seen_headers)
+        assert len(seen_headers) == 3
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_flow_serve_sends_offline_heartbeat_on_exit(rustflow_server: str) -> None:
+    @flow(name="serve-hb-flow", namespace="audit", api_url=rustflow_server)
+    def serve_hb_flow() -> str:
+        return "ok"
+
+    stop_ev = threading.Event()
+    stopper = threading.Timer(0.25, stop_ev.set)
+    stopper.start()
+    try:
+        count = serve_hb_flow.serve(
+            "serve-hb-dep",
+            work_pool="serve-hb-pool",
+            worker_name="serve-hb-worker",
+            poll_interval=0.05,
+            stop_event=stop_ev,
+        )
+    finally:
+        stopper.cancel()
+
+    assert count == 0
+    _, pools_resp = _http_json("GET", f"{rustflow_server}/api/v1/work-pools?limit=50")
+    pool_id = next(p["id"] for p in pools_resp["work_pools"] if p["name"] == "serve-hb-pool")
+    _, workers_resp = _http_json("GET", f"{rustflow_server}/api/v1/work-pools/{pool_id}/workers")
+    w = next(w for w in workers_resp["workers"] if w["name"] == "serve-hb-worker")
+    assert w["status"] == "offline"

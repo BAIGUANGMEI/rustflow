@@ -252,6 +252,11 @@ def execute_entrypoint(
                 api_url=resolved_url,
                 api_key=resolved_key,
             )
-            return _run_in_dir(str(pulled_dir))
+            prev_cwd = os.getcwd()
+            os.chdir(pulled_dir)
+            try:
+                return _run_in_dir(str(pulled_dir))
+            finally:
+                os.chdir(prev_cwd)
 
     return _run_in_dir(working_dir)

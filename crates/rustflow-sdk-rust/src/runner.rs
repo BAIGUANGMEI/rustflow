@@ -67,14 +67,43 @@ impl FlowRunner {
         let log_batcher = LogBatcher::spawn(client.clone());
         let cancel_token = CancellationToken::new();
 
-        // Start listening for live cancellation/control signals over gRPC server-streaming RPC.
-        let mut signal_stream = client.subscribe_signals(flow_run_id).await?;
+        // Start listening for live cancellation/control signals over gRPC server-streaming RPC,
+        // reconnecting on transient disconnects and re-checking run state so cancels are never missed.
+        let initial_signal_stream = client.subscribe_signals(flow_run_id).await?;
         let signal_cancel = cancel_token.clone();
+        let signal_client = client.clone();
         let signal_task = tokio::spawn(async move {
-            while let Ok(Some(signal)) = signal_stream.message().await {
-                if signal.signal_type == "cancel" {
-                    signal_cancel.cancel();
+            let mut current_stream = Some(initial_signal_stream);
+            loop {
+                if signal_cancel.is_cancelled() {
                     break;
+                }
+                let Some(mut stream) = current_stream.take() else {
+                    tokio::select! {
+                        () = signal_cancel.cancelled() => break,
+                        () = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+                    }
+                    if let Ok(latest) = signal_client.get_flow_run(flow_run_id).await
+                        && is_cancelling_or_cancelled(&latest)
+                    {
+                        signal_cancel.cancel();
+                        break;
+                    }
+                    current_stream = signal_client.subscribe_signals(flow_run_id).await.ok();
+                    continue;
+                };
+                loop {
+                    tokio::select! {
+                        () = signal_cancel.cancelled() => return,
+                        res = stream.message() => match res {
+                            Ok(Some(signal)) if signal.signal_type == "cancel" => {
+                                signal_cancel.cancel();
+                                return;
+                            }
+                            Ok(Some(_)) => {}
+                            Ok(None) | Err(_) => break,
+                        }
+                    }
                 }
             }
         });
@@ -88,29 +117,41 @@ impl FlowRunner {
         }
         let signal_guard = SignalAbortGuard(Some(signal_task));
 
-        let (start_decision, running_version) = match client
-            .propose_flow_run_state(flow_run_id, version, RunState::running(), None)
-            .await
-        {
-            Ok(res) => res,
-            Err(err) => {
-                drop(signal_guard);
-                let _ = log_batcher.flush_and_close().await;
-                return Err(SdkError::from(err));
-            }
-        };
-        match start_decision {
-            TransitionDecision::Accept { .. } => {
-                version = running_version;
-            }
-            TransitionDecision::Abort { reason } => {
-                drop(signal_guard);
-                let _ = log_batcher.flush_and_close().await;
-                return Err(SdkError::Aborted(reason));
-            }
-            other => {
-                tracing::debug!(?other, %flow_run_id, "unexpected start decision for flow run");
-                version = running_version;
+        loop {
+            let (start_decision, running_version) = match client
+                .propose_flow_run_state(flow_run_id, version, RunState::running(), None)
+                .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    drop(signal_guard);
+                    let _ = log_batcher.flush_and_close().await;
+                    return Err(SdkError::from(err));
+                }
+            };
+            match start_decision {
+                TransitionDecision::Accept { .. } => {
+                    version = running_version;
+                    break;
+                }
+                TransitionDecision::Delay { retry_after_ms, .. } => {
+                    version = running_version;
+                    let delay = std::time::Duration::from_millis(retry_after_ms.max(10));
+                    tokio::select! {
+                        () = cancel_token.cancelled() => {
+                            drop(signal_guard);
+                            let _ = log_batcher.flush_and_close().await;
+                            return Err(SdkError::Cancelled("cancelled before start".to_string()));
+                        }
+                        () = tokio::time::sleep(delay) => {}
+                    }
+                }
+                TransitionDecision::Abort { reason }
+                | TransitionDecision::Reject { reason, .. } => {
+                    drop(signal_guard);
+                    let _ = log_batcher.flush_and_close().await;
+                    return Err(SdkError::Aborted(reason));
+                }
             }
         }
 

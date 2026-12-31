@@ -356,6 +356,7 @@ def _exec_s3_pull(
         return dest
 
     clean_prefix = prefix.lstrip("/")
+    dir_prefix = clean_prefix if (not clean_prefix or clean_prefix.endswith("/")) else f"{clean_prefix}/"
     token: Optional[str] = None
     while True:
         list_kwargs: dict[str, Any] = {"Bucket": bucket_name, "Prefix": clean_prefix}
@@ -366,7 +367,11 @@ def _exec_s3_pull(
             key = item["Key"]
             if key.endswith("/"):
                 continue
-            rel = key[len(clean_prefix) :].lstrip("/") if clean_prefix else key
+            if clean_prefix and key != clean_prefix and not key.startswith(dir_prefix):
+                continue
+            rel = key[len(dir_prefix) :].lstrip("/") if (clean_prefix and key.startswith(dir_prefix)) else (
+                Path(key).name if (clean_prefix and key == clean_prefix) else key
+            )
             if not rel:
                 rel = Path(key).name
             out_path = _resolve_within(dest, rel)

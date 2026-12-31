@@ -238,10 +238,13 @@ def _http_json(
     url: str,
     api_key: Optional[str],
     body: Optional[dict[str, Any]] = None,
+    workspace: Optional[str] = None,
 ) -> tuple[int, Any]:
     headers: dict[str, str] = {}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    if workspace:
+        headers["X-Rustflow-Workspace"] = workspace
     data = None
     if body is not None:
         data = json.dumps(body, default=str).encode("utf-8")
@@ -322,19 +325,23 @@ def _register_deployment(
     catchup_window_secs: Optional[int] = None,
     late_run_expiration_secs: Optional[int] = None,
     paused: bool,
+    workspace: Optional[str] = None,
 ) -> tuple[dict[str, Any], Optional[str], Optional[str]]:
     _, flow_resp = _http_json(
         "POST",
         f"{endpoint}/api/v1/flows",
         token,
         body={"namespace": namespace, "name": flow_name, "labels": {}},
+        workspace=workspace,
     )
     flow_id = flow_resp["flow"]["id"]
 
     work_pool_id: Optional[str] = None
     work_queue_id: Optional[str] = None
     if work_pool:
-        _, pools_resp = _http_json("GET", f"{endpoint}/api/v1/work-pools?limit=200", token)
+        _, pools_resp = _http_json(
+            "GET", f"{endpoint}/api/v1/work-pools?limit=200", token, workspace=workspace
+        )
         existing_pool = next(
             (p for p in pools_resp.get("work_pools", []) if p["name"] == work_pool),
             None,
@@ -365,17 +372,32 @@ def _register_deployment(
                     "base_job_template": tpl,
                     "paused": False,
                 },
+                workspace=workspace,
             )
             work_pool_id = pool_resp["work_pool"]["id"]
 
         if work_queue:
-            _, q_resp = _http_json(
-                "POST",
+            _, queues_resp = _http_json(
+                "GET",
                 f"{endpoint}/api/v1/work-pools/{work_pool_id}/queues",
                 token,
-                body={"name": work_queue, "priority": 1, "paused": False},
+                workspace=workspace,
             )
-            work_queue_id = q_resp["work_queue"]["id"]
+            existing_queue = next(
+                (q for q in queues_resp.get("work_queues", []) if q["name"] == work_queue),
+                None,
+            )
+            if existing_queue is not None:
+                work_queue_id = existing_queue["id"]
+            else:
+                _, q_resp = _http_json(
+                    "POST",
+                    f"{endpoint}/api/v1/work-pools/{work_pool_id}/queues",
+                    token,
+                    body={"name": work_queue, "priority": 1, "paused": False},
+                    workspace=workspace,
+                )
+                work_queue_id = q_resp["work_queue"]["id"]
 
     schedule, schedule_list = _normalize_schedules(
         cron=cron,
@@ -407,6 +429,7 @@ def _register_deployment(
             "pull_steps": pull_steps or [],
             "paused": paused,
         },
+        workspace=workspace,
     )
     return dep_resp["deployment"], work_pool_id, work_queue_id
 
@@ -421,6 +444,7 @@ def _start_session(
     kwargs: dict[str, Any],
     result_store: Optional[ResultStore],
     max_workers: int,
+    workspace: Optional[str] = None,
 ) -> tuple[
     Any,
     FlowRunContext,
@@ -470,6 +494,12 @@ def _start_session(
                 effective_kwargs = coerce_flow_parameters(fn, parsed)
 
     clean_token = token.strip() if token and token.strip() else None
+    resolved_ws = (
+        workspace
+        if workspace is not None
+        else ((parent_flow.workspace if parent_flow is not None else None) or os.environ.get("RUSTFLOW_WORKSPACE"))
+    )
+    clean_ws = resolved_ws.strip() if resolved_ws and resolved_ws.strip() else None
     try:
         session = _native.NativeFlowSession.start(
             endpoint=endpoint,
@@ -481,6 +511,7 @@ def _start_session(
             parent_task_run_id=parent_task_run_id,
             root_flow_run_id=root_flow_run_id,
             api_key=clean_token,
+            workspace=clean_ws,
         )
     except RuntimeError as exc:
         raise RustflowError(str(exc)) from exc
@@ -497,6 +528,7 @@ def _start_session(
         root_flow_run_id=root_flow_run_id or session.flow_run_id,
         api_url=endpoint,
         api_key=clean_token,
+        workspace=clean_ws,
         result_store=resolved_store,
         executor=executor,
     )
@@ -511,6 +543,7 @@ def flow(
     namespace: str = "default",
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    workspace: Optional[str] = None,
     result_store: Optional[ResultStore] = None,
     max_workers: int = 8,
 ) -> Callable[[F], F]:
@@ -525,7 +558,7 @@ def flow(
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 session, _ctx, ctx_token, ov_token, executor, call_kwargs = _start_session(
-                    fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers
+                    fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers, workspace=workspace
                 )
                 try:
                     with attach_logging_bridge():
@@ -564,7 +597,7 @@ def flow(
             @functools.wraps(fn)
             def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
                 session, _ctx, ctx_token, ov_token, executor, call_kwargs = _start_session(
-                    fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers
+                    fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers, workspace=workspace
                 )
                 try:
                     with attach_logging_bridge():
@@ -623,6 +656,7 @@ def flow(
             paused: bool = False,
             deploy_api_url: Optional[str] = None,
             deploy_api_key: Optional[str] = None,
+            deploy_workspace: Optional[str] = None,
         ) -> dict[str, Any]:
             """Registers this flow as a worker-managed deployment and exits immediately."""
             endpoint = (
@@ -637,6 +671,12 @@ def flow(
                 else (api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY"))
             )
             token = token.strip() if token and token.strip() else None
+            ws = (
+                deploy_workspace
+                if deploy_workspace is not None
+                else (workspace if workspace is not None else os.environ.get("RUSTFLOW_WORKSPACE"))
+            )
+            ws = ws.strip() if ws and ws.strip() else None
 
             inferred_ep, inferred_wd = _infer_entrypoint(fn)
             resolved_ep = entrypoint or inferred_ep
@@ -673,6 +713,7 @@ def flow(
                 working_dir=resolved_wd,
                 pull_steps=pull_steps,
                 paused=paused,
+                workspace=ws,
             )
             return dep
 
@@ -700,6 +741,7 @@ def flow(
             pull_steps: Optional[list[dict[str, Any]]] = None,
             serve_api_url: Optional[str] = None,
             serve_api_key: Optional[str] = None,
+            serve_workspace: Optional[str] = None,
             stop_event: Optional[threading.Event] = None,
             max_runs: Optional[int] = None,
         ) -> int:
@@ -716,13 +758,19 @@ def flow(
                 else (api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY"))
             )
             token = token.strip() if token and token.strip() else None
+            ws = (
+                serve_workspace
+                if serve_workspace is not None
+                else (workspace if workspace is not None else os.environ.get("RUSTFLOW_WORKSPACE"))
+            )
+            ws = ws.strip() if ws and ws.strip() else None
 
             pool_name = work_pool or f"serve-{namespace}-{flow_name}-{deployment_name}"
             inferred_ep, inferred_wd = _infer_entrypoint(fn)
             resolved_ep = entrypoint or inferred_ep
             resolved_wd = working_dir or inferred_wd
 
-            _register_deployment(
+            dep, _pool_id, _queue_id = _register_deployment(
                 endpoint=endpoint,
                 token=token,
                 namespace=namespace,
@@ -748,7 +796,9 @@ def flow(
                 working_dir=resolved_wd,
                 pull_steps=pull_steps,
                 paused=False,
+                workspace=ws,
             )
+            dep_id = dep["id"]
 
             resolved_worker_name = worker_name or f"serve-{os.getpid()}-{threading.get_ident()}"
             worker = _native.NativeWorkerClient.connect_and_register(
@@ -757,15 +807,43 @@ def flow(
                 worker_name=resolved_worker_name,
                 metadata_json=json.dumps({"mode": "serve", "max_concurrent": max_concurrent}),
                 api_key=token,
+                workspace=ws,
             )
             hb_interval = max(0.5, worker.heartbeat_interval_ms / 1000.0)
-            last_hb = 0.0
             concurrency = max(1, max_concurrent)
             submitted = 0
             in_flight: list[Future[None]] = []
+            state_lock = threading.Lock()
+            hb_stop = threading.Event()
+            hb_status = {"mode": "online"}
+
+            def _hb_loop() -> None:
+                while not hb_stop.is_set():
+                    with state_lock:
+                        status_val = hb_status["mode"]
+                        active_count = sum(1 for f in in_flight if not f.done())
+                    try:
+                        worker.heartbeat(status_val, active_count)
+                    except Exception:
+                        pass
+                    hb_stop.wait(timeout=hb_interval)
+
+            hb_thread = threading.Thread(target=_hb_loop, name="rustflow-serve-hb", daemon=True)
+            hb_thread.start()
 
             def _run_assignment(item: dict[str, Any]) -> None:
                 run_id = item["flow_run_id"]
+                item_dep_id = item.get("deployment_id")
+                if item_dep_id and item_dep_id != dep_id:
+                    try:
+                        worker.report_infra_event(
+                            run_id,
+                            "process_failed",
+                            f"deployment mismatch on shared pool: serve handles {dep_id}, got {item_dep_id}",
+                        )
+                    except Exception:
+                        pass
+                    return
                 params_json = item.get("parameters_json") or "{}"
                 try:
                     raw_params = json.loads(params_json)
@@ -794,21 +872,15 @@ def flow(
             with ThreadPoolExecutor(max_workers=concurrency) as pool:
                 try:
                     while True:
-                        in_flight = [f for f in in_flight if not f.done()]
+                        with state_lock:
+                            in_flight[:] = [f for f in in_flight if not f.done()]
+                            active_now = len(in_flight)
                         if stop_event is not None and stop_event.is_set():
                             break
                         if max_runs is not None and submitted >= max_runs:
                             break
 
-                        now_mono = time.monotonic()
-                        if now_mono - last_hb >= hb_interval:
-                            try:
-                                worker.heartbeat("online", len(in_flight))
-                            except Exception:
-                                pass
-                            last_hb = now_mono
-
-                        available = concurrency - len(in_flight)
+                        available = concurrency - active_now
                         if max_runs is not None:
                             available = min(available, max_runs - submitted)
 
@@ -817,18 +889,18 @@ def flow(
                                 raw_assignments = worker.poll_work(limit=available)
                             except Exception as exc:
                                 print(f"rustflow serve: poll_work failed ({exc}); retrying", file=sys.stderr)
-                                raw_assignments = []
                                 if stop_event is not None:
                                     stop_event.wait(timeout=poll_interval)
                                 else:
                                     time.sleep(poll_interval)
                                 continue
-                            for raw in raw_assignments:
-                                item = json.loads(raw)
-                                in_flight.append(pool.submit(_run_assignment, item))
-                                submitted += 1
-                                if max_runs is not None and submitted >= max_runs:
-                                    break
+                            with state_lock:
+                                for raw in raw_assignments:
+                                    item = json.loads(raw)
+                                    in_flight.append(pool.submit(_run_assignment, item))
+                                    submitted += 1
+                                    if max_runs is not None and submitted >= max_runs:
+                                        break
                             if raw_assignments:
                                 continue
 
@@ -838,8 +910,17 @@ def flow(
                             time.sleep(poll_interval)
                 except KeyboardInterrupt:
                     pass
-                for fut in in_flight:
+                with state_lock:
+                    hb_status["mode"] = "draining"
+                    drain_futs = list(in_flight)
+                for fut in drain_futs:
                     fut.result()
+            hb_stop.set()
+            hb_thread.join(timeout=2.0)
+            try:
+                worker.heartbeat("offline", 0)
+            except Exception:
+                pass
             return submitted
 
         wrapper.parameter_schema = param_schema
@@ -1072,7 +1153,7 @@ def task(
                             lease_guard = None
                         try:
                             session.propose_task_state(
-                                task_run_id, version, "cancelled", str(exc) or type(exc).__name__, None, None
+                                task_run_id, version, "cancelled", str(exc) or type(exc).__name__, None, "{}"
                             )
                         except Exception:
                             pass
@@ -1195,7 +1276,7 @@ def task(
                             lease_guard = None
                         try:
                             session.propose_task_state(
-                                task_run_id, version, "cancelled", str(exc) or type(exc).__name__, None, None
+                                task_run_id, version, "cancelled", str(exc) or type(exc).__name__, None, "{}"
                             )
                         except Exception:
                             pass
