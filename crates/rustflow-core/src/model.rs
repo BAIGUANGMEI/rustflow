@@ -72,6 +72,21 @@ pub struct UpsertWorkPool {
 }
 
 impl UpsertWorkPool {
+    /// Pool keys and template shape are shared by both storage backends.
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() || self.pool_type.trim().is_empty() {
+            return Err(RustflowError::InvalidInput(
+                "work pool name and pool_type must not be empty".to_string(),
+            ));
+        }
+        if !self.base_job_template.is_object() {
+            return Err(RustflowError::InvalidInput(
+                "base_job_template must be a JSON object".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn new(name: impl Into<String>, pool_type: impl Into<String>) -> Self {
         Self {
@@ -452,6 +467,16 @@ impl UpsertDeployment {
 
     /// Validate both storage backends' deployment invariants before any write.
     pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(RustflowError::InvalidInput(
+                "deployment name must not be empty".to_string(),
+            ));
+        }
+        if !self.parameter_schema.is_null() && !self.parameter_schema.is_object() {
+            return Err(RustflowError::InvalidInput(
+                "parameter_schema must be a JSON object".to_string(),
+            ));
+        }
         if self.concurrency_limit.is_some_and(|n| n < 1) {
             return Err(RustflowError::InvalidInput(
                 "deployment concurrency_limit must be >= 1".to_string(),

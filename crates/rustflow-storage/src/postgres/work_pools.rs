@@ -24,6 +24,7 @@ fn row_to_work_pool(row: &PgRow) -> WorkPool {
 
 impl PostgresStorage {
     async fn write_work_pool(&self, cmd: UpsertWorkPool, overwrite: bool) -> Result<WorkPool> {
+        cmd.validate()?;
         let now = now_utc();
         let id = WorkPoolId::new().into_uuid();
 

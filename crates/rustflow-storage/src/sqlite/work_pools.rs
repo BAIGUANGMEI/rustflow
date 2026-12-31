@@ -28,6 +28,7 @@ fn row_to_work_pool(row: &SqliteRow) -> Result<WorkPool> {
 
 impl SqliteStorage {
     async fn write_work_pool(&self, cmd: UpsertWorkPool, overwrite: bool) -> Result<WorkPool> {
+        cmd.validate()?;
         let now = encode_ts(now_utc());
         let id = encode_uuid(WorkPoolId::new().into_uuid());
         let template_json = encode_json(&cmd.base_job_template)?;

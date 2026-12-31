@@ -279,6 +279,42 @@ async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>)
     assert!(pool2.paused);
     assert_eq!(pool2.base_job_template, json!({ "command": "python" }));
 
+    for invalid in [
+        UpsertWorkPool::new("  ", "process"),
+        UpsertWorkPool::new("default-process", "\t"),
+        UpsertWorkPool {
+            base_job_template: json!([]),
+            ..UpsertWorkPool::new("default-process", "docker")
+        },
+    ] {
+        assert!(matches!(
+            backend.work_pools().upsert_work_pool(invalid.clone()).await,
+            Err(RustflowError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            backend.work_pools().get_or_create_work_pool(invalid).await,
+            Err(RustflowError::InvalidInput(_))
+        ));
+    }
+    assert_eq!(
+        backend.work_pools().get_work_pool(pool2.id).await.unwrap(),
+        pool2
+    );
+
+    for invalid in [
+        UpsertDeployment::new(flow2.id, "  "),
+        UpsertDeployment {
+            parameter_schema: json!([]),
+            paused: true,
+            ..UpsertDeployment::new(flow2.id, "malformed-schema")
+        },
+    ] {
+        assert!(matches!(
+            backend.deployments().upsert_deployment(invalid).await,
+            Err(RustflowError::InvalidInput(_))
+        ));
+    }
+
     let missing_pool = backend.work_pools().get_work_pool(WorkPoolId::new()).await;
     assert!(matches!(missing_pool, Err(RustflowError::NotFound { .. })));
 }
