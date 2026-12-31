@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import closing
 import http.client
 import io
 import ipaddress
@@ -607,15 +608,16 @@ def _exec_s3_pull(
 
     def _read_body_capped(body: Any, remaining_budget: int, label: str) -> bytes:
         buf = bytearray()
-        while True:
-            chunk = body.read(_DOWNLOAD_CHUNK_BYTES)
-            if not chunk:
-                break
-            buf.extend(chunk)
-            if len(buf) > remaining_budget:
-                raise RustflowError(
-                    f"s3_pull {label} exceeds maximum size ({remaining_budget} bytes)"
-                )
+        with closing(body):
+            while True:
+                chunk = body.read(min(_DOWNLOAD_CHUNK_BYTES, remaining_budget - len(buf) + 1))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > remaining_budget:
+                    raise RustflowError(
+                        f"s3_pull {label} exceeds maximum size ({remaining_budget} bytes)"
+                    )
         return bytes(buf)
 
     # Single archive object key vs prefix sync.
