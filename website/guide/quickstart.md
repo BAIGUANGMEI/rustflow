@@ -2,19 +2,19 @@
 
 ## Prerequisites
 
-- **Pre-built binaries (`v0.1.4`, recommended)**: Zero runtime dependencies. Release archives bundle the embedded Web UI, SQLite/PostgreSQL, Redis/NATS, and Process/Docker/Kubernetes drivers.
+- **Pre-built binaries (`v0.2.0`, recommended)**: Zero runtime dependencies. Release archives bundle the embedded Web UI, SQLite/PostgreSQL, Redis/NATS, and Process/Docker/Kubernetes drivers.
 - **Python SDK (optional)**: Python `>= 3.11` for pre-built `abi3-py311` wheels (no Rust toolchain required).
 - **Building from source (only if compiling yourself)**: Rust `>= 1.95` (Edition 2024; `protoc-bin-vendored` handles Protobuf code generation).
 - **Production cluster / container drivers (optional)**: Docker Desktop or Docker Engine.
 
 ## 1. Install & Run Single-Binary Local Mode (SQLite WAL)
 
-Download the archive for your platform from [GitHub Releases (`v0.1.4`)](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.4):
+Download the archive for your platform from [GitHub Releases (`v0.2.0`)](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.2.0):
 
 **Linux (`x86_64`)**
 
 ```bash
-VERSION=v0.1.4
+VERSION=v0.2.0
 TARGET=x86_64-unknown-linux-gnu
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -26,7 +26,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **macOS (`aarch64` / Apple Silicon)**
 
 ```bash
-VERSION=v0.1.4
+VERSION=v0.2.0
 TARGET=aarch64-apple-darwin
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -39,7 +39,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **Windows (`x64` / PowerShell)**
 
 ```powershell
-$Version = "v0.1.4"
+$Version = "v0.2.0"
 $Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip.sha256" -OutFile "$Zip.sha256"
@@ -78,12 +78,12 @@ Endpoints exposed on the single port (`http://127.0.0.1:4200`):
 
 ## 2. Run Your First Workflow (Python SDK)
 
-Download the matching `abi3-py311` wheel from [GitHub Releases (`v0.1.4`)](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.4) and install it in a virtual environment (no Rust required):
+Download the matching `abi3-py311` wheel from [GitHub Releases (`v0.2.0`)](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.2.0) and install it in a virtual environment (no Rust required):
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install ./rustflow-0.1.4-cp311-abi3-*.whl
+pip install ./rustflow-0.2.0-cp311-abi3-*.whl
 python -c "import rustflow; print(rustflow.__file__)"
 ```
 

@@ -2,6 +2,20 @@
 
 以下内容与仓库根目录 `CHANGELOG.md` 保持一致。
 
+## [0.2.0] — 2026-12-31
+
+### Worker 任务分发
+- Python `flow.serve()` 改用新增的 `PollDeploymentWork` 接口。SQLite 与 PostgreSQL 在领取事务内检查部署、Worker 会话和剩余容量。多个部署共用工作池时，每个托管流程只领取自己的任务。
+- 每批轮询只读取一次各部署的代码配置。读取失败的任务以 `AwaitingDeployment` 名称回到队列，30 秒后可重试。其他就绪任务可继续执行，逾期判断仍使用原定时间。
+- Worker 启动执行器时只解析一次部署的相对工作目录，保留用户显式配置的环境变量。
+
+### Python 运行
+- 领取到无效参数或参数转换失败时，SDK 会在执行用户代码前报告错误。执行器拒绝不合法的参数和拉取步骤 JSON。显式传入 `--pull-steps '[]'` 可覆盖环境变量中的拉取步骤。
+- Windows、Linux 和 macOS 发版测试会使用实际安装的 CLI 和 wheel 在共享工作池内验证部署隔离。
+
+### 升级说明
+请**先升级所有服务端**，再升级 Python SDK 和 Worker。共享工作池前，请重启原有的 `flow.serve()` 进程。旧服务端不支持 `PollDeploymentWork` 时，新 SDK 会停止托管。原有 `PollWork` 和 `StreamWork` 客户端仍可领取整个池内的任务。自定义 gRPC 服务端需实现新接口，自定义存储后端需在 `FlowRunRepo::claim_work` 中实现部署筛选。相比 v0.1.4 不需要新增数据库迁移。
+
 ## [0.1.4] — 2026-12-31
 
 ### 部署参数

@@ -2,6 +2,20 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.2.0] - 2026-12-31
+
+### Worker dispatch
+- Python `flow.serve()` now uses the new `PollDeploymentWork` RPC. SQLite and PostgreSQL apply the deployment filter, worker session and remaining capacity in the claim transaction. A shared pool can hold runs for several deployments without one served flow claiming another's work.
+- The server loads code settings once per deployment in each polling batch. A failed read returns the affected run to the queue as `AwaitingDeployment` for 30 seconds. Other ready runs can proceed. The original scheduled time still determines late expiration.
+- A relative deployment directory is resolved once when a worker starts the runner. Explicit environment overrides are preserved.
+
+### Python execution
+- Invalid assignment parameters and conversion errors are reported before user code starts. The runner rejects invalid parameters and pull step JSON. Passing `--pull-steps '[]'` overrides inherited pull steps.
+- Release tests now check that an installed CLI and wheel on Windows, Linux and macOS can execute just the requested deployment from a shared pool.
+
+### Upgrade notes
+Upgrade **all servers first**, then the Python SDK and workers. Restart existing `flow.serve()` processes before sharing pools. The new SDK stops serving on older servers that lack `PollDeploymentWork`. Ordinary `PollWork` and `StreamWork` clients still claim pool-wide work. Custom gRPC servers must implement the new method and custom storage backends need deployment filtering in `FlowRunRepo::claim_work`. No new database migrations since v0.1.4.
+
 ## [0.1.4] - 2026-12-31
 
 ### Deployment parameters
