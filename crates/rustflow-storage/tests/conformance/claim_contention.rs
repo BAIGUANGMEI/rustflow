@@ -1,6 +1,7 @@
 //! Reproduce a change in queue and deployment limits after the initial lock scan.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rustflow_core::{
     CreateFlowRun, RunState, UpsertDeployment, UpsertFlow, UpsertWorkPool, UpsertWorkQueue, now_utc,
@@ -154,4 +155,86 @@ pub(super) async fn changing_limits(storage: &dyn StorageBackend, locks: &PgPool
     );
     assert_eq!(next[0].work_queue_id, Some(qid));
     assert_eq!(next[1].deployment_id, Some(did));
+}
+
+// Set RUSTFLOW_BENCH_CLAIM=1 and use --nocapture for optional polling timings.
+pub(super) async fn many_limits(storage: Arc<dyn StorageBackend>) {
+    let flow = storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("pg", "limits"))
+        .await
+        .unwrap();
+    let pool = storage
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("many-caps", "process"))
+        .await
+        .unwrap();
+    let now = now_utc();
+    let mut expected = std::collections::HashSet::new();
+    for i in 0..64 {
+        let queue = storage
+            .work_queues()
+            .upsert_work_queue(UpsertWorkQueue {
+                concurrency_limit: Some(1),
+                ..UpsertWorkQueue::new(pool.id, format!("queue-{i}"))
+            })
+            .await
+            .unwrap();
+        if i == 0 || i == 63 {
+            expected.insert(queue.id);
+            for n in 0..4 {
+                let mut run = CreateFlowRun::new(
+                    flow.id,
+                    format!("job-{i}-{n}"),
+                    RunState::scheduled(Some(now)),
+                );
+                run.work_pool_id = Some(pool.id);
+                run.work_queue_id = Some(queue.id);
+                storage.flow_runs().create_flow_run(run).await.unwrap();
+            }
+        }
+    }
+
+    let mut workers = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let storage = storage.clone();
+        workers.spawn(async move {
+            storage
+                .flow_runs()
+                .claim_pending_flow_runs(pool.id, 1, now)
+                .await
+                .unwrap()
+        });
+    }
+    while let Some(claim) = workers.join_next().await {
+        for run in claim.unwrap() {
+            assert!(
+                expected.remove(&run.work_queue_id.unwrap()),
+                "exceeded a queue cap"
+            );
+        }
+    }
+    assert!(expected.is_empty());
+    if std::env::var_os("RUSTFLOW_BENCH_CLAIM").is_some() {
+        for round in 0..3 {
+            let mut samples = Vec::new();
+            for _ in 0..24 {
+                let start = Instant::now();
+                assert!(
+                    storage
+                        .flow_runs()
+                        .claim_pending_flow_runs(pool.id, 1, now)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+                samples.push(start.elapsed().as_micros());
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "64 capped queues, round {round}: p50={}us p95={}us",
+                samples[12], samples[22]
+            );
+        }
+    }
 }

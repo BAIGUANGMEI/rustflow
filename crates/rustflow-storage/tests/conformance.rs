@@ -3600,6 +3600,7 @@ async fn postgres_conformance() {
             let storage = Arc::new(storage);
             run_full_conformance_suite(storage.clone()).await;
             claim_contention::changing_limits(storage.as_ref(), &locks).await;
+            claim_contention::many_limits(storage).await;
         }
     })
     .await;

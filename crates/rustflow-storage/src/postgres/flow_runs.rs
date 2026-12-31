@@ -745,14 +745,18 @@ impl FlowRunRepo for PostgresStorage {
             }
         }
 
-        lock_keys.sort_unstable();
-        lock_keys.dedup();
-        for key in lock_keys {
-            sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                .bind(key)
-                .execute(&mut *tx)
-                .await
-                .map_err(map_pg_err)?;
+        if !lock_keys.is_empty() {
+            // Keep one global acquisition order without a round trip per cap.
+            // Counts below still run in a new snapshot after the locks are held.
+            sqlx::query(
+                "SELECT pg_advisory_xact_lock(lock_key)
+                 FROM (SELECT DISTINCT lock_key FROM unnest($1::bigint[]) AS caps(lock_key)
+                       ORDER BY lock_key) AS ordered_caps",
+            )
+            .bind(&lock_keys)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_pg_err)?;
         }
 
         let mut queue_active: HashMap<Uuid, i64> = HashMap::new();
