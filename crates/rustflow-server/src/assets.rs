@@ -53,7 +53,15 @@ pub(crate) async fn serve(uri: Uri, headers: HeaderMap) -> Response {
     };
     let headers = response.headers_mut();
     headers.insert(header::ETAG, HeaderValue::from_static(repr.etag));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    let cache_control = if asset.route.starts_with("/assets/chunk-") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
     headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     response
 }

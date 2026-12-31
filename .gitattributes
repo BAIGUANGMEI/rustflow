@@ -4,6 +4,8 @@
 /crates/rustflow-server/src/ui/index.html text eol=lf
 /crates/rustflow-server/src/ui/app.css text eol=lf
 /crates/rustflow-server/src/ui/app.js text eol=lf
+/crates/rustflow-server/src/ui/chunks.txt text eol=lf
+/crates/rustflow-server/src/ui/chunk-*.js text eol=lf
 
 # SQLx embeds the exact migration bytes in each platform's binary.
 /crates/rustflow-storage/migrations/**/*.sql text eol=lf

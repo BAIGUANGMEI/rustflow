@@ -149,7 +149,12 @@ jobs:
       - run: npm run build
       - name: Verify embedded UI assets are synced
         working-directory: .
-        run: git diff --exit-code crates/rustflow-server/src/ui/
+        run: |
+          git diff --exit-code -- crates/rustflow-server/src/ui/
+          if [ -n "$(git ls-files --others --exclude-standard -- crates/rustflow-server/src/ui/)" ]; then
+            git status --short -- crates/rustflow-server/src/ui/
+            exit 1
+          fi
 
   website:
     name: Docs Website (Test, Typecheck & Build)

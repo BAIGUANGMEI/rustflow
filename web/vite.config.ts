@@ -19,12 +19,13 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    manifest: true,
     cssCodeSplit: false,
     assetsInlineLimit: 100000,
     rollupOptions: {
       output: {
-        inlineDynamicImports: true,
         entryFileNames: 'assets/app.js',
+        chunkFileNames: 'assets/chunk-[name]-[hash:12].js',
         assetFileNames: (info) =>
           info.names?.some((n) => n.endsWith('.css'))
             ? 'assets/app.css'
