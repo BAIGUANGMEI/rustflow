@@ -353,6 +353,16 @@ export const en = {
   'pull.credentialsBlock': 'Credentials Block',
   'pull.url': 'Archive URL',
   'pull.directory': 'Target Directory',
+  'pull.invalidArray': 'Enter a JSON array of pull steps. Use [] to clear all steps.',
+  'pull.invalidKind': 'Step {row} needs an object with a supported kind.',
+  'pull.invalidField': 'Step {row} has a missing or invalid field “{field}”.',
+  'pull.bucketRequired': 'Step {row} needs a bucket name or an S3 bucket block.',
+  'pull.invalidUrl': 'Step {row} needs an HTTP or HTTPS archive URL.',
+  'pull.restore': 'Restore last valid steps',
+  'pull.maxBytes': 'Download limit (bytes)',
+  'pull.maxFiles': 'File limit',
+  'pull.limitsHint': 'Leave blank for 100 MiB and 10,000 files per step. Archive directories count as entries.',
+  'pull.invalidLimit': 'Step {row} needs a whole number from 1 to {limit} for “{field}”.',
 
   // Work Pools & Queues
   'pools.empty': 'No work pools configured yet.',

@@ -215,6 +215,7 @@ export function DeploymentsView() {
       }
       const parameters = parsedParams as Record<string, unknown>;
       if (scheduleError) throw new Error(scheduleError);
+      if (dPullStepsErr) throw new Error(dPullStepsErr);
       let concurrencyLimit: number | null = null;
       if (dCap.trim() !== '') {
         const parsed = Number(dCap);

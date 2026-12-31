@@ -11,6 +11,54 @@ const STEP_KINDS: PullStep['kind'][] = [
   'set_working_directory',
 ];
 
+const DOWNLOAD_LIMITS = { max_bytes: 100 * 1024 * 1024, max_files: 10_000 };
+
+const STEP_FIELDS: Record<PullStep['kind'], string[]> = {
+  git_clone: ['repository', 'branch', 'commit', 'credentials_block', 'directory'],
+  s3_pull: ['bucket', 'prefix', 's3_bucket_block', 'credentials_block', 'directory'],
+  http_archive: ['url', 'credentials_block', 'directory'],
+  set_working_directory: ['directory'],
+};
+
+function pullStepsError(steps: unknown, t: ReturnType<typeof useI18n>['t']): string {
+  if (!Array.isArray(steps)) return t('pull.invalidArray');
+  for (const [index, step] of steps.entries()) {
+    const row = String(index + 1);
+    if (!step || !STEP_KINDS.includes(step.kind)) return t('pull.invalidKind', { row });
+    const kind: PullStep['kind'] = step.kind;
+    for (const [field, value] of Object.entries(step)) {
+      if (field === 'kind') continue;
+      if ((field === 'max_bytes' || field === 'max_files') && (kind === 'http_archive' || kind === 's3_pull')) {
+        const limit = DOWNLOAD_LIMITS[field];
+        if (value !== null && (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > limit)) {
+          return t('pull.invalidLimit', { row, field, limit: String(limit) });
+        }
+        continue;
+      }
+      if (!STEP_FIELDS[kind].includes(field) ||
+        (typeof value !== 'string' && (value !== null || field === 'prefix'))) {
+        return t('pull.invalidField', { row, field });
+      }
+    }
+    if (kind === 's3_pull') {
+      if (!step.bucket?.trim() && !step.s3_bucket_block?.trim()) return t('pull.bucketRequired', { row });
+    } else if (kind === 'http_archive') {
+      try {
+        const url = new URL(step.url);
+        if (!/^https?:\/\//i.test(step.url.trim()) || !url.hostname || url.port === '0') {
+          return t('pull.invalidUrl', { row });
+        }
+      } catch {
+        return t('pull.invalidUrl', { row });
+      }
+    } else {
+      const field = kind === 'git_clone' ? 'repository' : 'directory';
+      if (!step[field]?.trim()) return t('pull.invalidField', { row, field });
+    }
+  }
+  return '';
+}
+
 function defaultStep(kind: PullStep['kind']): PullStep {
   if (kind === 'git_clone') {
     return { kind: 'git_clone', repository: '', branch: 'main', commit: null, directory: null, credentials_block: null };
@@ -57,10 +105,10 @@ export function PullStepsBuilder({
     setJsonErr('');
   }, [mode, steps]);
 
+  const error = jsonErr || pullStepsError(steps, t);
   useEffect(() => {
-    onErrorChange?.(jsonErr);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jsonErr]);
+    onErrorChange?.(error);
+  }, [error, onErrorChange]);
 
   const blockList = useId();
 
@@ -88,9 +136,10 @@ export function PullStepsBuilder({
   const handleJsonChange = (txt: string) => {
     setRawJson(txt);
     try {
-      const parsed = JSON.parse(txt || '[]');
-      if (!Array.isArray(parsed)) {
-        setJsonErr('Pull steps must be a JSON array');
+      const parsed: unknown = JSON.parse(txt);
+      const issue = pullStepsError(parsed, t);
+      if (issue) {
+        setJsonErr(issue);
         return;
       }
       setJsonErr('');
@@ -112,6 +161,7 @@ export function PullStepsBuilder({
               <button
                 key={kind}
                 type="button"
+                disabled={Boolean(jsonErr)}
                 onClick={() => addStep(kind)}
                 className="rf-btn rf-btn-ghost rf-btn-xs bg-[var(--surface)]"
               >
@@ -146,7 +196,14 @@ export function PullStepsBuilder({
             className="rf-input font-mono-code text-[11.5px]"
             aria-label="Pull steps JSON"
           />
-          {jsonErr && <div className="text-[11.5px] text-[var(--bad)]">{jsonErr}</div>}
+          {jsonErr && (
+            <button type="button" className="rf-btn rf-btn-ghost rf-btn-xs self-start" onClick={() => {
+              setRawJson(JSON.stringify(steps, null, 2));
+              setJsonErr('');
+            }}>
+              {t('pull.restore')}
+            </button>
+          )}
         </div>
       ) : steps.length === 0 ? (
         <p className="m-0 rounded-lg border border-dashed border-[var(--border-strong)] px-3 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
@@ -270,7 +327,7 @@ export function PullStepsBuilder({
                       <label className="text-[11px] text-[var(--text-muted)]">{t('pull.prefix')}</label>
                       <input
                         className="rf-input font-mono-code"
-                        value={step.prefix}
+                        value={step.prefix ?? ''}
                         placeholder="releases/v1/"
                         onChange={(e) => updateStep(idx, { prefix: e.target.value })}
                       />
@@ -297,6 +354,14 @@ export function PullStepsBuilder({
                         onChange={(e) => updateStep(idx, { credentials_block: e.target.value || null })}
                       />
                     </div>
+                    <label className="text-[11px] text-[var(--text-muted)] sm:col-span-2">
+                      {t('pull.directory')}
+                      <input
+                        className="rf-input font-mono-code"
+                        value={step.directory ?? ''}
+                        onChange={(e) => updateStep(idx, { directory: e.target.value || null })}
+                      />
+                    </label>
                   </div>
                 )}
 
@@ -334,6 +399,31 @@ export function PullStepsBuilder({
                   </div>
                 )}
 
+                {(step.kind === 's3_pull' || step.kind === 'http_archive') && (
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {(['max_bytes', 'max_files'] as const).map((field) => (
+                      <label key={field} className="text-[11px] text-[var(--text-muted)]">
+                        {t(field === 'max_bytes' ? 'pull.maxBytes' : 'pull.maxFiles')}
+                        <input
+                          type="number"
+                          min={1}
+                          max={DOWNLOAD_LIMITS[field]}
+                          step={1}
+                          className="rf-input font-mono-code"
+                          placeholder={String(DOWNLOAD_LIMITS[field])}
+                          value={step[field] ?? ''}
+                          onChange={(e) => {
+                            const input = e.currentTarget;
+                            const value = input.validity.badInput ? 0 : input.value === '' ? null : input.valueAsNumber;
+                            updateStep(idx, { [field]: value });
+                          }}
+                        />
+                      </label>
+                    ))}
+                    <p className="m-0 text-[11px] text-[var(--text-muted)] sm:col-span-2">{t('pull.limitsHint')}</p>
+                  </div>
+                )}
+
                 {step.kind === 'set_working_directory' && (
                   <div>
                     <label className="text-[11px] text-[var(--text-muted)]">{t('pull.directory')}</label>
@@ -351,6 +441,7 @@ export function PullStepsBuilder({
         </div>
       )}
 
+      {error && <div role="alert" className="break-words text-[11.5px] text-[var(--bad)]">{error}</div>}
       {['secret-credential', 's3-bucket', 'aws-credentials'].map((slug) => (
         <datalist key={slug} id={`${blockList}-${slug}`}>
           {blocks.filter((block) => block.block_type_slug === slug).map((block) => (

@@ -81,6 +81,95 @@ function mockJsonFetch(routes: Record<string, unknown>) {
 }
 
 describe('WebUI interactive components', () => {
+  it('PullStepsBuilder uses the same optional download limits in both modes', () => {
+    const report = vi.fn();
+    function Harness() {
+      const [steps, setSteps] = React.useState<PullStep[]>([
+        { kind: 'http_archive', url: 'https://example.org/src.zip' },
+        { kind: 's3_pull', bucket: 'b', prefix: 'prefix/', max_files: 3 },
+      ]);
+      return <PullStepsBuilder steps={steps} onChange={setSteps} onErrorChange={report} />;
+    }
+    render(<I18nProvider><Harness /></I18nProvider>);
+    const [bytes, s3Bytes] = screen.getAllByLabelText('Download limit (bytes)');
+    const [files, s3Files] = screen.getAllByLabelText('File limit');
+    expect(bytes).toHaveValue(null);
+    expect(s3Files).toHaveValue(3);
+    for (const value of ['0', '-5', '1.5', '104857601']) {
+      fireEvent.change(bytes, { target: { value } });
+      expect(screen.getByRole('alert')).toHaveTextContent(/Step 1.*104857600/);
+    }
+    fireEvent.change(bytes, { target: { value: '104857600' } });
+    fireEvent.change(files, { target: { value: '1' } });
+    fireEvent.change(s3Bytes, { target: { value: '512' } });
+    expect(report).toHaveBeenLastCalledWith('');
+    fireEvent.click(screen.getByRole('button', { name: 'Raw JSON' }));
+    const input = screen.getByLabelText('Pull steps JSON') as HTMLTextAreaElement;
+    const saved = JSON.parse(input.value);
+    expect(saved).toMatchObject([{ max_bytes: 104857600, max_files: 1 }, { max_bytes: 512, max_files: 3 }]);
+    for (const invalid of ['3', 0, false, 1.2, 10001]) {
+      saved[1].max_files = invalid;
+      fireEvent.change(input, { target: { value: JSON.stringify(saved) } });
+      expect(screen.getByRole('alert')).toHaveTextContent(/Step 2.*10000/);
+    }
+    saved[1].max_files = null;
+    fireEvent.change(input, { target: { value: JSON.stringify(saved) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Visual' }));
+    expect(screen.getAllByLabelText('File limit')[1]).toHaveValue(null);
+    expect(report).toHaveBeenLastCalledWith('');
+  });
+
+  it('PullStepsBuilder keeps malformed JSON out of the visual editor and the saved deployment', () => {
+    const report = vi.fn();
+    function Harness() {
+      const [steps, setSteps] = React.useState<PullStep[]>([{ kind: 'set_working_directory', directory: 'flows' }]);
+      return <PullStepsBuilder steps={steps} onChange={setSteps} onErrorChange={report} />;
+    }
+    render(<I18nProvider><Harness /></I18nProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Raw JSON' }));
+    const input = screen.getByLabelText('Pull steps JSON');
+    for (const text of [
+      '', 'null', '{}', '[null]', '[3]', '[{"kind":"unknown"}]',
+      '[{"kind":"s3_pull"}]', '[{"kind":"s3_pull","bucket":"b","prefix":null}]',
+      '[{"kind":"git_clone","repository":"   "}]',
+      '[{"kind":"set_working_directory","directory":{}}]',
+      '[{"kind":"http_archive","url":"file:///test"}]',
+      '[{"kind":"http_archive","url":"https://a","allow_private_network":true}]',
+    ]) {
+      fireEvent.change(input, { target: { value: text } });
+      expect(screen.getByRole('alert')).toHaveTextContent(/JSON|Step 1/);
+      expect(report.mock.lastCall?.[0]).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Git Clone/ })).toBeDisabled();
+      expect(input).toHaveValue(text);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Restore last valid steps' }));
+    expect(JSON.parse((input as HTMLTextAreaElement).value)).toEqual([
+      { kind: 'set_working_directory', directory: 'flows' },
+    ]);
+    fireEvent.change(input, { target: { value: '[{"kind":"s3_pull","s3_bucket_block":"docs"}]' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Visual' }));
+    expect(screen.getByLabelText('S3 Bucket Block')).toHaveValue('docs');
+    expect(report).toHaveBeenLastCalledWith('');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('PullStepsBuilder reports incomplete visual steps until they are fixed or removed', () => {
+    const report = vi.fn();
+    function Harness() {
+      const [steps, setSteps] = React.useState<PullStep[]>([]);
+      return <PullStepsBuilder steps={steps} onChange={setSteps} onErrorChange={report} />;
+    }
+    render(<I18nProvider><Harness /></I18nProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /Git Clone/ }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/Step 1.*repository/);
+    fireEvent.change(screen.getByPlaceholderText('https://github.com/org/repo.git'), { target: { value: 'repo' } });
+    expect(report).toHaveBeenLastCalledWith('');
+    fireEvent.click(screen.getByRole('button', { name: /S3 Pull/ }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/Step 2.*bucket/);
+    fireEvent.change(screen.getByLabelText('S3 Bucket Block'), { target: { value: 'assets' } });
+    expect(report).toHaveBeenLastCalledWith('');
+  });
+
   it('PullStepsBuilder suggests the exact block names used by each Python loader', () => {
     const blocks = ['secret-credential', 's3-bucket', 'aws-credentials', 'postgres-connector'].map((slug, i) => ({
       id: String(i), block_type_slug: slug, name: `team/token-${i}`, data: {}, description: null,
@@ -93,7 +182,7 @@ describe('WebUI interactive components', () => {
       ]);
       return <PullStepsBuilder steps={steps} onChange={setSteps} blocks={blocks} />;
     }
-    withProviders(<Harness />);
+    render(<I18nProvider><Harness /></I18nProvider>);
     const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[list]'));
     expect(inputs).toHaveLength(4);
     for (const [index, name] of ['team/token-0', 'team/token-1', 'team/token-2', 'team/token-0'].entries()) {

@@ -35,14 +35,18 @@ export type PullStep =
     }
   | {
       kind: 's3_pull';
+      max_bytes?: number | null;
+      max_files?: number | null;
       bucket?: string | null;
-      prefix: string;
+      prefix?: string;
       s3_bucket_block?: string | null;
       credentials_block?: string | null;
       directory?: string | null;
     }
   | {
       kind: 'http_archive';
+      max_bytes?: number | null;
+      max_files?: number | null;
       url: string;
       credentials_block?: string | null;
       directory?: string | null;

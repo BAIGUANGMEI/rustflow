@@ -355,6 +355,16 @@ export const zh: Record<TranslationKey, string> = {
   'pull.credentialsBlock': '凭证 Block',
   'pull.url': '压缩包 URL',
   'pull.directory': '目标目录',
+  'pull.invalidArray': '请填写拉取步骤的 JSON 数组。用 [] 清空全部步骤。',
+  'pull.invalidKind': '第 {row} 步应填写包含有效 kind 的对象。',
+  'pull.invalidField': '第 {row} 步中的字段「{field}」缺失或无效。',
+  'pull.bucketRequired': '请在第 {row} 步填写存储桶名称或 S3 存储桶 Block。',
+  'pull.invalidUrl': '请在第 {row} 步填写 HTTP 或 HTTPS 压缩包地址。',
+  'pull.restore': '恢复上次有效的步骤',
+  'pull.maxBytes': '下载上限（字节）',
+  'pull.maxFiles': '文件数量上限',
+  'pull.limitsHint': '留空时每步最多下载 100 MiB、10,000 个文件。压缩包内的目录也计入数量。',
+  'pull.invalidLimit': '第 {row} 步的「{field}」应为 1 至 {limit} 之间的整数。',
 
   // Work Pools & Queues
   'pools.empty': '暂无工作池。',
