@@ -132,7 +132,12 @@ impl WorkerGrpcService {
                 match result {
                     Ok(source) => source.clone(),
                     Err(status) => {
-                        requeue_undelivered(self.storage.as_ref(), run, SOURCE_UNAVAILABLE).await;
+                        requeue_undelivered(
+                            self.storage.as_ref(),
+                            run,
+                            DeliveryFailure::SourceUnavailable,
+                        )
+                        .await;
                         last_error = Some(status.clone());
                         continue;
                     }
@@ -234,16 +239,29 @@ impl AssignmentSource {
     }
 }
 
-async fn requeue_undelivered(storage: &dyn StorageBackend, run: FlowRun, reason: &'static str) {
+enum DeliveryFailure {
+    SourceUnavailable,
+    StreamClosed,
+}
+
+async fn requeue_undelivered(storage: &dyn StorageBackend, run: FlowRun, failure: DeliveryFailure) {
+    let (state, reason) = match failure {
+        DeliveryFailure::SourceUnavailable => (
+            RunState::awaiting_deployment(run.scheduled_start_time),
+            "requeued: deployment could not be prepared for delivery",
+        ),
+        DeliveryFailure::StreamClosed => (
+            RunState::scheduled(run.scheduled_start_time),
+            "requeued: worker stream closed before delivery",
+        ),
+    };
     // A concurrent cancellation or a newer claim must win over this failed delivery.
     if let Err(err) = storage
         .flow_runs()
         .apply_flow_run_state(ApplyFlowRunState {
             flow_run_id: run.id,
             expected_version: run.version,
-            state: RunState::scheduled(run.scheduled_start_time)
-                .with_details(run.state_details)
-                .with_message(reason),
+            state: state.with_details(run.state_details).with_message(reason),
             reason: Some(reason.to_string()),
         })
         .await
@@ -251,8 +269,6 @@ async fn requeue_undelivered(storage: &dyn StorageBackend, run: FlowRun, reason:
         tracing::warn!(flow_run_id = %run.id, error = %err, "could not requeue undelivered run");
     }
 }
-
-const SOURCE_UNAVAILABLE: &str = "requeued: deployment could not be prepared for delivery";
 
 #[tonic::async_trait]
 impl WorkerService for WorkerGrpcService {
@@ -443,7 +459,7 @@ impl WorkerService for WorkerGrpcService {
                                         requeue_undelivered(
                                             storage.as_ref(),
                                             run,
-                                            SOURCE_UNAVAILABLE,
+                                            DeliveryFailure::SourceUnavailable,
                                         )
                                         .await;
                                         permit.send(Err(status));
@@ -461,7 +477,7 @@ impl WorkerService for WorkerGrpcService {
                             requeue_undelivered(
                                 storage.as_ref(),
                                 run,
-                                "requeued: worker stream closed before delivery",
+                                DeliveryFailure::StreamClosed,
                             )
                             .await;
                             work_hub.notify_pool(pool_id);

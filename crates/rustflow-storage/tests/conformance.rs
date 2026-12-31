@@ -822,6 +822,37 @@ async fn conformance_deployment_claim(backend: Arc<dyn StorageBackend>) {
         .unwrap();
     assert_eq!(rest.iter().map(|run| run.id).collect::<Vec<_>>(), ids[..2]);
     assert!(rest.iter().all(|run| run.version == first[0].version));
+
+    // Delivery backoff must not shift the original schedule or exhaust worker
+    // capacity. A different ready run can pass a broken deployment immediately.
+    let held = backend
+        .flow_runs()
+        .apply_flow_run_state(ApplyFlowRunState {
+            flow_run_id: rest[1].id,
+            expected_version: rest[1].version,
+            state: RunState::awaiting_deployment(rest[1].scheduled_start_time),
+            reason: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(held.scheduled_start_time, rest[1].scheduled_start_time);
+    assert!(held.worker_id.is_none());
+    let mut another = CreateFlowRun::new(flow.id, "later", RunState::scheduled(Some(now)));
+    another.work_pool_id = Some(pool.id);
+    let later = backend.flow_runs().create_flow_run(another).await.unwrap();
+    let retry_at = held.updated_at + RunState::DEPLOYMENT_RETRY_DELAY;
+    for (when, expected) in [
+        (retry_at - Duration::microseconds(1), later.id),
+        (retry_at, held.id),
+    ] {
+        let ready = backend
+            .flow_runs()
+            .claim_pending_flow_runs(pool.id, 1, when)
+            .await
+            .unwrap();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].id, expected);
+    }
 }
 
 async fn conformance_worker_capacity_across_streams(backend: Arc<dyn StorageBackend>) {

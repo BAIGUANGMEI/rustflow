@@ -60,6 +60,8 @@ The stateful `OrchestrationCoordinator` acquires/rolls back leases, enforces opt
 
 `WorkerService::StreamWork` combines low-latency `WorkNotifyHub` push notifications with a 250 ms pull fallback timer, backed by atomic `claim_pending_flow_runs` so multiple workers never claim the same run twice.
 
+If the server cannot read a deployment after claiming a run, it returns the run to `scheduled` with the name `AwaitingDeployment`. Workers can claim other ready runs during the 30-second retry delay. The original scheduled time still determines late expiration. If this state persists, check the server logs and the deployment’s entrypoint and pull steps.
+
 Each worker renders the work pool's `base_job_template` with MiniJinja (`command`, `working_dir`, `env`, `image`, `network_mode`, `namespace`, `service_account`) and executes via a pluggable `InfraDriver`:
 
 - **`ProcessDriver`**: local OS subprocess with bounded stdout/stderr tail capture and `kill_on_drop`.

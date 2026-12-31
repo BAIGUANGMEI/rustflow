@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
     ApplyFlowRunState, CreateFlowRun, DeploymentId, FlowId, FlowRun, FlowRunFilter, FlowRunId,
-    Pagination, Result, RunKind, RustflowError, StateTransition, StateTransitionId, StateType,
-    TaskRunId, WorkPoolId, WorkQueueId, WorkerId, now_utc,
+    Pagination, Result, RunKind, RunState, RustflowError, StateTransition, StateTransitionId,
+    StateType, TaskRunId, WorkPoolId, WorkQueueId, WorkerId, now_utc,
 };
 use sea_query::{Expr, ExprTrait, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -595,6 +595,9 @@ impl FlowRunRepo for SqliteStorage {
 
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
         let cutoff_us = encode_ts(now);
+        let retry_before = now
+            .checked_sub_signed(RunState::DEPLOYMENT_RETRY_DELAY)
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
         let committed_us = encode_ts(now_utc());
         let pool_id_str = encode_uuid(work_pool_id.into_uuid());
 
@@ -757,12 +760,13 @@ impl FlowRunRepo for SqliteStorage {
                   AND EXISTS (SELECT 1 FROM work_pools WHERE id = ?1 AND paused = 0)
                   AND fr.state_type = 'scheduled'
                   AND (fr.scheduled_start_time IS NULL OR fr.scheduled_start_time <= ?2)
+                  AND (fr.state_name <> ?5 OR fr.updated_at <= ?6)
                   AND (q.id IS NULL OR q.paused = 0)
                 "#,
             );
-            let mut next_idx = 5usize;
+            let mut next_idx = 7usize;
             if deployment_filter.is_some() {
-                sql.push_str(" AND fr.deployment_id = ?5");
+                sql.push_str(" AND fr.deployment_id = ?7");
                 next_idx += 1;
             }
             if !saturated_queues.is_empty() {
@@ -796,7 +800,9 @@ impl FlowRunRepo for SqliteStorage {
                 .bind(&pool_id_str)
                 .bind(cutoff_us)
                 .bind(fetch_limit)
-                .bind(offset);
+                .bind(offset)
+                .bind(RunState::AWAITING_DEPLOYMENT)
+                .bind(encode_ts(retry_before));
             if let Some(deployment) = &deployment_filter {
                 query = query.bind(deployment.as_str());
             }

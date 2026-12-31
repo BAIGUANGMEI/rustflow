@@ -65,5 +65,6 @@ rustflow/
 ## Hybrid Push+Pull Worker 与事件自动化
 
 - **`WorkNotifyHub`** 提供实时任务推送并辅以 250ms 拉取兜底；配合原子 `claim_pending_flow_runs` 与优先级工作队列避免队头阻塞与重复认领。
+- 如果服务端领取任务后无法读取部署配置，任务会回到 `scheduled` 状态并显示为 `AwaitingDeployment`。在 30 秒重试间隔内，Worker 可以继续领取其他任务。逾期判断仍使用原计划时间。若反复出现此状态，请检查服务端日志、部署入口和代码拉取步骤。
 - **执行驱动**：`ProcessDriver`（本地子进程）、`DockerDriver`（`bollard 0.22`，默认开启）与 `KubernetesDriver`（`kube 5.3`，`--features kubernetes`）。
 - **事件总线与自动化**：`EventIngestor` 先落库后扇出至 `InMemoryBroker` / `RedisStreamsBroker` / `NatsBroker`。Reactive 规则采用原子 SQL 桶计数消除多副本竞态；Proactive 规则基于 `DelayQueue` 并在启动时通过 `recover_pending_buckets()` 自动恢复。

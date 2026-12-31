@@ -75,9 +75,7 @@ def test_attached_flow_does_not_silently_run_defaults(monkeypatch, raw):
 
 def test_process_worker_resolves_relative_working_directory_once(rustflow_server, tmp_path):
     from rustflow import flow
-    from rustflow_test_support import cli_bin, http_json
-    import subprocess
-    import time
+    from rustflow_test_support import http_json, process_worker, wait_for_completion
 
     jobs = tmp_path / "relative jobs"
     jobs.mkdir()
@@ -97,26 +95,6 @@ def test_process_worker_resolves_relative_working_directory_once(rustflow_server
     )
     _, response = http_json("POST", f"{rustflow_server}/api/v1/deployments/{dep['id']}/run", {})
     run_id = response["flow_run"]["id"]
-    worker = subprocess.Popen(
-        [cli_bin(), "worker", "start", "--pool", "relative", "--name", "local",
-         "--api-url", rustflow_server],
-        cwd=tmp_path,
-    )
-    try:
-        deadline = time.monotonic() + 15
-        while True:
-            _, detail = http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}")
-            run = detail["flow_run"]
-            if run["state_type"] in ("completed", "failed", "crashed", "cancelled"):
-                break
-            assert worker.poll() is None and time.monotonic() < deadline, run
-            time.sleep(0.05)
-        assert run["state_type"] == "completed", run
+    with process_worker(rustflow_server, "relative", tmp_path) as worker:
+        wait_for_completion(rustflow_server, run_id, worker)
         assert (jobs / "done.txt").read_text(encoding="utf-8") == "ok"
-    finally:
-        worker.terminate()
-        try:
-            worker.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            worker.kill()
-            worker.wait()

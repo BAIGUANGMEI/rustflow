@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
     ApplyFlowRunState, CreateFlowRun, DeploymentId, FlowId, FlowRun, FlowRunFilter, FlowRunId,
-    Pagination, Result, RunKind, RustflowError, StateTransition, StateTransitionId, StateType,
-    TaskRunId, WorkPoolId, WorkQueueId, WorkerId, now_utc, truncate_micros,
+    Pagination, Result, RunKind, RunState, RustflowError, StateTransition, StateTransitionId,
+    StateType, TaskRunId, WorkPoolId, WorkQueueId, WorkerId, now_utc, truncate_micros,
 };
 use sea_query::{Expr, ExprTrait, Order, PostgresQueryBuilder, Query};
 use sea_query_sqlx::SqlxBinder;
@@ -656,6 +656,9 @@ impl FlowRunRepo for PostgresStorage {
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
         let pool_uuid = work_pool_id.into_uuid();
         let cutoff_ts = truncate_micros(now);
+        let retry_before = cutoff_ts
+            .checked_sub_signed(RunState::DEPLOYMENT_RETRY_DELAY)
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
         let committed_ts = now_utc();
 
         let (resolved_worker_id, resolved_session_id) = if let Some(wid) = worker_id {
@@ -859,6 +862,7 @@ impl FlowRunRepo for PostgresStorage {
                   AND (fr.work_queue_id IS NULL OR NOT (fr.work_queue_id = ANY($4)))
                   AND (fr.deployment_id IS NULL OR NOT (fr.deployment_id = ANY($5)))
                   AND ($6::uuid IS NULL OR fr.deployment_id = $6)
+                  AND (fr.state_name <> $7 OR fr.updated_at <= $8)
                 ORDER BY COALESCE(q.priority, 1000) ASC, COALESCE(fr.scheduled_start_time, fr.created_at) ASC, fr.id ASC
                 LIMIT $3
                 FOR UPDATE OF fr SKIP LOCKED
@@ -870,6 +874,8 @@ impl FlowRunRepo for PostgresStorage {
             .bind(&saturated_queues)
             .bind(&saturated_deps)
             .bind(deployment_filter)
+            .bind(RunState::AWAITING_DEPLOYMENT)
+            .bind(retry_before)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_pg_err)?;

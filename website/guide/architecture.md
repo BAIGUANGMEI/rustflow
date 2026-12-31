@@ -68,6 +68,8 @@ The stateful `OrchestrationCoordinator` acquires/rolls back leases, enforces opt
 
 `WorkerService::StreamWork` combines low-latency `WorkNotifyHub` push notifications with a 250 ms pull fallback timer, backed by atomic `claim_pending_flow_runs` and priority-ordered work queue claiming so workers never claim the same run twice.
 
+If the server cannot read a deployment after claiming a run, it returns the run to `scheduled` with the name `AwaitingDeployment`. Workers can claim other ready runs during the 30-second retry delay. The original scheduled time still determines late expiration. If this state persists, check the server logs and the deployment’s entrypoint and pull steps.
+
 - **`ProcessDriver`**: local OS subprocess with bounded stdout/stderr tail capture and `kill_on_drop`.
 - **`DockerDriver`** (default feature `docker`): `bollard 0.22` ephemeral containers, `auto_remove=false` for reliable log collection, exit-code decoding, and forced cleanup.
 - **`KubernetesDriver`** (feature `kubernetes`): `kube 5.3` + `k8s-openapi 0.29` Batch v1 `Job` manifests with `backoff_limit = 0`, `restart_policy = "Never"`, RFC-1123 sanitized labels, pod log tailing, and background deletion cleanup.

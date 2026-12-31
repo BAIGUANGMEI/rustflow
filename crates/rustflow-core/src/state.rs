@@ -181,6 +181,13 @@ pub struct RunState {
 }
 
 impl RunState {
+    /// A scheduled run whose deployment could not be read for dispatch.
+    pub const AWAITING_DEPLOYMENT: &'static str = "AwaitingDeployment";
+
+    /// Leave time for other ready runs to be delivered before retrying a bad
+    /// deployment. The original scheduled time still controls late expiration.
+    pub const DEPLOYMENT_RETRY_DELAY: chrono::Duration = chrono::Duration::seconds(30);
+
     /// Creates a new state with default name, empty JSON object details, and current timestamp.
     #[must_use]
     pub fn new(state_type: StateType) -> Self {
@@ -199,6 +206,13 @@ impl RunState {
     pub fn scheduled(scheduled_time: Option<DateTime<Utc>>) -> Self {
         let mut s = Self::new(StateType::Scheduled);
         s.scheduled_time = scheduled_time;
+        s
+    }
+
+    #[must_use]
+    pub fn awaiting_deployment(scheduled_time: Option<DateTime<Utc>>) -> Self {
+        let mut s = Self::scheduled(scheduled_time);
+        s.name = Self::AWAITING_DEPLOYMENT.to_string();
         s
     }
 
