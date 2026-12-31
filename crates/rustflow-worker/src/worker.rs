@@ -13,6 +13,7 @@ use rustflow_proto::v1::orchestration_service_client::OrchestrationServiceClient
 use rustflow_proto::v1::worker_service_client::WorkerServiceClient;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 use tonic::Request;
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
@@ -268,7 +269,7 @@ impl RustflowWorker {
         let hb_session_id = session_id.clone();
         let hb_headers = headers.clone();
         let mut hb_client = WorkerServiceClient::new(unary_channel.clone());
-        let hb_handle = tokio::spawn(async move {
+        let hb_handle = AbortOnDropHandle::new(tokio::spawn(async move {
             let mut ticker = tokio::time::interval(heartbeat_interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -304,7 +305,7 @@ impl RustflowWorker {
                     }
                 }
             }
-        });
+        }));
 
         let mut job_tasks = tokio::task::JoinSet::new();
 
@@ -628,7 +629,7 @@ async fn execute_assignment(
     let mut signal_orch = orch_client.clone();
     let signal_flow_run_id = flow_run_id.clone();
     let signal_headers = headers.clone();
-    let signal_handle = tokio::spawn(async move {
+    let signal_handle = AbortOnDropHandle::new(tokio::spawn(async move {
         let mut current_stream = initial_signal_stream;
         loop {
             if task_signal_stop.is_cancelled() {
@@ -668,14 +669,14 @@ async fn execute_assignment(
                 }
             }
         }
-    });
+    }));
 
     let mut orch_log_client = OrchestrationServiceClient::new(unary_channel);
     let log_headers = headers.clone();
     let log_flow_run_id = flow_run_id.clone();
     let logger_name = format!("worker.{}", driver.driver_type());
     let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<LogLine>(2_048);
-    let log_forwarder = tokio::spawn(async move {
+    let log_forwarder = AbortOnDropHandle::new(tokio::spawn(async move {
         let mut batch: Vec<v1::LogEntryMessage> = Vec::with_capacity(32);
         let mut flush_tick = tokio::time::interval(Duration::from_millis(100));
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -724,19 +725,15 @@ async fn execute_assignment(
                 }
             }
         }
-    });
+    }));
 
     let exec_result = driver
         .execute_with_logs(rendered, cancel, Some(log_tx))
         .await;
     signal_stop.cancel();
     signal_handle.abort();
-    if tokio::time::timeout(Duration::from_secs(5), log_forwarder)
-        .await
-        .is_err()
-    {
-        tracing::warn!(flow_run_id = %flow_run_id, "timed out waiting for worker log forwarder to flush");
-    }
+    let _ = signal_handle.await;
+    finish_log_forwarder(&flow_run_id, log_forwarder).await;
 
     if cancelled_by_signal.load(Ordering::SeqCst) {
         report_event(
@@ -797,6 +794,20 @@ async fn execute_assignment(
     }
 }
 
+async fn finish_log_forwarder(flow_run_id: &str, mut forwarder: AbortOnDropHandle<()>) {
+    match tokio::time::timeout(Duration::from_secs(5), &mut forwarder).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => tracing::warn!(%flow_run_id, error = %err, "worker log forwarder failed"),
+        Err(_) => {
+            // Dropping a JoinHandle alone would detach the task. Stop the
+            // pending RPC before reporting the assignment's terminal event.
+            forwarder.abort();
+            let _ = forwarder.await;
+            tracing::warn!(%flow_run_id, "timed out waiting for worker log forwarder to flush");
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn report_event(
     client: &mut WorkerServiceClient<Channel>,
@@ -823,6 +834,33 @@ async fn report_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn log_flush_timeout_does_not_leave_a_detached_task() {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let handle = AbortOnDropHandle::new(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let _ = tx.send(());
+        }));
+        let start = tokio::time::Instant::now();
+        finish_log_forwarder("run", handle).await;
+        assert!(start.elapsed() < Duration::from_secs(6));
+        assert_eq!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_pending_logs_within_the_flush_budget() {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let handle = AbortOnDropHandle::new(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            tx.send(()).unwrap();
+        }));
+        finish_log_forwarder("run", handle).await;
+        assert_eq!(rx.try_recv(), Ok(()));
+    }
 
     #[test]
     fn worker_config_debug_redacts_api_key_and_rejects_invalid_header() {
