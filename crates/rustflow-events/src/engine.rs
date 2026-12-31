@@ -416,7 +416,8 @@ impl AutomationEngine {
                 event: Some(event.clone()),
                 triggered_at: now,
             };
-            self.spawn_actions(actions, ctx, action_tasks, action_sem);
+            self.spawn_actions(actions, ctx, action_tasks, action_sem)
+                .await;
         }
 
         Ok(())
@@ -555,11 +556,12 @@ impl AutomationEngine {
             event: None,
             triggered_at: now,
         };
-        self.spawn_actions(actions, ctx, action_tasks, action_sem);
+        self.spawn_actions(actions, ctx, action_tasks, action_sem)
+            .await;
         Ok(())
     }
 
-    fn spawn_actions(
+    async fn spawn_actions(
         &self,
         actions: Vec<ActionSpec>,
         ctx: ActionContext,
@@ -567,14 +569,15 @@ impl AutomationEngine {
         action_sem: &Arc<Semaphore>,
     ) {
         while action_tasks.try_join_next().is_some() {}
+        // The trigger has already been committed. A redelivery cannot recover a
+        // discarded action, so wait for a slot before acknowledging this event.
         if action_tasks.len() >= MAX_QUEUED_ACTION_TASKS {
-            tracing::warn!(
+            tracing::debug!(
                 automation = %ctx.automation_name,
                 queued = action_tasks.len(),
-                max = MAX_QUEUED_ACTION_TASKS,
-                "dropping automation action execution because action queue is full"
+                "waiting for an automation action slot"
             );
-            return;
+            action_tasks.join_next().await;
         }
         let executor = self.executor.clone();
         let on_triggered = self.on_triggered.clone();
@@ -925,6 +928,73 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn full_action_queue_backpressures_delivery_without_losing_the_trigger() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let exec = Arc::new(RecordingExecutor::default());
+        storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "busy".to_string(),
+                enabled: true,
+                trigger: TriggerSpec::Reactive {
+                    event_name_prefix: "job.".to_string(),
+                    resource_kind: None,
+                    resource_id: None,
+                    threshold: 1,
+                    within_ms: 60_000,
+                    group_by_resource: false,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "info".to_string(),
+                    message: "ready".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+        let engine =
+            AutomationEngine::new(storage, Arc::new(InMemoryBroker::new(32)), exec.clone());
+        let mut dq = DelayQueue::new();
+        let mut active = HashMap::new();
+        let mut tasks = JoinSet::new();
+        let sem = Arc::new(Semaphore::new(0));
+        for _ in 0..MAX_QUEUED_ACTION_TASKS {
+            let gate = sem.clone();
+            tasks.spawn(async move {
+                let _permit = gate.acquire().await.unwrap();
+            });
+        }
+
+        let event = mk_event("job.ready", "last", "flow_run");
+        {
+            let delivery = engine.handle_event(&event, &mut dq, &mut active, &mut tasks, &sem);
+            tokio::pin!(delivery);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), &mut delivery)
+                    .await
+                    .is_err(),
+                "a full queue must not acknowledge the event before accepting the action"
+            );
+            sem.add_permits(1);
+            tokio::time::timeout(Duration::from_secs(5), delivery)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(tasks.len() <= MAX_QUEUED_ACTION_TASKS);
+        // Replaying the same delivery must not enqueue a second copy.
+        engine
+            .handle_event(&event, &mut dq, &mut active, &mut tasks, &sem)
+            .await
+            .unwrap();
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap();
+        }
+        let calls = exec.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].event.as_ref().unwrap().id, event.id);
     }
 
     #[tokio::test]
