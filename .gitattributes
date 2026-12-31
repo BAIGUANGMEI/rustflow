@@ -1,6 +1,7 @@
 # Vite injects LF-delimited tags into the HTML input. Keep the embedded
 # assets reproducible even when the checkout uses core.autocrlf=true.
 /web/index.html text eol=lf
+/crates/rustflow-server/src/ui/docs.html text eol=lf
 /crates/rustflow-server/src/ui/index.html text eol=lf
 /crates/rustflow-server/src/ui/app.css text eol=lf
 /crates/rustflow-server/src/ui/app.js text eol=lf
