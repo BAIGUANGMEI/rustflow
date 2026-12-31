@@ -6,6 +6,79 @@ import type {
   StateType,
   TriggerSpec,
 } from '../types/api';
+import { getActiveTimeZone, resolveTimeZone } from './timezone';
+
+export type RunPhase = 'active' | 'upcoming' | 'past';
+
+export interface RunPrimaryTime {
+  kind: 'scheduled' | 'started' | 'ended' | 'created';
+  iso: string | null;
+}
+
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getDateParts(d: Date, timeZone?: string): {
+  year: string;
+  month: string;
+  day: string;
+  hour: string;
+  minute: string;
+  second: string;
+} {
+  const resolved = resolveTimeZone(timeZone ?? getActiveTimeZone());
+  let fmt = dateFormatterCache.get(resolved);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: resolved,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    dateFormatterCache.set(resolved, fmt);
+  }
+  const parts = fmt.formatToParts(d);
+  const pick = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '00';
+  const rawHour = pick('hour');
+  return {
+    year: pick('year'),
+    month: pick('month'),
+    day: pick('day'),
+    hour: rawHour === '24' ? '00' : rawHour,
+    minute: pick('minute'),
+    second: pick('second'),
+  };
+}
+
+export function classifyRunPhase(stateType: StateType): RunPhase {
+  if (stateType === 'running' || stateType === 'cancelling') return 'active';
+  if (TERMINAL_STATES.has(stateType)) return 'past';
+  return 'upcoming';
+}
+
+export function getRunPrimaryTime(run: {
+  state_type: StateType;
+  scheduled_start_time?: string | null;
+  start_time?: string | null;
+  end_time?: string | null;
+  created_at?: string | null;
+}): RunPrimaryTime {
+  const phase = classifyRunPhase(run.state_type);
+  if (phase === 'upcoming') {
+    if (run.scheduled_start_time) return { kind: 'scheduled', iso: run.scheduled_start_time };
+    return { kind: 'created', iso: run.created_at ?? null };
+  }
+  if (phase === 'active') {
+    if (run.start_time) return { kind: 'started', iso: run.start_time };
+    return { kind: 'created', iso: run.created_at ?? null };
+  }
+  if (run.end_time) return { kind: 'ended', iso: run.end_time };
+  if (run.start_time) return { kind: 'started', iso: run.start_time };
+  return { kind: 'created', iso: run.created_at ?? null };
+}
 
 export interface StateMeta {
   color: string;
@@ -131,11 +204,14 @@ export function formatDurationMs(ms: number | null | undefined): string {
   return `${hrs}h ${mins % 60}m`;
 }
 
-export function runDurationMs(r: {
-  start_time?: string | null;
-  end_time?: string | null;
-  state_type: StateType;
-}): number | null {
+export function runDurationMs(
+  r: {
+    start_time?: string | null;
+    end_time?: string | null;
+    state_type: StateType;
+  },
+  nowMs: number = Date.now()
+): number | null {
   if (!r.start_time) return null;
   const start = Date.parse(r.start_time);
   if (Number.isNaN(start)) return null;
@@ -143,16 +219,20 @@ export function runDurationMs(r: {
     ? Date.parse(r.end_time)
     : TERMINAL_STATES.has(r.state_type)
       ? null
-      : Date.now();
+      : nowMs;
   if (end == null || Number.isNaN(end)) return null;
   return Math.max(0, end - start);
 }
 
-export function formatRelTime(iso: string | null | undefined, lang: 'en' | 'zh' = 'en'): string {
+export function formatRelTime(
+  iso: string | null | undefined,
+  lang: 'en' | 'zh' = 'en',
+  nowMs: number = Date.now()
+): string {
   if (!iso) return '—';
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return iso;
-  const diff = Math.round((Date.now() - ts) / 1000);
+  const diff = Math.round((nowMs - ts) / 1000);
   if (diff < -1) {
     const ahead = Math.abs(diff);
     if (ahead < 60) return lang === 'zh' ? `${ahead}秒后` : `in ${ahead}s`;
@@ -167,29 +247,49 @@ export function formatRelTime(iso: string | null | undefined, lang: 'en' | 'zh' 
   return lang === 'zh' ? `${Math.floor(diff / 86400)}天前` : `${Math.floor(diff / 86400)}d ago`;
 }
 
-export function formatIsoShort(iso: string | null | undefined): string {
+export function formatIsoShort(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toISOString().replace('T', ' ').slice(0, 19);
+  const p = getDateParts(d, timeZone);
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+}
+
+export function formatDateShort(iso: string | null | undefined, timeZone?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = getDateParts(d, timeZone);
+  return `${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
 }
 
 export function formatTimestampOrBuiltin(
   iso: string | null | undefined,
-  builtinLabel = 'Built-in'
+  builtinLabel = 'Built-in',
+  timeZone?: string
 ): string {
   if (!iso) return '—';
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return iso;
   if (ts <= 86400_000) return builtinLabel;
-  return formatIsoShort(iso);
+  return formatIsoShort(iso, timeZone);
 }
 
-export function formatClock(iso: string | null | undefined): string {
+export function formatClock(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toISOString().slice(11, 23);
+  const p = getDateParts(d, timeZone);
+  const ms = String(d.getMilliseconds()).padStart(3, '0');
+  return `${p.hour}:${p.minute}:${p.second}.${ms}`;
+}
+
+export function formatChartTick(ts: number, window: string, timeZone?: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return String(ts);
+  const p = getDateParts(d, timeZone);
+  if (window === '7d' || window === 'all') return `${p.month}-${p.day}`;
+  return `${p.hour}:${p.minute}`;
 }
 
 export function effectiveSchedules(dep: Deployment): Schedule[] {

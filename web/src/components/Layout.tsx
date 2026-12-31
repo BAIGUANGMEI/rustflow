@@ -24,6 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { buildTimeZoneOptions } from '../lib/timezone';
 import { useI18n, type TranslationKey } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { RouteId } from '../types/api';
@@ -61,6 +62,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
     auth,
     refreshMs,
     setRefreshMs,
+    timeZone,
+    resolvedTimeZone,
+    timeZoneOffset,
+    setTimeZone,
     setCommandPaletteOpen,
     setAuthModalOpen,
     setMetricsModalOpen,
@@ -222,6 +227,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 {stats?.messaging_broker ?? '—'}
               </span>
             </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--text-muted)]">{t('sidebar.timezone')}</span>
+              <span
+                className="truncate font-mono-code font-medium text-[var(--text-secondary)]"
+                title={`${resolvedTimeZone} (${timeZoneOffset})`}
+              >
+                {resolvedTimeZone} · {timeZoneOffset}
+              </span>
+            </div>
           </div>
           <div className="mt-2.5 flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-2">
             <button
@@ -318,6 +332,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 { value: '15000', label: '15s' },
                 { value: '30000', label: '30s' },
               ]}
+            />
+
+            <Select
+              id="display-timezone-select"
+              ariaLabel={t('topbar.timezone')}
+              size="md"
+              value={timeZone}
+              onValueChange={setTimeZone}
+              className="hidden min-w-[84px] max-w-[128px] md:inline-flex"
+              contentClassName="w-[270px]"
+              options={buildTimeZoneOptions(timeZone, lang)}
             />
 
             <button

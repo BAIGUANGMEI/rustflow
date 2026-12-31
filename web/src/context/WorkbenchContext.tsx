@@ -9,6 +9,13 @@ import {
   setOnUnauthorized,
 } from '../lib/api';
 import { streamSse } from '../lib/sse';
+import {
+  getTimeZoneOffsetLabel,
+  loadStoredTimeZone,
+  resolveTimeZone,
+  saveStoredTimeZone,
+  setActiveTimeZone,
+} from '../lib/timezone';
 import type { AuthConfig, EventRecord, RouteId, StateType } from '../types/api';
 
 export type Theme = 'dark' | 'light';
@@ -84,6 +91,10 @@ interface WorkbenchContextValue {
   setAuth: (next: AuthConfig) => void;
   refreshMs: number;
   setRefreshMs: (ms: number) => void;
+  timeZone: string;
+  resolvedTimeZone: string;
+  timeZoneOffset: string;
+  setTimeZone: (tz: string) => void;
   route: RouteId;
   navigate: (route: RouteId, opts?: { runId?: string | null; runsPreset?: RunsNavPreset }) => void;
   runsPreset: RunsNavPreset | null;
@@ -126,6 +137,13 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     return loaded;
   });
   const [refreshMs, setRefreshMsState] = useState<number>(loadRefreshMs);
+  const [timeZone, setTimeZoneState] = useState<string>(() => {
+    const loaded = loadStoredTimeZone();
+    setActiveTimeZone(loaded);
+    return loaded;
+  });
+  const resolvedTimeZone = useMemo(() => resolveTimeZone(timeZone), [timeZone]);
+  const timeZoneOffset = useMemo(() => getTimeZoneOffsetLabel(resolvedTimeZone), [resolvedTimeZone]);
   const [route, setRoute] = useState<RouteId>(() => parseHashRoute().route);
   const [drawerRunId, setDrawerRunId] = useState<string | null>(() => parseHashRoute().runId);
   const [runsPreset, setRunsPreset] = useState<RunsNavPreset | null>(null);
@@ -179,6 +197,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore
     }
+  }, []);
+
+  const setTimeZone = useCallback((tz: string) => {
+    setActiveTimeZone(tz);
+    saveStoredTimeZone(tz);
+    setTimeZoneState(tz);
   }, []);
 
   const setAuth = useCallback(
@@ -425,6 +449,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setAuth,
       refreshMs,
       setRefreshMs,
+      timeZone,
+      resolvedTimeZone,
+      timeZoneOffset,
+      setTimeZone,
       route,
       navigate,
       runsPreset,
@@ -469,12 +497,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       navigate,
       openRunDrawer,
       refreshMs,
+      resolvedTimeZone,
       route,
       runsPreset,
       selectedEventId,
       setAuth,
       setRefreshMs,
+      setTimeZone,
       theme,
+      timeZone,
+      timeZoneOffset,
       toast,
       toasts,
       toggleEventsPaused,
