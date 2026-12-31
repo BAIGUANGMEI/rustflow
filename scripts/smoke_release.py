@@ -88,7 +88,7 @@ def run_smoke(folder: Path, work: Path, version: str) -> None:
         with opener.open(url + "/openapi.json", timeout=5) as response:
             require(json.load(response)["info"]["version"] == version, "incorrect API version")
         flow = Path(__file__).resolve().with_name("release_flow.py")
-        subprocess.run([sys.executable, "-I", "-S", flow, url], check=True, cwd=work,
+        subprocess.run([sys.executable, "-I", "-S", flow, url, version], check=True, cwd=work,
                        env=env, timeout=45)
     finally:
         if server.poll() is None:
