@@ -53,7 +53,9 @@ impl M6TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let shutdown = CancellationToken::new();
-        let state = ServerState::new(storage.clone());
+        // These tests issue their own scheduler ticks. An automatic lookahead
+        // during fixture setup can enqueue an unrelated run before assertions.
+        let state = ServerState::new(storage.clone()).with_background_services(false);
         let cancel = shutdown.clone();
         let task = tokio::spawn(async move {
             rustflow_server::serve(listener, state, cancel)
