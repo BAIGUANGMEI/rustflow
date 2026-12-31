@@ -11,6 +11,9 @@ use uuid::Uuid;
 use crate::client::RustflowClient;
 
 const MIN_FLUSH_INTERVAL: Duration = Duration::from_millis(10);
+// Tonic's 4 MiB receive limit applies to the encoded message. Reserve room
+// for three UUID strings, a timestamp and the protobuf field headers.
+const MAX_LOG_TEXT: usize = 4 * 1024 * 1024 - 256;
 
 /// Cheaply cloneable handle for enqueueing structured logs into a [`LogBatcher`].
 #[derive(Clone, Debug)]
@@ -20,6 +23,8 @@ pub struct LogSender {
 
 impl LogSender {
     /// Enqueues a log entry without blocking if buffer capacity allows.
+    /// Messages exceeding the gRPC budget become UTF-8 fragments with
+    /// separate IDs. The queue must have space for every fragment.
     pub fn emit(
         &self,
         flow_run_id: Option<FlowRunId>,
@@ -37,8 +42,43 @@ impl LogSender {
             logger_name: logger_name.into(),
             timestamp: now_utc(),
         };
-        if let Err(err) = self.tx.try_send(entry) {
+        let metadata = entry.level.len() + entry.logger_name.len();
+        if metadata + entry.message.len() > MAX_LOG_TEXT {
+            self.emit_fragments(entry, metadata);
+        } else if let Err(err) = self.tx.try_send(entry) {
             tracing::warn!(error = %err, "log buffer full or closed; dropping log entry");
+        }
+    }
+
+    fn emit_fragments(&self, mut entry: LogEntry, metadata: usize) {
+        // Bound the cost of duplicating logger/level across fragments.
+        if metadata > MAX_LOG_TEXT / 2 {
+            tracing::warn!(metadata, "cannot split a log with oversized metadata");
+            return;
+        }
+        let limit = MAX_LOG_TEXT - metadata;
+        let message = std::mem::take(&mut entry.message);
+        let mut rest = message.as_str();
+        let mut parts = Vec::new();
+        while rest.len() > limit {
+            let (part, tail) = rest.split_at(rest.floor_char_boundary(limit));
+            parts.push(part);
+            rest = tail;
+        }
+        parts.push(rest);
+        let Ok(permits) = self.tx.try_reserve_many(parts.len()) else {
+            tracing::warn!(
+                fragments = parts.len(),
+                "log buffer full or closed; dropping oversized log entry"
+            );
+            return;
+        };
+        for (permit, part) in permits.zip(parts) {
+            permit.send(LogEntry {
+                message: part.to_owned(),
+                ..entry.clone()
+            });
+            entry.id = Uuid::now_v7();
         }
     }
 }
@@ -151,6 +191,17 @@ mod tests {
     use super::*;
     use crate::config::ClientConfig;
     use tonic::transport::Endpoint;
+
+    #[test]
+    fn oversized_entries_cannot_consume_partial_capacity_or_multiply_large_metadata() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let sender = LogSender { tx };
+        sender.emit(None, None, "INFO", "test", "x".repeat(MAX_LOG_TEXT));
+        sender.emit(None, None, "INFO", "x".repeat(MAX_LOG_TEXT), "");
+        sender.emit(None, None, "INFO", "test", "still delivered");
+        assert_eq!(rx.try_recv().unwrap().message, "still delivered");
+        assert!(rx.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn dropping_the_batcher_closes_the_receiver_even_if_a_sender_outlives_it() {

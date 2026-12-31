@@ -335,3 +335,31 @@ async fn a_record_larger_than_the_buffer_target_stays_intact_and_in_order() {
     assert_eq!(server.live.try_recv().unwrap().message, "suffix");
     assert!(server.live.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn an_oversized_sdk_message_does_not_discard_neighbouring_logs() {
+    let mut server = LogServer::start(Fault::LoseFirstReply).await;
+    let batcher = server.batcher().await;
+    let sender = batcher.sender();
+    let message = "雪🚀".repeat(600_000);
+    assert!(message.len() > 4 * 1024 * 1024);
+    for item in ["before", &message, "after"] {
+        sender.emit(None, None, "INFO", "test", item);
+    }
+    batcher.flush_and_close().await.unwrap();
+    let mut records = Vec::new();
+    while let Ok(record) = server.live.try_recv() {
+        records.push(record);
+    }
+    assert!(records.len() >= 4, "received {} records", records.len());
+    assert_eq!(records.first().unwrap().message, "before");
+    assert_eq!(records.last().unwrap().message, "after");
+    let body = &records[1..records.len() - 1];
+    assert!(body.iter().all(|entry| entry.timestamp == body[0].timestamp
+        && entry.level == "INFO"
+        && entry.logger_name == "test"));
+    let combined: String = body.iter().map(|entry| entry.message.as_str()).collect();
+    assert_eq!(combined.len(), message.len());
+    assert!(combined == message);
+    assert_eq!(server.calls.load(Ordering::SeqCst), 2);
+}
