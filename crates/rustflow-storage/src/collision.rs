@@ -64,27 +64,32 @@ pub async fn plan_deployment_run(
             plan.initial_state.scheduled_time = scheduled_at;
         }
         CollisionStrategy::CancelOld => {
-            let active: Vec<_> = runs
-                .list_active_runs_by_deployment(dep.id)
-                .await?
-                .into_iter()
-                .filter(|r| matches!(r.state_type, StateType::Pending | StateType::Running))
-                .collect();
-            let count = active
-                .len()
-                .saturating_sub(limit.saturating_sub(1).max(0) as usize);
-            plan.superseded = active
-                .into_iter()
-                .filter(|run| scheduled.is_none_or(|s| s.can_supersede(run)))
-                .take(count)
-                .map(|run| SupersededRun {
-                    id: run.id,
-                    version: run.version,
-                })
-                .collect();
+            plan.superseded = runs.superseded_runs(dep.id, limit, scheduled).await?;
         }
     }
     Ok(plan)
+}
+
+pub(crate) fn select_superseded(
+    active: Vec<FlowRun>,
+    limit: i64,
+    scheduled: Option<ScheduledTrigger>,
+) -> Vec<SupersededRun> {
+    let active: Vec<_> = active
+        .into_iter()
+        .filter(|r| matches!(r.state_type, StateType::Pending | StateType::Running))
+        .collect();
+    let retain = usize::try_from(limit.max(1) - 1).unwrap_or(usize::MAX);
+    let count = active.len().saturating_sub(retain);
+    active
+        .into_iter()
+        .filter(|run| scheduled.is_none_or(|s| s.can_supersede(run)))
+        .take(count)
+        .map(|run| SupersededRun {
+            id: run.id,
+            version: run.version,
+        })
+        .collect()
 }
 
 #[cfg(test)]

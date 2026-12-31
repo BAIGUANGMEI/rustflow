@@ -20,6 +20,7 @@ use super::codec::{
 };
 use crate::query::FlowRunsCol;
 use crate::traits::{FlowRunRepo, WorkClaim};
+use crate::{ScheduledTrigger, SupersededRun};
 
 fn opt_uuid(raw: Option<String>, column: &str) -> Result<Option<Uuid>> {
     raw.as_deref().map(|s| decode_uuid(s, column)).transpose()
@@ -523,6 +524,46 @@ impl FlowRunRepo for SqliteStorage {
         .fetch_one(self.read_pool())
         .await
         .map_err(map_sqlx_err)
+    }
+
+    async fn superseded_runs(
+        &self,
+        deployment_id: DeploymentId,
+        limit: i64,
+        scheduled: Option<ScheduledTrigger>,
+    ) -> Result<Vec<SupersededRun>> {
+        // Count every pending/running slot in the same snapshot, then select
+        // only eligible older runs. Newer slots count toward capacity but can
+        // never be cancelled by an earlier scheduled trigger.
+        let rows = sqlx::query(
+            r#"
+            SELECT id, version FROM flow_runs
+            WHERE deployment_id = ?1 AND state_type IN ('pending', 'running')
+              AND (?3 IS NULL
+                   OR COALESCE(scheduled_start_time, created_at) < ?3
+                   OR (COALESCE(scheduled_start_time, created_at) = ?3
+                       AND (?4 IS NULL OR created_at <= ?4)))
+            ORDER BY created_at ASC, id ASC
+            LIMIT (SELECT MAX(COUNT(*) - ?2 + 1, 0)
+                   FROM flow_runs
+                   WHERE deployment_id = ?1 AND state_type IN ('pending', 'running'))
+            "#,
+        )
+        .bind(encode_uuid(deployment_id.into_uuid()))
+        .bind(Ord::max(limit, 1))
+        .bind(scheduled.map(|s| encode_ts(s.scheduled_at)))
+        .bind(scheduled.and_then(|s| s.created_at).map(encode_ts))
+        .fetch_all(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(SupersededRun {
+                    id: FlowRunId::from_uuid(decode_uuid(row.get("id"), "flow_runs.id")?),
+                    version: row.get("version"),
+                })
+            })
+            .collect()
     }
 
     async fn list_due_scheduled_runs_by_deployment(

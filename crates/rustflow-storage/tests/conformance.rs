@@ -752,6 +752,7 @@ async fn conformance_deployment_collisions(backend: Arc<dyn StorageBackend>) {
         scheduled_at: ts,
         created_at: Some(ts),
     };
+    let mut active = Vec::new();
     for (name, mut state) in [
         ("completed", RunState::completed()),
         ("cancelling", RunState::cancelling()),
@@ -762,7 +763,10 @@ async fn conformance_deployment_collisions(backend: Arc<dyn StorageBackend>) {
         state.scheduled_time = Some(ts - Duration::seconds(1));
         let mut cmd = CreateFlowRun::new(flow.id, name, state);
         cmd.deployment_id = Some(dep.id);
-        runs.create_flow_run(cmd).await.unwrap();
+        let run = runs.create_flow_run(cmd).await.unwrap();
+        if matches!(run.state_type, StateType::Pending | StateType::Running) {
+            active.push((run.id, run.version));
+        }
     }
     for (cap, expected) in [(1, true), (2, true), (3, false), (i64::MAX, false)] {
         assert_eq!(
@@ -784,6 +788,55 @@ async fn conformance_deployment_collisions(backend: Arc<dyn StorageBackend>) {
             }
         }
     }
+    dep.collision_strategy = CollisionStrategy::CancelOld;
+    for (cap, count) in [(1, 2), (2, 1), (3, 0), (i64::MAX, 0)] {
+        dep.concurrency_limit = Some(cap);
+        for origin in [None, Some(scheduled)] {
+            let plan = plan_deployment_run(runs, &dep, origin).await.unwrap();
+            assert_eq!(plan.initial_state.state_type, StateType::Scheduled);
+            let actual: Vec<_> = plan
+                .superseded
+                .iter()
+                .map(|row| (row.id, row.version))
+                .collect();
+            assert_eq!(actual, active[..count]);
+        }
+    }
+    // A later slot and a newer run with the very same scheduled timestamp
+    // count towards capacity, but are both protected from this trigger.
+    for offset in [1, 0] {
+        let mut state = RunState::running();
+        state.scheduled_time = Some(ts + Duration::seconds(offset));
+        let mut cmd = CreateFlowRun::new(flow.id, format!("slot-{offset}"), state);
+        cmd.deployment_id = Some(dep.id);
+        runs.create_flow_run(cmd).await.unwrap();
+    }
+    let tie = ScheduledTrigger {
+        scheduled_at: ts,
+        created_at: Some(ts - Duration::seconds(1)),
+    };
+    let old = runs.superseded_runs(dep.id, 1, Some(tie)).await.unwrap();
+    assert_eq!(
+        old.iter()
+            .map(|row| (row.id, row.version))
+            .collect::<Vec<_>>(),
+        active
+    );
+    let new_slot = ScheduledTrigger {
+        scheduled_at: ts,
+        created_at: None,
+    };
+    assert_eq!(
+        runs.superseded_runs(dep.id, 1, Some(new_slot))
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        runs.superseded_runs(dep.id, 1, None).await.unwrap().len(),
+        4
+    );
 }
 
 async fn conformance_deployment_claim(backend: Arc<dyn StorageBackend>) {

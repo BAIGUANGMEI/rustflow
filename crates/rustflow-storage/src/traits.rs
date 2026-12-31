@@ -16,6 +16,8 @@ use rustflow_core::{
 };
 use uuid::Uuid;
 
+use crate::collision::{ScheduledTrigger, SupersededRun, select_superseded};
+
 /// Unified storage backend facade held by orchestration services (`Arc<dyn StorageBackend>`).
 #[async_trait]
 pub trait StorageBackend: Send + Sync + std::fmt::Debug {
@@ -200,6 +202,19 @@ pub trait FlowRunRepo: Send + Sync {
             })
             .count() as i64
             >= limit)
+    }
+
+    /// Return only runs eligible for cancellation, oldest first. The SQL
+    /// backends calculate the number of victims and read their versions in
+    /// one snapshot. Custom backends retain the in-memory selection fallback.
+    async fn superseded_runs(
+        &self,
+        deployment_id: DeploymentId,
+        limit: i64,
+        scheduled: Option<ScheduledTrigger>,
+    ) -> Result<Vec<SupersededRun>> {
+        let active = self.list_active_runs_by_deployment(deployment_id).await?;
+        Ok(select_superseded(active, limit, scheduled))
     }
 
     /// Lists due `Scheduled` flow runs belonging to a deployment whose `scheduled_start_time`
