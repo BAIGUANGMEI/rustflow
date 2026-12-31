@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use croner::Cron;
 use rrule::RRuleSet;
@@ -45,14 +45,15 @@ pub fn upcoming_occurrences_anchored(
         Schedule::Interval {
             seconds,
             anchor_time,
-        } => evaluate_interval(
-            *seconds,
-            *anchor_time,
-            default_anchor,
+        } => Ok(fixed_occurrences(
+            anchor_time.or(default_anchor).unwrap_or(from_utc),
+            interval_micros(*seconds)?,
             from_utc,
             until_utc,
-            max_runs,
-        ),
+            None,
+        )
+        .take(max_runs)
+        .collect()),
         Schedule::RRule { rrule, timezone } => evaluate_rrule(
             rrule,
             timezone,
@@ -83,31 +84,14 @@ pub fn latest_occurrence_anchored(
         Schedule::Interval {
             seconds,
             anchor_time,
-        } => {
-            let step_us = interval_micros(*seconds)?;
-            let step_secs = step_us / 1_000_000;
-            let anchor = truncate_micros(anchor_time.or(default_anchor).unwrap_or(from_utc));
-            if anchor > until_utc {
-                return Ok(None);
-            }
-            let delta_us =
-                i128::from(until_utc.timestamp_micros()) - i128::from(anchor.timestamp_micros());
-            let steps_i128 = delta_us / i128::from(step_us);
-            let offset_secs = i64::try_from(steps_i128)
-                .ok()
-                .and_then(|s| s.checked_mul(step_secs))
-                .ok_or_else(|| {
-                    RustflowError::InvalidInput("interval anchor alignment overflow".to_string())
-                })?;
-            let Some(offset_dur) = Duration::try_seconds(offset_secs) else {
-                return Ok(None);
-            };
-            let Some(candidate) = anchor.checked_add_signed(offset_dur) else {
-                return Ok(None);
-            };
-            let candidate = truncate_micros(candidate);
-            Ok((candidate >= from_utc && candidate <= until_utc).then_some(candidate))
-        }
+        } => Ok(fixed_occurrences(
+            anchor_time.or(default_anchor).unwrap_or(from_utc),
+            interval_micros(*seconds)?,
+            from_utc,
+            until_utc,
+            None,
+        )
+        .next_back()),
         Schedule::Cron {
             expression,
             timezone,
@@ -223,53 +207,28 @@ fn evaluate_cron(
     Ok(results)
 }
 
-fn evaluate_interval(
-    seconds: u64,
-    anchor_time: Option<DateTime<Utc>>,
-    default_anchor: Option<DateTime<Utc>>,
-    from_utc: DateTime<Utc>,
-    until_utc: DateTime<Utc>,
-    max_runs: usize,
-) -> Result<Vec<DateTime<Utc>>> {
-    let step_us = interval_micros(seconds)?;
-    let step_secs = step_us / 1_000_000;
-    let step = Duration::try_seconds(step_secs).ok_or_else(|| {
-        RustflowError::InvalidInput(format!("interval seconds out of range: {seconds}"))
-    })?;
-
-    let anchor = truncate_micros(anchor_time.or(default_anchor).unwrap_or(from_utc));
-    let mut current = if anchor >= from_utc {
-        anchor
-    } else {
-        let delta_us =
-            i128::from(from_utc.timestamp_micros()) - i128::from(anchor.timestamp_micros());
-        let step_us_i128 = i128::from(step_us);
-        let steps_i128 = (delta_us + step_us_i128 - 1) / step_us_i128;
-        let offset_secs = i64::try_from(steps_i128)
-            .ok()
-            .and_then(|s| s.checked_mul(step_secs))
-            .ok_or_else(|| {
-                RustflowError::InvalidInput("interval anchor alignment overflow".to_string())
-            })?;
-        let offset_dur = match Duration::try_seconds(offset_secs) {
-            Some(d) => d,
-            None => return Ok(Vec::new()),
-        };
-        let Some(aligned) = anchor.checked_add_signed(offset_dur) else {
-            return Ok(Vec::new());
-        };
-        aligned
-    };
-
-    let mut results = Vec::new();
-    while results.len() < max_runs && current <= until_utc {
-        results.push(truncate_micros(current));
-        let Some(next) = current.checked_add_signed(step) else {
-            break;
-        };
-        current = next;
+/// Index directly into the inclusive window. A signed 128-bit difference
+/// fits even when the two timestamp endpoints span more than i64 microseconds.
+fn fixed_occurrences(
+    anchor: DateTime<Utc>,
+    step_us: i64,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+    count: Option<u32>,
+) -> impl DoubleEndedIterator<Item = DateTime<Utc>> {
+    let origin = i128::from(anchor.timestamp_micros());
+    let step = i128::from(step_us);
+    let offset = (i128::from(from.timestamp_micros()) - origin).max(0);
+    let first = (offset + step - 1) / step;
+    let mut last = (i128::from(until.timestamp_micros()) - origin).div_euclid(step);
+    if let Some(n) = count {
+        last = last.min(i128::from(n) - 1);
     }
-    Ok(results)
+    (first..=last).filter_map(move |index| {
+        i64::try_from(origin + index * step)
+            .ok()
+            .and_then(DateTime::from_timestamp_micros)
+    })
 }
 
 fn build_rrule_set(
@@ -352,7 +311,7 @@ fn evaluate_rrule(
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use chrono::{Duration, TimeZone};
 
     use super::*;
 
@@ -570,6 +529,49 @@ mod tests {
         .expect("rrule window b");
         assert_eq!(near_a, expected);
         assert_eq!(near_b, expected);
+    }
+
+    #[test]
+    fn interval_windows_agree_across_the_epoch_and_at_subsecond_boundaries() {
+        let anchor = DateTime::from_timestamp_micros(-1_250_000).unwrap();
+        let schedule = Schedule::Interval {
+            seconds: 2,
+            anchor_time: Some(anchor),
+        };
+        for start_us in [
+            -4_000_000, -1_250_000, -1_249_999, 0, 750_000, 750_001, 9_000_000,
+        ] {
+            for width in [0, 1, 1_999_999, 2_000_000, 6_000_000] {
+                let from = DateTime::from_timestamp_micros(start_us).unwrap();
+                let until = from + Duration::microseconds(width);
+                let expected: Vec<_> = (0..10)
+                    .map(|k| anchor + Duration::seconds(k * 2))
+                    .filter(|dt| (from..=until).contains(dt))
+                    .collect();
+                assert_eq!(
+                    upcoming_occurrences(&schedule, from, until, 10).unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    latest_occurrence_anchored(&schedule, from, until, None).unwrap(),
+                    expected.last().copied()
+                );
+            }
+        }
+        // The full range is too wide for an i64 microsecond subtraction.
+        let start = DateTime::<Utc>::MIN_UTC;
+        let end = truncate_micros(DateTime::<Utc>::MAX_UTC);
+        let from = end - Duration::seconds(2);
+        let sched = Schedule::Interval {
+            seconds: 1,
+            anchor_time: Some(start),
+        };
+        let slots = upcoming_occurrences(&sched, from, end, 5).unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(
+            latest_occurrence_anchored(&sched, from, end, None).unwrap(),
+            slots.last().copied()
+        );
     }
 
     #[test]
