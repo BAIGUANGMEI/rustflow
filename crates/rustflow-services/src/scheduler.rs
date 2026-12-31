@@ -921,6 +921,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn long_running_rrule_recovers_latest_and_schedules_one_future_slot() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .get_or_create_flow("sched", "every-15-minutes")
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                schedule: Some(Schedule::RRule {
+                    rrule: "FREQ=MINUTELY;INTERVAL=15".into(),
+                    timezone: "UTC".into(),
+                }),
+                misfire_policy: MisfirePolicy::CatchUpLatest,
+                catchup_window_secs: Some(3_600),
+                ..UpsertDeployment::new(flow.id, "long-running")
+            })
+            .await
+            .unwrap();
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                lookahead: Duration::minutes(15),
+                ..SchedulerConfig::default()
+            },
+        );
+        // RRULE's implicit DTSTART has whole-second precision.
+        let start = DateTime::from_timestamp(dep.created_at.timestamp(), 0).unwrap();
+        let latest = start + Duration::minutes(15 * 100_000);
+        let now = latest + Duration::seconds(5);
+        assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 2);
+        assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 0);
+        let runs = storage
+            .flow_runs()
+            .list_flow_runs(&Default::default(), Pagination::new(10, 0))
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 2);
+        let times: BTreeSet<_> = runs
+            .into_iter()
+            .map(|r| r.scheduled_start_time.unwrap())
+            .collect();
+        assert_eq!(
+            times,
+            BTreeSet::from([latest, latest + Duration::minutes(15)])
+        );
+    }
+
+    #[tokio::test]
     async fn catch_up_latest_coalesces_multiple_missed_runs_after_outage() {
         let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
         let flow = storage

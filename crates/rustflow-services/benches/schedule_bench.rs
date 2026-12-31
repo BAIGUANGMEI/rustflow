@@ -3,7 +3,7 @@ use std::hint::black_box;
 use chrono::{Duration, TimeZone, Utc};
 use criterion::{Criterion, criterion_group, criterion_main};
 use rustflow_core::Schedule;
-use rustflow_services::schedule::upcoming_occurrences;
+use rustflow_services::schedule::{latest_occurrence_anchored, upcoming_occurrences};
 
 fn bench_schedule_evaluation(c: &mut Criterion) {
     let start = Utc.with_ymd_and_hms(2026, 12, 30, 0, 0, 0).unwrap();
@@ -40,6 +40,17 @@ fn bench_schedule_evaluation(c: &mut Criterion) {
 
     c.bench_function("schedule/rrule_20_runs", |b| {
         b.iter(|| black_box(upcoming_occurrences(&rrule, start, end, 20).unwrap()));
+    });
+
+    let long_lived = Schedule::RRule {
+        rrule: "DTSTART:20200101T000000Z\nRRULE:FREQ=MINUTELY;INTERVAL=15".into(),
+        timezone: "UTC".into(),
+    };
+    c.bench_function("schedule/rrule_six_years_20_runs", |b| {
+        b.iter(|| black_box(upcoming_occurrences(&long_lived, start, end, 20).unwrap()));
+    });
+    c.bench_function("schedule/rrule_six_years_latest", |b| {
+        b.iter(|| black_box(latest_occurrence_anchored(&long_lived, start, end, None).unwrap()));
     });
 }
 
