@@ -494,7 +494,7 @@ pub(crate) async fn upsert_block_type(
         .storage()
         .blocks()
         .upsert_block_type(UpsertBlockType {
-            slug: req.slug,
+            slug: trimmed_slug.to_string(),
             display_name: req.display_name,
             description: req.description,
             schema: req.schema,
@@ -596,10 +596,43 @@ pub(crate) async fn upsert_block(
     if let Err(err) = validate_parameters(&bt.schema, &req.data) {
         return error_response(err);
     }
-    let encrypted = match encrypt_secret_fields(&req.data, &bt.secret_fields, &state.cipher) {
+    let existing_doc = if bt.secret_fields.is_empty() {
+        None
+    } else {
+        match state
+            .coordinator
+            .storage()
+            .blocks()
+            .get_block_document(&req.block_type_slug, &req.name)
+            .await
+        {
+            Ok(doc) => doc,
+            Err(err) => return error_response(err),
+        }
+    };
+    let mut encrypted = match encrypt_secret_fields(&req.data, &bt.secret_fields, &state.cipher) {
         Ok(v) => v,
         Err(err) => return error_response(err),
     };
+    if let Some(ref mut enc_obj) = encrypted.as_object_mut()
+        && let Some(in_obj) = req.data.as_object()
+    {
+        for field in &bt.secret_fields {
+            if in_obj.get(field) == Some(&json!("********")) {
+                if let Some(prev_val) = existing_doc
+                    .as_ref()
+                    .and_then(|d| d.data.as_object())
+                    .and_then(|m| m.get(field))
+                {
+                    enc_obj.insert(field.clone(), prev_val.clone());
+                } else {
+                    return error_response(RustflowError::InvalidInput(format!(
+                        "cannot store masked sentinel `********` for secret field `{field}` without an existing block"
+                    )));
+                }
+            }
+        }
+    }
     match state
         .coordinator
         .storage()
@@ -739,10 +772,23 @@ pub(crate) async fn create_api_key(
             "api key workspace must not be empty".to_string(),
         ));
     }
+    if let Some(exp) = req.expires_at
+        && exp <= rustflow_core::now_utc()
+    {
+        return error_response(RustflowError::InvalidInput(
+            "api key expires_at must be in the future".to_string(),
+        ));
+    }
     if let Some(Extension(ref p)) = principal {
         if p.is_anonymous && req.role != Role::Admin {
             return error_response(RustflowError::InvalidInput(
                 "the first API key in open mode must have role `admin` to avoid admin lockout"
+                    .to_string(),
+            ));
+        }
+        if p.is_anonymous && state.auth.strict_workspace_isolation() && req_ws != "*" {
+            return error_response(RustflowError::InvalidInput(
+                "the first API key in open mode with strict_workspace_isolation=true must have workspace `*` to avoid admin lockout"
                     .to_string(),
             ));
         }
@@ -761,7 +807,10 @@ pub(crate) async fn create_api_key(
                 .into_response();
         }
     }
-    let (raw_key, key_prefix) = generate_api_key();
+    let (raw_key, key_prefix) = match generate_api_key() {
+        Ok(pair) => pair,
+        Err(err) => return error_response(err),
+    };
     let key_hash = hash_api_key(&raw_key);
     match state
         .coordinator
@@ -799,62 +848,35 @@ pub(crate) async fn revoke_api_key(
             )));
         }
     };
-    match state
-        .coordinator
-        .storage()
-        .governance()
-        .list_api_keys()
-        .await
+    if let Some(Extension(ref p)) = principal
+        && p.workspace != "*"
     {
-        Ok(keys) => {
-            if let Some(Extension(ref p)) = principal
-                && p.workspace != "*"
-                && let Some(target) = keys.iter().find(|k| k.id == key_id)
-                && target.workspace != p.workspace
-            {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({ "error": format!("forbidden: principal restricted to workspace `{}`", p.workspace) })),
-                )
-                    .into_response();
-            }
-            if !state.auth.has_static_admin() {
-                let now = rustflow_core::now_utc();
-                let target_is_active_admin = keys.iter().any(|k| {
-                    k.id == key_id
-                        && k.role == Role::Admin
-                        && !k.revoked
-                        && k.expires_at.is_none_or(|exp| exp > now)
-                });
-                if target_is_active_admin {
-                    let remaining_admins = keys
-                        .iter()
-                        .filter(|k| {
-                            k.id != key_id
-                                && k.role == Role::Admin
-                                && !k.revoked
-                                && k.expires_at.is_none_or(|exp| exp > now)
-                        })
-                        .count();
-                    if remaining_admins == 0 {
-                        return (
-                            StatusCode::CONFLICT,
-                            Json(json!({
-                                "error": "cannot revoke the last active admin API key without static admin credentials configured"
-                            })),
-                        )
-                            .into_response();
-                    }
+        match state
+            .coordinator
+            .storage()
+            .governance()
+            .list_api_keys()
+            .await
+        {
+            Ok(keys) => {
+                if let Some(target) = keys.iter().find(|k| k.id == key_id)
+                    && target.workspace != p.workspace
+                {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": format!("forbidden: principal restricted to workspace `{}`", p.workspace) })),
+                    )
+                        .into_response();
                 }
             }
+            Err(err) => return error_response(err),
         }
-        Err(err) => return error_response(err),
     }
     match state
         .coordinator
         .storage()
         .governance()
-        .revoke_api_key(key_id)
+        .revoke_api_key_guarded(key_id, state.auth.has_static_admin())
         .await
     {
         Ok(revoked) => (StatusCode::OK, Json(json!({ "revoked": revoked }))).into_response(),

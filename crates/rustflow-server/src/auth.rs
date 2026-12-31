@@ -49,14 +49,15 @@ pub fn hash_api_key(raw: &str) -> String {
 }
 
 /// Generates a new cryptographically random API key and its display prefix.
-#[must_use]
-pub fn generate_api_key() -> (String, String) {
+pub fn generate_api_key() -> rustflow_core::Result<(String, String)> {
     let rng = SystemRandom::new();
     let mut bytes = [0u8; 24];
-    let _ = rng.fill(&mut bytes);
+    rng.fill(&mut bytes).map_err(|_| {
+        rustflow_core::RustflowError::Internal("failed to generate random API key bytes".to_string())
+    })?;
     let raw = format!("rf_{}", hex_encode(&bytes));
     let prefix = raw.chars().take(11).collect();
-    (raw, prefix)
+    Ok((raw, prefix))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -137,6 +138,12 @@ impl ApiAuth {
     pub fn with_strict_workspace_isolation(mut self, strict: bool) -> Self {
         self.strict_workspace_isolation = strict;
         self
+    }
+
+    /// Returns `true` if `strict_workspace_isolation` is enabled.
+    #[must_use]
+    pub fn strict_workspace_isolation(&self) -> bool {
+        self.strict_workspace_isolation
     }
 
     /// Returns `true` if at least one static admin credential exists in config.
@@ -467,13 +474,22 @@ async fn write_audit_best_effort(storage: Option<&Arc<dyn StorageBackend>>, even
     let Some(storage) = storage else {
         return;
     };
+    const MAX_AUDIT_PATH_CHARS: usize = 512;
+    const MAX_AUDIT_WS_CHARS: usize = 128;
+    let truncate_chars = |s: String, max: usize| -> String {
+        if s.chars().count() <= max {
+            s
+        } else {
+            s.chars().take(max).collect()
+        }
+    };
     let entry = AuditLogEntry {
         id: AuditLogId::new(),
         actor: event.actor,
         role: event.role,
-        workspace: event.workspace,
+        workspace: truncate_chars(event.workspace, MAX_AUDIT_WS_CHARS),
         method: event.method,
-        path: event.path,
+        path: truncate_chars(event.path, MAX_AUDIT_PATH_CHARS),
         status_code: i32::from(event.status.as_u16()),
         resource_kind: None,
         resource_id: None,

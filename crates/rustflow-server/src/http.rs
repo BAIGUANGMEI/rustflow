@@ -1177,35 +1177,29 @@ async fn trigger_deployment(
             Err(err) => return error_response(err),
         };
         if active.len() as i64 >= limit {
-            match dep.collision_strategy {
-                CollisionStrategy::Enqueue => {}
-                CollisionStrategy::CancelNew => {
-                    initial_state = RunState::cancelled().with_message(
-                        "deployment concurrency limit reached (collision_strategy=cancel_new)",
-                    );
-                }
-                CollisionStrategy::CancelOld => {
-                    let to_cancel = (active.len() as i64 + 1 - limit).max(0) as usize;
-                    for old_run in active.into_iter().take(to_cancel) {
-                        let reason =
-                            "superseded by newer manual run (collision_strategy=cancel_old)"
-                                .to_string();
-                        let target_state = if old_run.state_type == StateType::Running {
-                            RunState::cancelling().with_message(&reason)
-                        } else {
-                            RunState::cancelled().with_message(&reason)
-                        };
-                        if let Err(err) = state
-                            .coordinator
-                            .propose_flow_run_state(
-                                old_run.id,
-                                old_run.version,
-                                target_state,
-                                Some(reason),
-                            )
-                            .await
-                        {
-                            tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
+            let non_cancelling: Vec<_> = active
+                .into_iter()
+                .filter(|r| matches!(r.state_type, StateType::Pending | StateType::Running))
+                .collect();
+            if non_cancelling.len() as i64 >= limit {
+                match dep.collision_strategy {
+                    CollisionStrategy::Enqueue => {}
+                    CollisionStrategy::CancelNew => {
+                        initial_state = RunState::cancelled().with_message(
+                            "deployment concurrency limit reached (collision_strategy=cancel_new)",
+                        );
+                    }
+                    CollisionStrategy::CancelOld => {
+                        let to_cancel = (non_cancelling.len() as i64 + 1 - limit).max(0) as usize;
+                        for old_run in non_cancelling.into_iter().take(to_cancel) {
+                            let reason =
+                                "superseded by newer manual run (collision_strategy=cancel_old)"
+                                    .to_string();
+                            if let Err(err) =
+                                state.coordinator.cancel_flow_run(old_run.id, reason).await
+                            {
+                                tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
+                            }
                         }
                     }
                 }
@@ -1330,6 +1324,17 @@ async fn backfill_deployment(
     let mut created_runs = Vec::with_capacity(merged_occurrences.len().min(max_runs));
 
     for ts in merged_occurrences.into_iter().take(max_runs) {
+        let idem_key = format!("schedule:{}:{}", dep.id, ts.timestamp_micros());
+        if let Ok(Some(existing)) = state
+            .coordinator
+            .storage()
+            .flow_runs()
+            .get_flow_run_by_idempotency_key(&idem_key)
+            .await
+        {
+            created_runs.push(existing);
+            continue;
+        }
         let cmd = CreateFlowRun {
             flow_id: dep.flow_id,
             deployment_id: Some(dep.id),
@@ -1340,7 +1345,7 @@ async fn backfill_deployment(
             name: format!("{prefix}-{}", ts.format("%Y%m%dT%H%M%SZ")),
             initial_state: RunState::scheduled(Some(ts)),
             parameters: params.clone(),
-            idempotency_key: Some(format!("schedule:{}:{}", dep.id, ts.timestamp_micros())),
+            idempotency_key: Some(idem_key),
             skip_late_expiration: true,
         };
         match state
@@ -1528,9 +1533,27 @@ async fn upsert_variable(
     Json(req): Json<UpsertVariableRequest>,
 ) -> Response {
     let stored_value = if req.is_secret {
-        match state.cipher.encrypt_json(&req.value) {
-            Ok(enc) => enc,
-            Err(err) => return error_response(err),
+        if req.value == json!("********") {
+            match state
+                .coordinator
+                .storage()
+                .variables()
+                .get_variable(&req.key)
+                .await
+            {
+                Ok(Some(existing)) if existing.is_secret => existing.value,
+                Ok(_) => {
+                    return error_response(RustflowError::InvalidInput(
+                        "cannot store masked sentinel `********` as a new secret value".to_string(),
+                    ));
+                }
+                Err(err) => return error_response(err),
+            }
+        } else {
+            match state.cipher.encrypt_json(&req.value) {
+                Ok(enc) => enc,
+                Err(err) => return error_response(err),
+            }
         }
     } else {
         req.value
@@ -1676,6 +1699,7 @@ async fn receive_webhook(
     if let Some(secret) = configured_secret {
         let sig_ok = headers
             .get("x-rustflow-webhook-signature")
+            .or_else(|| headers.get("x-rustflow-signature-256"))
             .and_then(|v| v.to_str().ok())
             .is_some_and(|sig| verify_hmac_sha256_hex(secret.as_bytes(), &body, sig));
         let token_ok = headers
@@ -1713,6 +1737,13 @@ async fn receive_webhook(
                 .into_response();
         }
     } else if !state.allow_unauthenticated_webhooks {
+        let req_workspace = headers
+            .get("x-rustflow-workspace")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_string();
         match state.auth.is_any_auth_enabled().await {
             Ok(true) => {
                 let Some(principal) = state.auth.authenticate_http_headers(&headers).await else {
@@ -1721,7 +1752,7 @@ async fn receive_webhook(
                         .record_audit(crate::auth::AuditEvent {
                             actor: "unauthenticated".to_string(),
                             role: "none".to_string(),
-                            workspace: "default".to_string(),
+                            workspace: req_workspace,
                             method: "POST".to_string(),
                             path: req_path,
                             status: StatusCode::UNAUTHORIZED,
@@ -1741,7 +1772,7 @@ async fn receive_webhook(
                         .record_audit(crate::auth::AuditEvent {
                             actor: principal.actor,
                             role: principal.role.as_str().to_string(),
-                            workspace: "default".to_string(),
+                            workspace: req_workspace,
                             method: "POST".to_string(),
                             path: req_path,
                             status: StatusCode::FORBIDDEN,
@@ -1750,6 +1781,53 @@ async fn receive_webhook(
                         .await;
                     return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
                 }
+                if principal.workspace != "*" && principal.workspace != req_workspace {
+                    let msg = format!(
+                        "forbidden: principal restricted to workspace `{}`",
+                        principal.workspace
+                    );
+                    state
+                        .auth
+                        .record_audit(crate::auth::AuditEvent {
+                            actor: principal.actor,
+                            role: principal.role.as_str().to_string(),
+                            workspace: req_workspace,
+                            method: "POST".to_string(),
+                            path: req_path,
+                            status: StatusCode::FORBIDDEN,
+                            detail: Some(msg.clone()),
+                        })
+                        .await;
+                    return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+                }
+                if state.auth.strict_workspace_isolation() && principal.workspace != "*" {
+                    let msg = "forbidden: strict_workspace_isolation is enabled and webhook ingestion is global per server instance; use a wildcard (*) credential or per-slug webhook secret";
+                    state
+                        .auth
+                        .record_audit(crate::auth::AuditEvent {
+                            actor: principal.actor,
+                            role: principal.role.as_str().to_string(),
+                            workspace: req_workspace,
+                            method: "POST".to_string(),
+                            path: req_path,
+                            status: StatusCode::FORBIDDEN,
+                            detail: Some(msg.to_string()),
+                        })
+                        .await;
+                    return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+                }
+                state
+                    .auth
+                    .record_audit(crate::auth::AuditEvent {
+                        actor: principal.actor,
+                        role: principal.role.as_str().to_string(),
+                        workspace: req_workspace,
+                        method: "POST".to_string(),
+                        path: req_path,
+                        status: StatusCode::ACCEPTED,
+                        detail: Some("webhook accepted via API credentials".to_string()),
+                    })
+                    .await;
             }
             Ok(false) => {}
             Err(err) => {

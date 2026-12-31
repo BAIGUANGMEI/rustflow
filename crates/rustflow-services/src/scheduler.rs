@@ -123,6 +123,7 @@ impl SchedulerService {
         &self,
         dep: &Deployment,
         ts: DateTime<Utc>,
+        triggering_run_created_at: Option<DateTime<Utc>>,
     ) -> Result<RunState> {
         let mut initial_state = RunState::scheduled(Some(ts));
         if let Some(limit) = dep.concurrency_limit {
@@ -131,7 +132,11 @@ impl SchedulerService {
                 .flow_runs()
                 .list_active_runs_by_deployment(dep.id)
                 .await?;
-            if active.len() as i64 >= limit {
+            let non_cancelling: Vec<_> = active
+                .into_iter()
+                .filter(|r| matches!(r.state_type, StateType::Pending | StateType::Running))
+                .collect();
+            if non_cancelling.len() as i64 >= limit {
                 match dep.collision_strategy {
                     CollisionStrategy::Enqueue => {}
                     CollisionStrategy::CancelNew => {
@@ -142,23 +147,20 @@ impl SchedulerService {
                         initial_state = cancelled;
                     }
                     CollisionStrategy::CancelOld => {
-                        let to_cancel = (active.len() as i64 + 1 - limit).max(0) as usize;
-                        for old_run in active.into_iter().take(to_cancel) {
-                            if old_run.state_type == StateType::Cancelling {
+                        let to_cancel = (non_cancelling.len() as i64 + 1 - limit).max(0) as usize;
+                        for old_run in non_cancelling.into_iter().take(to_cancel) {
+                            let old_ts = old_run.scheduled_start_time.unwrap_or(old_run.created_at);
+                            if old_ts > ts
+                                || (old_ts == ts
+                                    && triggering_run_created_at
+                                        .is_some_and(|c| old_run.created_at > c))
+                            {
                                 continue;
                             }
                             let reason =
                                 "superseded by newer scheduled run (collision_strategy=cancel_old)"
                                     .to_string();
-                            let is_active = matches!(
-                                old_run.state_type,
-                                StateType::Pending | StateType::Running
-                            );
-                            let target_state = if is_active {
-                                RunState::cancelling().with_message(&reason)
-                            } else {
-                                RunState::cancelled().with_message(&reason)
-                            };
+                            let target_state = RunState::cancelling().with_message(&reason);
                             match self
                                 .storage
                                 .flow_runs()
@@ -171,7 +173,7 @@ impl SchedulerService {
                                 .await
                             {
                                 Ok(_) => {
-                                    if is_active && let Some(ref cb) = self.cancel_notifier {
+                                    if let Some(ref cb) = self.cancel_notifier {
                                         cb(old_run.id, reason);
                                     }
                                 }
@@ -197,6 +199,7 @@ impl SchedulerService {
         ts: DateTime<Utc>,
         now: DateTime<Utc>,
         pools_to_notify: &mut HashSet<WorkPoolId>,
+        evaluated_due_ids: &mut HashSet<rustflow_core::FlowRunId>,
     ) -> Result<bool> {
         let idempotency_key = format!("schedule:{}:{}", dep.id, ts.timestamp_micros());
         let is_due = ts <= now;
@@ -207,7 +210,10 @@ impl SchedulerService {
             .await?
         {
             if is_due && existing.state_type == StateType::Scheduled {
-                let target_state = self.apply_collision_strategy(dep, ts).await?;
+                evaluated_due_ids.insert(existing.id);
+                let target_state = self
+                    .apply_collision_strategy(dep, ts, Some(existing.created_at))
+                    .await?;
                 if target_state.state_type == StateType::Cancelled {
                     match self
                         .storage
@@ -244,7 +250,7 @@ impl SchedulerService {
         // Defer CancelOld / CancelNew until the run is actually due (`ts <= now`) so lookahead
         // scheduling never prematurely cancels an active run or a future slot.
         let initial_state = if is_due {
-            self.apply_collision_strategy(dep, ts).await?
+            self.apply_collision_strategy(dep, ts, None).await?
         } else {
             RunState::scheduled(Some(ts))
         };
@@ -264,13 +270,292 @@ impl SchedulerService {
         };
 
         let run = self.storage.flow_runs().create_flow_run(cmd).await?;
-        if is_due
-            && run.state_type == StateType::Scheduled
-            && let Some(pool_id) = run.work_pool_id
-        {
-            pools_to_notify.insert(pool_id);
+        if is_due {
+            evaluated_due_ids.insert(run.id);
+            if run.state_type == StateType::Scheduled
+                && let Some(pool_id) = run.work_pool_id
+            {
+                pools_to_notify.insert(pool_id);
+            }
         }
         Ok(true)
+    }
+
+    async fn tick_deployment(
+        &self,
+        dep: &Deployment,
+        now: DateTime<Utc>,
+        until: DateTime<Utc>,
+        pools_to_notify: &mut HashSet<WorkPoolId>,
+    ) -> Result<usize> {
+        let schedules = dep.effective_schedules();
+        if schedules.is_empty() {
+            return Ok(0);
+        }
+        let mut runs_created = 0usize;
+        let mut evaluated_due_ids: HashSet<rustflow_core::FlowRunId> = HashSet::new();
+
+        // Step 1: Lookahead [now, now + lookahead] always runs first so catch-up never starves it.
+        let mut merged_occurrences = BTreeSet::new();
+        for schedule in &schedules {
+            match upcoming_occurrences_anchored(
+                schedule,
+                now,
+                until,
+                self.config.max_runs_per_deployment,
+                Some(dep.created_at),
+            ) {
+                Ok(occ) => {
+                    for ts in occ {
+                        merged_occurrences.insert(ts);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        deployment_id = %dep.id,
+                        deployment_name = %dep.name,
+                        error = %err,
+                        "skipping invalid schedule on deployment"
+                    );
+                }
+            }
+        }
+
+        for ts in merged_occurrences
+            .into_iter()
+            .take(self.config.max_runs_per_deployment)
+        {
+            if self
+                .schedule_occurrence(dep, ts, now, pools_to_notify, &mut evaluated_due_ids)
+                .await?
+            {
+                runs_created += 1;
+            }
+        }
+
+        // Step 2: Catch-up strictly after dep.created_at and before now.
+        if dep.misfire_policy != MisfirePolicy::Skip {
+            let effective_catchup_window = match dep.catchup_window_secs {
+                Some(s) if s <= 0 => Duration::zero(),
+                Some(s) => safe_window_duration(s),
+                None => safe_window_duration(self.config.default_catchup_window.num_seconds()),
+            };
+            if effective_catchup_window > Duration::zero() {
+                let effective_expiration = match dep.late_run_expiration_secs {
+                    Some(s) if s <= 0 => None,
+                    Some(s) => Some(safe_window_duration(s)),
+                    None => self
+                        .config
+                        .default_late_run_expiration
+                        .map(|d| safe_window_duration(d.num_seconds())),
+                };
+
+                let anchor_floor =
+                    dep.schedule_resumed_at.unwrap_or(dep.created_at) + Duration::microseconds(1);
+                let mut catchup_from = now
+                    .checked_sub_signed(effective_catchup_window)
+                    .map_or(anchor_floor, |t| t.max(anchor_floor));
+                if let Some(exp) = effective_expiration
+                    && exp > Duration::zero()
+                    && let Some(exp_floor) = now.checked_sub_signed(exp)
+                {
+                    catchup_from = catchup_from.max(exp_floor + Duration::microseconds(1));
+                }
+                let catchup_until = now - Duration::microseconds(1);
+                if catchup_from <= catchup_until {
+                    match dep.misfire_policy {
+                        MisfirePolicy::Skip => {}
+                        MisfirePolicy::CatchUpLatest => {
+                            let mut latest_ts: Option<DateTime<Utc>> = None;
+                            for schedule in &schedules {
+                                match latest_occurrence_anchored(
+                                    schedule,
+                                    catchup_from,
+                                    catchup_until,
+                                    Some(dep.created_at),
+                                ) {
+                                    Ok(Some(ts)) => {
+                                        latest_ts = Some(latest_ts.map_or(ts, |cur| cur.max(ts)));
+                                    }
+                                    Ok(None) => {}
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            deployment_id = %dep.id,
+                                            deployment_name = %dep.name,
+                                            error = %err,
+                                            "skipping invalid schedule during catch-up latest evaluation"
+                                        );
+                                    }
+                                }
+                            }
+                            if let Some(ts) = latest_ts
+                                && self
+                                    .schedule_occurrence(
+                                        dep,
+                                        ts,
+                                        now,
+                                        pools_to_notify,
+                                        &mut evaluated_due_ids,
+                                    )
+                                    .await?
+                            {
+                                runs_created += 1;
+                            }
+                        }
+                        MisfirePolicy::CatchUpAll => {
+                            let mut created_catchup = 0usize;
+                            let mut page_from = catchup_from;
+                            for _ in 0..MAX_CATCHUP_PAGES {
+                                if page_from > catchup_until
+                                    || created_catchup >= self.config.max_runs_per_deployment
+                                {
+                                    break;
+                                }
+                                let mut merged_page = BTreeSet::new();
+                                let mut hit_page_cap = false;
+                                let mut capped_frontier: Option<DateTime<Utc>> = None;
+                                for schedule in &schedules {
+                                    match upcoming_occurrences_anchored(
+                                        schedule,
+                                        page_from,
+                                        catchup_until,
+                                        MAX_CATCHUP_SCAN,
+                                        Some(dep.created_at),
+                                    ) {
+                                        Ok(occ) => {
+                                            if occ.len() >= MAX_CATCHUP_SCAN
+                                                && let Some(&last) = occ.last()
+                                            {
+                                                hit_page_cap = true;
+                                                capped_frontier = Some(
+                                                    capped_frontier
+                                                        .map_or(last, |cur| cur.min(last)),
+                                                );
+                                            }
+                                            for ts in occ {
+                                                merged_page.insert(ts);
+                                            }
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(
+                                                deployment_id = %dep.id,
+                                                deployment_name = %dep.name,
+                                                error = %err,
+                                                "skipping invalid schedule during catch-up evaluation"
+                                            );
+                                        }
+                                    }
+                                }
+                                if merged_page.is_empty() {
+                                    break;
+                                }
+                                let page_ts: Vec<DateTime<Utc>> = match capped_frontier {
+                                    Some(frontier) => merged_page
+                                        .into_iter()
+                                        .filter(|ts| *ts <= frontier)
+                                        .collect(),
+                                    None => merged_page.into_iter().collect(),
+                                };
+                                if page_ts.is_empty() {
+                                    break;
+                                }
+                                let last_page_ts = *page_ts.last().expect("non-empty page");
+                                let keys: Vec<String> = page_ts
+                                    .iter()
+                                    .map(|ts| {
+                                        format!("schedule:{}:{}", dep.id, ts.timestamp_micros())
+                                    })
+                                    .collect();
+                                let existing_keys = self
+                                    .storage
+                                    .flow_runs()
+                                    .list_existing_idempotency_keys(&keys)
+                                    .await?;
+
+                                for (ts, key) in page_ts.into_iter().zip(keys) {
+                                    if created_catchup >= self.config.max_runs_per_deployment {
+                                        break;
+                                    }
+                                    if existing_keys.contains(&key) {
+                                        continue;
+                                    }
+                                    if self
+                                        .schedule_occurrence(
+                                            dep,
+                                            ts,
+                                            now,
+                                            pools_to_notify,
+                                            &mut evaluated_due_ids,
+                                        )
+                                        .await?
+                                    {
+                                        created_catchup += 1;
+                                        runs_created += 1;
+                                    }
+                                }
+
+                                if !hit_page_cap {
+                                    break;
+                                }
+                                let next_from = capped_frontier.unwrap_or(last_page_ts);
+                                page_from = next_from + Duration::microseconds(1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 3: Process due Scheduled runs (including lookahead-created runs whose
+        // scheduled_start_time passed between scheduler ticks) independent of MisfirePolicy.
+        let due_limit = u32::try_from(self.config.max_runs_per_deployment.max(1)).unwrap_or(u32::MAX);
+        let due_runs = self
+            .storage
+            .flow_runs()
+            .list_due_scheduled_runs_by_deployment(dep.id, now, due_limit)
+            .await?;
+        for run in due_runs {
+            if evaluated_due_ids.contains(&run.id) {
+                continue;
+            }
+            let due_ts = run.scheduled_start_time.unwrap_or(run.created_at);
+            if dep.concurrency_limit.is_some() {
+                let target_state = self
+                    .apply_collision_strategy(dep, due_ts, Some(run.created_at))
+                    .await?;
+                if target_state.state_type == StateType::Cancelled {
+                    match self
+                        .storage
+                        .flow_runs()
+                        .apply_flow_run_state(ApplyFlowRunState {
+                            flow_run_id: run.id,
+                            expected_version: run.version,
+                            state: target_state,
+                            reason: Some(
+                                "deployment concurrency limit reached (collision_strategy=cancel_new)"
+                                    .to_string(),
+                            ),
+                        })
+                        .await
+                    {
+                        Ok(_) => continue,
+                        Err(err) => {
+                            tracing::warn!(
+                                flow_run_id = %run.id,
+                                error = %err,
+                                "failed to cancel due lookahead run under cancel_new"
+                            );
+                            continue;
+                        }
+                    }
+                }
+            }
+            if let Some(pool_id) = run.work_pool_id {
+                pools_to_notify.insert(pool_id);
+            }
+        }
+
+        Ok(runs_created)
     }
 
     /// Evaluates every active scheduled deployment across `[now, now + lookahead]` first,
@@ -289,261 +574,19 @@ impl SchedulerService {
         };
         let mut pools_to_notify: HashSet<WorkPoolId> = HashSet::new();
 
-        for dep in deployments {
-            let schedules = dep.effective_schedules();
-            if schedules.is_empty() {
-                continue;
-            }
-
-            // Step 1: Lookahead [now, now + lookahead] always runs first so catch-up never starves it.
-            let mut merged_occurrences = BTreeSet::new();
-            for schedule in &schedules {
-                match upcoming_occurrences_anchored(
-                    schedule,
-                    now,
-                    until,
-                    self.config.max_runs_per_deployment,
-                    Some(dep.created_at),
-                ) {
-                    Ok(occ) => {
-                        for ts in occ {
-                            merged_occurrences.insert(ts);
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            deployment_id = %dep.id,
-                            deployment_name = %dep.name,
-                            error = %err,
-                            "skipping invalid schedule on deployment"
-                        );
-                    }
-                }
-            }
-
-            for ts in merged_occurrences
-                .into_iter()
-                .take(self.config.max_runs_per_deployment)
+        for dep in &deployments {
+            match self
+                .tick_deployment(dep, now, until, &mut pools_to_notify)
+                .await
             {
-                if self
-                    .schedule_occurrence(&dep, ts, now, &mut pools_to_notify)
-                    .await?
-                {
-                    summary.runs_created += 1;
-                }
-            }
-
-            // Step 2: Catch-up strictly after dep.created_at and before now.
-            if dep.misfire_policy != MisfirePolicy::Skip {
-                let effective_catchup_window = match dep.catchup_window_secs {
-                    Some(s) if s <= 0 => Duration::zero(),
-                    Some(s) => safe_window_duration(s),
-                    None => safe_window_duration(self.config.default_catchup_window.num_seconds()),
-                };
-                if effective_catchup_window > Duration::zero() {
-                    let effective_expiration = match dep.late_run_expiration_secs {
-                        Some(s) if s <= 0 => None,
-                        Some(s) => Some(safe_window_duration(s)),
-                        None => self
-                            .config
-                            .default_late_run_expiration
-                            .map(|d| safe_window_duration(d.num_seconds())),
-                    };
-
-                    let anchor_floor = dep.schedule_resumed_at.unwrap_or(dep.created_at)
-                        + Duration::microseconds(1);
-                    let mut catchup_from = now
-                        .checked_sub_signed(effective_catchup_window)
-                        .map_or(anchor_floor, |t| t.max(anchor_floor));
-                    if let Some(exp) = effective_expiration
-                        && exp > Duration::zero()
-                        && let Some(exp_floor) = now.checked_sub_signed(exp)
-                    {
-                        catchup_from = catchup_from.max(exp_floor + Duration::microseconds(1));
-                    }
-                    let catchup_until = now - Duration::microseconds(1);
-                    if catchup_from <= catchup_until {
-                        match dep.misfire_policy {
-                            MisfirePolicy::Skip => {}
-                            MisfirePolicy::CatchUpLatest => {
-                                let mut latest_ts: Option<DateTime<Utc>> = None;
-                                for schedule in &schedules {
-                                    match latest_occurrence_anchored(
-                                        schedule,
-                                        catchup_from,
-                                        catchup_until,
-                                        Some(dep.created_at),
-                                    ) {
-                                        Ok(Some(ts)) => {
-                                            latest_ts =
-                                                Some(latest_ts.map_or(ts, |cur| cur.max(ts)));
-                                        }
-                                        Ok(None) => {}
-                                        Err(err) => {
-                                            tracing::warn!(
-                                                deployment_id = %dep.id,
-                                                deployment_name = %dep.name,
-                                                error = %err,
-                                                "skipping invalid schedule during catch-up latest evaluation"
-                                            );
-                                        }
-                                    }
-                                }
-                                if let Some(ts) = latest_ts
-                                    && self
-                                        .schedule_occurrence(&dep, ts, now, &mut pools_to_notify)
-                                        .await?
-                                {
-                                    summary.runs_created += 1;
-                                }
-                            }
-                            MisfirePolicy::CatchUpAll => {
-                                let mut created_catchup = 0usize;
-                                let mut page_from = catchup_from;
-                                for _ in 0..MAX_CATCHUP_PAGES {
-                                    if page_from > catchup_until
-                                        || created_catchup >= self.config.max_runs_per_deployment
-                                    {
-                                        break;
-                                    }
-                                    let mut merged_page = BTreeSet::new();
-                                    let mut hit_page_cap = false;
-                                    let mut capped_frontier: Option<DateTime<Utc>> = None;
-                                    for schedule in &schedules {
-                                        match upcoming_occurrences_anchored(
-                                            schedule,
-                                            page_from,
-                                            catchup_until,
-                                            MAX_CATCHUP_SCAN,
-                                            Some(dep.created_at),
-                                        ) {
-                                            Ok(occ) => {
-                                                if occ.len() >= MAX_CATCHUP_SCAN
-                                                    && let Some(&last) = occ.last()
-                                                {
-                                                    hit_page_cap = true;
-                                                    capped_frontier = Some(
-                                                        capped_frontier
-                                                            .map_or(last, |cur| cur.min(last)),
-                                                    );
-                                                }
-                                                for ts in occ {
-                                                    merged_page.insert(ts);
-                                                }
-                                            }
-                                            Err(err) => {
-                                                tracing::warn!(
-                                                    deployment_id = %dep.id,
-                                                    deployment_name = %dep.name,
-                                                    error = %err,
-                                                    "skipping invalid schedule during catch-up evaluation"
-                                                );
-                                            }
-                                        }
-                                    }
-                                    if merged_page.is_empty() {
-                                        break;
-                                    }
-                                    let page_ts: Vec<DateTime<Utc>> = match capped_frontier {
-                                        Some(frontier) => merged_page
-                                            .into_iter()
-                                            .filter(|ts| *ts <= frontier)
-                                            .collect(),
-                                        None => merged_page.into_iter().collect(),
-                                    };
-                                    if page_ts.is_empty() {
-                                        break;
-                                    }
-                                    let last_page_ts = *page_ts.last().expect("non-empty page");
-                                    let keys: Vec<String> = page_ts
-                                        .iter()
-                                        .map(|ts| {
-                                            format!("schedule:{}:{}", dep.id, ts.timestamp_micros())
-                                        })
-                                        .collect();
-                                    let existing_keys = self
-                                        .storage
-                                        .flow_runs()
-                                        .list_existing_idempotency_keys(&keys)
-                                        .await?;
-
-                                    for (ts, key) in page_ts.into_iter().zip(keys) {
-                                        if created_catchup >= self.config.max_runs_per_deployment {
-                                            break;
-                                        }
-                                        if existing_keys.contains(&key) {
-                                            continue;
-                                        }
-                                        if self
-                                            .schedule_occurrence(
-                                                &dep,
-                                                ts,
-                                                now,
-                                                &mut pools_to_notify,
-                                            )
-                                            .await?
-                                        {
-                                            created_catchup += 1;
-                                            summary.runs_created += 1;
-                                        }
-                                    }
-
-                                    if !hit_page_cap {
-                                        break;
-                                    }
-                                    let next_from = capped_frontier.unwrap_or(last_page_ts);
-                                    page_from = next_from + Duration::microseconds(1);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Step 3: Process due Scheduled runs (including lookahead-created runs whose
-            // scheduled_start_time passed between scheduler ticks) independent of MisfirePolicy.
-            let due_runs = self
-                .storage
-                .flow_runs()
-                .list_due_scheduled_runs_by_deployment(
-                    dep.id,
-                    now,
-                    self.config.max_runs_per_deployment.max(1) as u32,
-                )
-                .await?;
-            for run in due_runs {
-                let due_ts = run.scheduled_start_time.unwrap_or(run.created_at);
-                if dep.concurrency_limit.is_some() {
-                    let target_state = self.apply_collision_strategy(&dep, due_ts).await?;
-                    if target_state.state_type == StateType::Cancelled {
-                        match self
-                            .storage
-                            .flow_runs()
-                            .apply_flow_run_state(ApplyFlowRunState {
-                                flow_run_id: run.id,
-                                expected_version: run.version,
-                                state: target_state,
-                                reason: Some(
-                                    "deployment concurrency limit reached (collision_strategy=cancel_new)"
-                                        .to_string(),
-                                ),
-                            })
-                            .await
-                        {
-                            Ok(_) => continue,
-                            Err(err) => {
-                                tracing::warn!(
-                                    flow_run_id = %run.id,
-                                    error = %err,
-                                    "failed to cancel due lookahead run under cancel_new"
-                                );
-                                continue;
-                            }
-                        }
-                    }
-                }
-                if let Some(pool_id) = run.work_pool_id {
-                    pools_to_notify.insert(pool_id);
+                Ok(created) => summary.runs_created += created,
+                Err(err) => {
+                    tracing::error!(
+                        deployment_id = %dep.id,
+                        deployment_name = %dep.name,
+                        error = %err,
+                        "scheduler failed evaluating deployment; continuing with remaining deployments"
+                    );
                 }
             }
         }

@@ -2555,6 +2555,53 @@ async fn conformance_artifacts_dag_logs_blocks_governance(backend: Arc<dyn Stora
         "has_any_api_keys must remain true after revoking sole key to prevent fail-open auth"
     );
 
+    // Guarded revocation prevents losing the last active global (`*`) admin even if a scoped admin exists.
+    let global_admin = backend
+        .governance()
+        .create_api_key(CreateApiKeyRecord {
+            name: "global-admin".to_string(),
+            key_prefix: "rf_global".to_string(),
+            key_hash: "hash-global-admin-unique".to_string(),
+            role: Role::Admin,
+            workspace: "*".to_string(),
+            expires_at: None,
+        })
+        .await
+        .expect("create global admin");
+    let scoped_admin = backend
+        .governance()
+        .create_api_key(CreateApiKeyRecord {
+            name: "scoped-admin".to_string(),
+            key_prefix: "rf_scoped".to_string(),
+            key_hash: "hash-scoped-admin-unique".to_string(),
+            role: Role::Admin,
+            workspace: "team-a".to_string(),
+            expires_at: None,
+        })
+        .await
+        .expect("create scoped admin");
+    assert!(matches!(
+        backend
+            .governance()
+            .revoke_api_key_guarded(global_admin.id, false)
+            .await,
+        Err(RustflowError::Conflict(_))
+    ));
+    assert!(
+        backend
+            .governance()
+            .revoke_api_key_guarded(scoped_admin.id, false)
+            .await
+            .expect("revoking scoped admin allowed when global admin remains")
+    );
+    assert!(
+        backend
+            .governance()
+            .revoke_api_key_guarded(global_admin.id, true)
+            .await
+            .expect("revoking global admin allowed with static admin")
+    );
+
     backend
         .governance()
         .insert_audit_log(&AuditLogEntry {

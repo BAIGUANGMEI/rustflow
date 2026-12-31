@@ -183,6 +183,82 @@ impl GovernanceRepo for PostgresStorage {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn revoke_api_key_guarded(&self, id: ApiKeyId, allow_zero_admins: bool) -> Result<bool> {
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
+        let key_uuid = id.into_uuid();
+        if !allow_zero_admins {
+            let now = truncate_micros(now_utc());
+            // Lock all active admin rows in deterministic ID order so concurrent revocations
+            // of the last two admin keys serialize cleanly.
+            let rows = sqlx::query(
+                "SELECT id, role, workspace, revoked, expires_at FROM api_keys WHERE id = $1 OR role = 'admin' ORDER BY id ASC FOR UPDATE",
+            )
+            .bind(key_uuid)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_pg_err)?;
+            let Some(target) = rows.iter().find(|r| r.get::<Uuid, _>("id") == key_uuid) else {
+                tx.commit().await.map_err(map_pg_err)?;
+                return Ok(false);
+            };
+            let role: String = target.get("role");
+            let workspace: String = target.get("workspace");
+            let revoked: bool = target.get("revoked");
+            let expires_at: Option<chrono::DateTime<chrono::Utc>> = target.get("expires_at");
+            let is_active_admin =
+                role == "admin" && !revoked && expires_at.is_none_or(|exp| exp > now);
+            if is_active_admin {
+                let remaining_admins = rows
+                    .iter()
+                    .filter(|r| {
+                        let rid: Uuid = r.get("id");
+                        let r_role: String = r.get("role");
+                        let r_revoked: bool = r.get("revoked");
+                        let r_exp: Option<chrono::DateTime<chrono::Utc>> = r.get("expires_at");
+                        rid != key_uuid
+                            && r_role == "admin"
+                            && !r_revoked
+                            && r_exp.is_none_or(|exp| exp > now)
+                    })
+                    .count();
+                if remaining_admins == 0 {
+                    return Err(RustflowError::Conflict(
+                        "cannot revoke the last active admin API key without static admin credentials configured".to_string(),
+                    ));
+                }
+                if workspace == "*" {
+                    let remaining_global = rows
+                        .iter()
+                        .filter(|r| {
+                            let rid: Uuid = r.get("id");
+                            let r_role: String = r.get("role");
+                            let r_ws: String = r.get("workspace");
+                            let r_revoked: bool = r.get("revoked");
+                            let r_exp: Option<chrono::DateTime<chrono::Utc>> = r.get("expires_at");
+                            rid != key_uuid
+                                && r_role == "admin"
+                                && r_ws == "*"
+                                && !r_revoked
+                                && r_exp.is_none_or(|exp| exp > now)
+                        })
+                        .count();
+                    if remaining_global == 0 {
+                        return Err(RustflowError::Conflict(
+                            "cannot revoke the last active global (`*`) admin API key without static admin credentials configured".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        let res = sqlx::query("UPDATE api_keys SET revoked = TRUE WHERE id = $1")
+            .bind(key_uuid)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_pg_err)?;
+        tx.commit().await.map_err(map_pg_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn insert_audit_log(&self, entry: &AuditLogEntry) -> Result<()> {
         sqlx::query(
             r#"

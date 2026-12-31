@@ -535,8 +535,34 @@ impl OrchestrationService for OrchestrationGrpcService {
         let mut stream = request.into_inner();
         let mut buffer = Vec::with_capacity(LOG_BATCH_SIZE);
         let mut accepted = 0u64;
+        let shutdown = self.shutdown.clone();
 
-        while let Some(msg) = stream.message().await? {
+        loop {
+            let next_msg = tokio::select! {
+                () = shutdown.cancelled() => break,
+                res = stream.message() => res,
+            };
+            let msg = match next_msg {
+                Ok(Some(msg)) => msg,
+                Ok(None) => break,
+                Err(err) => {
+                    if !buffer.is_empty()
+                        && let Ok(count) = self
+                            .coordinator
+                            .storage()
+                            .logs()
+                            .insert_logs_batch(&buffer)
+                            .await
+                    {
+                        accepted += count;
+                        for item in buffer.drain(..) {
+                            self.log_hub.publish(item);
+                        }
+                    }
+                    let _ = accepted;
+                    return Err(err);
+                }
+            };
             let id = if msg.id.trim().is_empty() {
                 Uuid::now_v7()
             } else {
@@ -594,18 +620,22 @@ impl OrchestrationService for OrchestrationGrpcService {
         let flow_run_id: FlowRunId = parse_id(&request.into_inner().flow_run_id, "flow_run_id")?;
 
         // Subscribe BEFORE inspecting DB state so concurrent cancellation signals are never lost.
+        // Own `rx` inside the guard so Drop releases `rx` BEFORE checking `receiver_count() == 0`
+        // even if the spawned task is aborted.
         struct SignalCleanupGuard {
+            rx: Option<tokio::sync::broadcast::Receiver<v1::ControlSignal>>,
             signals: Arc<crate::signals::SignalHub>,
             flow_run_id: FlowRunId,
         }
         impl Drop for SignalCleanupGuard {
             fn drop(&mut self) {
+                self.rx.take();
                 self.signals.cleanup_if_unused(self.flow_run_id);
             }
         }
 
-        let mut rx = self.coordinator.signals().subscribe(flow_run_id);
-        let cleanup_guard = SignalCleanupGuard {
+        let mut cleanup_guard = SignalCleanupGuard {
+            rx: Some(self.coordinator.signals().subscribe(flow_run_id)),
             signals: self.coordinator.signals().clone(),
             flow_run_id,
         };
@@ -619,7 +649,6 @@ impl OrchestrationService for OrchestrationGrpcService {
         {
             Ok(run) => run,
             Err(err) => {
-                drop(rx);
                 drop(cleanup_guard);
                 return Err(map_err_to_status(err));
             }
@@ -642,8 +671,8 @@ impl OrchestrationService for OrchestrationGrpcService {
 
         let shutdown = self.shutdown.clone();
         tokio::spawn(async move {
-            let _cleanup_guard = cleanup_guard;
             loop {
+                let rx = cleanup_guard.rx.as_mut().expect("rx present while alive");
                 tokio::select! {
                     () = shutdown.cancelled() => break,
                     () = tx.closed() => break,
@@ -660,7 +689,7 @@ impl OrchestrationService for OrchestrationGrpcService {
                     }
                 }
             }
-            drop(rx);
+            drop(cleanup_guard);
         });
 
         Ok(Response::new(ReceiverStream::new(stream_rx)))

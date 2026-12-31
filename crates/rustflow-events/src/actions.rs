@@ -198,7 +198,7 @@ impl DefaultActionExecutor {
             storage,
             work_notifier: None,
             cancel_handler: None,
-            tls_config: None,
+            tls_config: default_tls_config().ok(),
             allow_private_networks: false,
         }
     }
@@ -314,10 +314,28 @@ impl DefaultActionExecutor {
                     }
                 }
             }
-            let target_addr = resolved_addrs[0];
-            let stream = TcpStream::connect(target_addr).await.map_err(|err| {
-                RustflowError::Internal(format!("webhook connect to {target_addr} failed: {err}"))
-            })?;
+            let mut last_err = None;
+            let mut connected_stream = None;
+            for target_addr in &resolved_addrs {
+                match TcpStream::connect(*target_addr).await {
+                    Ok(s) => {
+                        connected_stream = Some(s);
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = Some(RustflowError::Internal(format!(
+                            "webhook connect to {target_addr} failed: {err}"
+                        )));
+                    }
+                }
+            }
+            let Some(stream) = connected_stream else {
+                return Err(last_err.unwrap_or_else(|| {
+                    RustflowError::Internal(format!(
+                        "webhook connect failed for `{bare_host}:{port}`"
+                    ))
+                }));
+            };
 
             let status = if is_https {
                 let owned_cfg;
@@ -416,52 +434,49 @@ impl ActionExecutor for DefaultActionExecutor {
                         .list_active_runs_by_deployment(dep.id)
                         .await?;
                     if active.len() as i64 >= limit {
-                        match dep.collision_strategy {
-                            CollisionStrategy::Enqueue => {}
-                            CollisionStrategy::CancelNew => {
-                                initial_state = RunState::cancelled().with_message(
-                                    "deployment concurrency limit reached (collision_strategy=cancel_new)",
-                                );
-                            }
-                            CollisionStrategy::CancelOld => {
-                                let to_cancel = (active.len() as i64 + 1 - limit).max(0) as usize;
-                                for old_run in active.into_iter().take(to_cancel) {
-                                    if old_run.state_type == StateType::Cancelling {
-                                        continue;
-                                    }
-                                    let reason = format!(
-                                        "superseded by automation `{}` (collision_strategy=cancel_old)",
-                                        ctx.automation_name
+                        let non_cancelling: Vec<_> = active
+                            .into_iter()
+                            .filter(|r| {
+                                matches!(r.state_type, StateType::Pending | StateType::Running)
+                            })
+                            .collect();
+                        if non_cancelling.len() as i64 >= limit {
+                            match dep.collision_strategy {
+                                CollisionStrategy::Enqueue => {}
+                                CollisionStrategy::CancelNew => {
+                                    initial_state = RunState::cancelled().with_message(
+                                        "deployment concurrency limit reached (collision_strategy=cancel_new)",
                                     );
-                                    let is_active = matches!(
-                                        old_run.state_type,
-                                        StateType::Pending | StateType::Running
-                                    );
-                                    let target_state = if is_active {
-                                        RunState::cancelling().with_message(&reason)
-                                    } else {
-                                        RunState::cancelled().with_message(&reason)
-                                    };
-                                    match self
-                                        .storage
-                                        .flow_runs()
-                                        .apply_flow_run_state(ApplyFlowRunState {
-                                            flow_run_id: old_run.id,
-                                            expected_version: old_run.version,
-                                            state: target_state,
-                                            reason: Some(reason.clone()),
-                                        })
-                                        .await
-                                    {
-                                        Ok(_) => {
-                                            if is_active
-                                                && let Some(ref handler) = self.cancel_handler
-                                            {
-                                                handler(old_run.id, reason);
+                                }
+                                CollisionStrategy::CancelOld => {
+                                    let to_cancel =
+                                        (non_cancelling.len() as i64 + 1 - limit).max(0) as usize;
+                                    for old_run in non_cancelling.into_iter().take(to_cancel) {
+                                        let reason = format!(
+                                            "superseded by automation `{}` (collision_strategy=cancel_old)",
+                                            ctx.automation_name
+                                        );
+                                        let target_state =
+                                            RunState::cancelling().with_message(&reason);
+                                        match self
+                                            .storage
+                                            .flow_runs()
+                                            .apply_flow_run_state(ApplyFlowRunState {
+                                                flow_run_id: old_run.id,
+                                                expected_version: old_run.version,
+                                                state: target_state,
+                                                reason: Some(reason.clone()),
+                                            })
+                                            .await
+                                        {
+                                            Ok(_) => {
+                                                if let Some(ref handler) = self.cancel_handler {
+                                                    handler(old_run.id, reason);
+                                                }
                                             }
-                                        }
-                                        Err(err) => {
-                                            tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
+                                            Err(err) => {
+                                                tracing::warn!(flow_run_id = %old_run.id, error = %err, "failed to cancel superseded run");
+                                            }
                                         }
                                     }
                                 }
@@ -511,21 +526,26 @@ impl ActionExecutor for DefaultActionExecutor {
                     format!("cancelled by automation `{}`", ctx.automation_name)
                 });
 
-                let current = self.storage.flow_runs().get_flow_run(target_id).await?;
-                if current.state_type.is_terminal() {
-                    return Ok(());
-                }
-                let is_active_execution = matches!(
-                    current.state_type,
-                    rustflow_core::StateType::Pending | rustflow_core::StateType::Running
-                );
-                if current.state_type != rustflow_core::StateType::Cancelling {
+                let mut notify_cancel = false;
+                for attempt in 0..3 {
+                    let current = self.storage.flow_runs().get_flow_run(target_id).await?;
+                    if current.state_type.is_terminal() {
+                        return Ok(());
+                    }
+                    let is_active_execution = matches!(
+                        current.state_type,
+                        rustflow_core::StateType::Pending | rustflow_core::StateType::Running
+                    );
+                    if current.state_type == rustflow_core::StateType::Cancelling {
+                        notify_cancel = true;
+                        break;
+                    }
                     let next_state = if is_active_execution {
                         RunState::cancelling().with_message(cancel_reason.clone())
                     } else {
                         RunState::cancelled().with_message(cancel_reason.clone())
                     };
-                    let _ = self
+                    match self
                         .storage
                         .flow_runs()
                         .apply_flow_run_state(ApplyFlowRunState {
@@ -534,9 +554,17 @@ impl ActionExecutor for DefaultActionExecutor {
                             state: next_state,
                             reason: Some(cancel_reason.clone()),
                         })
-                        .await?;
+                        .await
+                    {
+                        Ok(_) => {
+                            notify_cancel = is_active_execution;
+                            break;
+                        }
+                        Err(RustflowError::VersionMismatch { .. }) if attempt < 2 => continue,
+                        Err(err) => return Err(err),
+                    }
                 }
-                if is_active_execution && let Some(ref handler) = self.cancel_handler {
+                if notify_cancel && let Some(ref handler) = self.cancel_handler {
                     handler(target_id, cancel_reason);
                 }
                 Ok(())

@@ -300,6 +300,8 @@ impl WorkerService for WorkerGrpcService {
                 // Register notification waiter before checking paused state / capacity / claiming
                 // so wake-ups during DB queries are never missed.
                 let notified = notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
                 let pool = match storage.work_pools().get_work_pool(pool_id).await {
                     Ok(p) => p,
                     Err(err) => {

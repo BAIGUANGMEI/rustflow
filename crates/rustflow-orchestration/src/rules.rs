@@ -149,6 +149,12 @@ impl OrchestrationRule for RetryPolicyRule {
     }
 
     fn evaluate(&self, ctx: &mut TransitionContext) -> RuleVerdict {
+        if matches!(
+            ctx.parent_flow_state,
+            Some(StateType::Cancelling | StateType::Cancelled)
+        ) {
+            return RuleVerdict::Continue;
+        }
         let Some(policy) = ctx.retry_policy else {
             return RuleVerdict::Continue;
         };
@@ -244,5 +250,33 @@ mod tests {
             "expected Accept for Cancelling -> Cancelled, got {:?}",
             cancelled_out.decision
         );
+    }
+
+    #[test]
+    fn retry_policy_does_not_rewrite_failed_when_parent_flow_is_cancelling_or_cancelled() {
+        use crate::RetryPolicy;
+        let now = now_utc();
+        for parent_state in [StateType::Cancelling, StateType::Cancelled] {
+            let mut ctx = TransitionContext::new(
+                RunKind::Task,
+                Uuid::now_v7(),
+                StateType::Running,
+                RunState::failed("boom"),
+                now,
+            );
+            ctx.parent_flow_state = Some(parent_state);
+            ctx.retry_policy = Some(RetryPolicy {
+                max_retries: 3,
+                base_delay_ms: 100,
+                max_delay_ms: 5_000,
+            });
+            ctx.attempt = 1;
+            let out = RulePipeline::default_pipeline().evaluate(&mut ctx);
+            assert!(
+                matches!(out.decision, TransitionDecision::Accept { .. }),
+                "expected Accept(Failed) when parent is {parent_state:?}, got {:?}",
+                out.decision
+            );
+        }
     }
 }

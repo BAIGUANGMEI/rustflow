@@ -427,7 +427,12 @@ impl LeaseReaperService {
 
     /// Runs the reaper loop until `shutdown` is cancelled.
     pub async fn run(self, shutdown: CancellationToken) {
-        let started_at = now_utc();
+        let started_at = tokio::time::Instant::now();
+        let startup_grace = self
+            .config
+            .startup_grace
+            .to_std()
+            .unwrap_or(StdDuration::ZERO);
         let mut ticker = tokio::time::interval(self.config.interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -439,7 +444,7 @@ impl LeaseReaperService {
                 }
                 _ = ticker.tick() => {
                     let now = now_utc();
-                    let include_worker_liveness = now - started_at >= self.config.startup_grace;
+                    let include_worker_liveness = started_at.elapsed() >= startup_grace;
                     match self.tick_with_worker_liveness(now, include_worker_liveness).await {
                         Ok(summary)
                             if summary.reaped_leases > 0

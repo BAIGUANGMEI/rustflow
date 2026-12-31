@@ -185,6 +185,68 @@ impl GovernanceRepo for SqliteStorage {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn revoke_api_key_guarded(&self, id: ApiKeyId, allow_zero_admins: bool) -> Result<bool> {
+        let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
+        let id_str = encode_uuid(id.into_uuid());
+        if !allow_zero_admins {
+            let now = encode_ts(now_utc());
+            let target = sqlx::query(
+                "SELECT role, workspace, revoked, expires_at FROM api_keys WHERE id = ?1",
+            )
+            .bind(&id_str)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+            let Some(row) = target else {
+                tx.commit().await.map_err(map_sqlx_err)?;
+                return Ok(false);
+            };
+            let role: String = row.get("role");
+            let workspace: String = row.get("workspace");
+            let revoked: i64 = row.get("revoked");
+            let expires_at: Option<i64> = row.get("expires_at");
+            let is_active_admin =
+                role == "admin" && revoked == 0 && expires_at.is_none_or(|exp| exp > now);
+            if is_active_admin {
+                let remaining_admins: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(1) FROM api_keys WHERE id != ?1 AND role = 'admin' AND revoked = 0 AND (expires_at IS NULL OR expires_at > ?2)",
+                )
+                .bind(&id_str)
+                .bind(now)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_err)?;
+                if remaining_admins == 0 {
+                    return Err(RustflowError::Conflict(
+                        "cannot revoke the last active admin API key without static admin credentials configured".to_string(),
+                    ));
+                }
+                if workspace == "*" {
+                    let remaining_global: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(1) FROM api_keys WHERE id != ?1 AND role = 'admin' AND workspace = '*' AND revoked = 0 AND (expires_at IS NULL OR expires_at > ?2)",
+                    )
+                    .bind(&id_str)
+                    .bind(now)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_err)?;
+                    if remaining_global == 0 {
+                        return Err(RustflowError::Conflict(
+                            "cannot revoke the last active global (`*`) admin API key without static admin credentials configured".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        let res = sqlx::query("UPDATE api_keys SET revoked = 1 WHERE id = ?1")
+            .bind(&id_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn insert_audit_log(&self, entry: &AuditLogEntry) -> Result<()> {
         sqlx::query(
             r#"

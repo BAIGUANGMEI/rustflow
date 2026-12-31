@@ -2,10 +2,10 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use croner::Cron;
-use rrule::{RRuleSet, Tz as RRuleTz};
+use rrule::RRuleSet;
 use rustflow_core::{Result, RustflowError, Schedule, truncate_micros};
 
 const MAX_RRULE_SCAN_STEPS: usize = 50_000;
@@ -129,87 +129,37 @@ pub fn latest_occurrence_anchored(
                     "invalid cron expression `{expression}`: {err}"
                 ))
             })?;
-            let slice_durations = [
-                Duration::hours(1),
-                Duration::days(1),
-                Duration::days(7),
-                Duration::days(31),
-                Duration::days(366),
-            ];
-            let mut slice_end = until_utc;
-            for dur in slice_durations {
-                let slice_start = slice_end
-                    .checked_sub_signed(dur)
-                    .map_or(from_utc, |t| t.max(from_utc));
-                if let Some(last) = find_last_cron_in_slice(&cron, tz, slice_start, slice_end)? {
-                    return Ok(Some(last));
+            let until_local = until_utc.with_timezone(&tz);
+            match cron.find_previous_occurrence(&until_local, true) {
+                Ok(dt) => {
+                    let candidate = truncate_micros(dt.with_timezone(&Utc));
+                    Ok((candidate >= from_utc && candidate <= until_utc).then_some(candidate))
                 }
-                if slice_start <= from_utc {
-                    return Ok(None);
-                }
-                slice_end = slice_start - Duration::microseconds(1);
+                Err(_) => Ok(None),
             }
-            find_last_cron_in_slice(&cron, tz, from_utc, slice_end)
         }
         Schedule::RRule { rrule, timezone } => {
-            let rrule_set = build_rrule_set(rrule, timezone, default_anchor, from_utc)?;
-            let tz = parse_tz(timezone)?;
-            let rrule_tz = RRuleTz::Tz(tz);
-            let after_dt = rrule_tz.from_utc_datetime(&from_utc.naive_utc());
-            let before_dt = rrule_tz.from_utc_datetime(&until_utc.naive_utc());
-            let limit = u16::try_from(MAX_RRULE_SCAN_STEPS).unwrap_or(50_000);
-            let evaluated = rrule_set.after(after_dt).before(before_dt).all(limit);
-            if evaluated.limited {
-                return Err(RustflowError::InvalidInput(format!(
-                    "rrule evaluation exceeded maximum scan steps ({MAX_RRULE_SCAN_STEPS})"
-                )));
+            let rrule_set = build_rrule_set(rrule, timezone, default_anchor, from_utc)?.limit();
+            let mut steps = 0usize;
+            let mut latest: Option<DateTime<Utc>> = None;
+            for dt in &rrule_set {
+                steps += 1;
+                if steps > MAX_RRULE_SCAN_STEPS {
+                    return Err(RustflowError::InvalidInput(format!(
+                        "rrule evaluation exceeded maximum scan steps ({MAX_RRULE_SCAN_STEPS})"
+                    )));
+                }
+                let ts = truncate_micros(dt.with_timezone(&Utc));
+                if ts > until_utc {
+                    break;
+                }
+                if ts >= from_utc {
+                    latest = Some(latest.map_or(ts, |cur| cur.max(ts)));
+                }
             }
-            let latest = evaluated
-                .dates
-                .into_iter()
-                .map(|dt| truncate_micros(dt.with_timezone(&Utc)))
-                .filter(|ts| *ts >= from_utc && *ts <= until_utc)
-                .max();
             Ok(latest)
         }
     }
-}
-
-fn find_last_cron_in_slice(
-    cron: &Cron,
-    tz: Tz,
-    slice_start: DateTime<Utc>,
-    slice_end: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>> {
-    if slice_start > slice_end {
-        return Ok(None);
-    }
-    let mut cursor = slice_start.with_timezone(&tz);
-    let mut inclusive = true;
-    let mut last = None;
-    let mut steps = 0usize;
-    while steps < MAX_RRULE_SCAN_STEPS {
-        steps += 1;
-        let next = match cron.find_next_occurrence(&cursor, inclusive) {
-            Ok(dt) => dt,
-            Err(_) => break,
-        };
-        let next_utc = truncate_micros(next.with_timezone(&Utc));
-        if next_utc > slice_end {
-            break;
-        }
-        if next_utc >= slice_start {
-            last = Some(next_utc);
-        }
-        cursor = next;
-        inclusive = false;
-    }
-    if steps >= MAX_RRULE_SCAN_STEPS && last.is_none() {
-        return Err(RustflowError::InvalidInput(format!(
-            "cron evaluation exceeded maximum scan steps ({MAX_RRULE_SCAN_STEPS})"
-        )));
-    }
-    Ok(last)
 }
 
 fn parse_tz(timezone: &str) -> Result<Tz> {
@@ -350,27 +300,27 @@ fn evaluate_rrule(
     until_utc: DateTime<Utc>,
     max_runs: usize,
 ) -> Result<Vec<DateTime<Utc>>> {
-    let tz = parse_tz(timezone)?;
-    let rrule_tz = RRuleTz::Tz(tz);
-    let rrule_set = build_rrule_set(rrule_expr, timezone, default_anchor, from_utc)?;
-
-    let after_dt = rrule_tz.from_utc_datetime(&from_utc.naive_utc());
-    let before_dt = rrule_tz.from_utc_datetime(&until_utc.naive_utc());
-    let effective_limit = max_runs.min(MAX_RRULE_SCAN_STEPS + 1);
-    let limit = u16::try_from(effective_limit).unwrap_or(u16::MAX);
-    let evaluated = rrule_set.after(after_dt).before(before_dt).all(limit);
-    if evaluated.limited && max_runs > MAX_RRULE_SCAN_STEPS {
-        return Err(RustflowError::InvalidInput(format!(
-            "rrule evaluation exceeded maximum scan steps ({MAX_RRULE_SCAN_STEPS})"
-        )));
+    let rrule_set = build_rrule_set(rrule_expr, timezone, default_anchor, from_utc)?.limit();
+    let mut steps = 0usize;
+    let mut results = Vec::new();
+    for dt in &rrule_set {
+        steps += 1;
+        if steps > MAX_RRULE_SCAN_STEPS {
+            return Err(RustflowError::InvalidInput(format!(
+                "rrule evaluation exceeded maximum scan steps ({MAX_RRULE_SCAN_STEPS})"
+            )));
+        }
+        let ts = truncate_micros(dt.with_timezone(&Utc));
+        if ts > until_utc {
+            break;
+        }
+        if ts >= from_utc {
+            results.push(ts);
+            if results.len() >= max_runs {
+                break;
+            }
+        }
     }
-    let results = evaluated
-        .dates
-        .into_iter()
-        .map(|dt| truncate_micros(dt.with_timezone(&Utc)))
-        .filter(|ts| *ts >= from_utc && *ts <= until_utc)
-        .take(max_runs)
-        .collect();
     Ok(results)
 }
 
@@ -660,5 +610,33 @@ mod tests {
             .expect("rrule latest")
             .expect("present");
         assert_eq!(latest_r, start + Duration::hours(24));
+    }
+
+    #[test]
+    fn rrule_far_past_dtstart_fails_fast_and_cron_latest_uses_exact_previous_occurrence() {
+        let from = Utc.with_ymd_and_hms(2026, 4, 15, 0, 0, 0).unwrap();
+        let until = Utc.with_ymd_and_hms(2026, 4, 15, 1, 0, 0).unwrap();
+        let bad_rrule = Schedule::RRule {
+            rrule: "DTSTART:20200101T000000Z\nRRULE:FREQ=SECONDLY".to_string(),
+            timezone: "UTC".to_string(),
+        };
+        let err = upcoming_occurrences(&bad_rrule, from, until, 5)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exceeded maximum scan steps"), "{err}");
+
+        let jan1 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let apr15 = Utc.with_ymd_and_hms(2026, 4, 15, 12, 0, 0).unwrap();
+        let cron = Schedule::Cron {
+            expression: "* * * 1,2 *".to_string(),
+            timezone: "UTC".to_string(),
+        };
+        let latest = latest_occurrence_anchored(&cron, jan1, apr15, None)
+            .expect("cron latest jan-feb")
+            .expect("present");
+        assert_eq!(
+            latest,
+            Utc.with_ymd_and_hms(2026, 2, 28, 23, 59, 0).unwrap()
+        );
     }
 }

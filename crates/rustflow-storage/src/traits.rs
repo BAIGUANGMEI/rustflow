@@ -551,6 +551,9 @@ pub trait GovernanceRepo: Send + Sync {
     /// ensuring auth does not silently fail open when the last active key expires or is revoked.
     async fn has_any_api_keys(&self) -> Result<bool>;
     async fn revoke_api_key(&self, id: ApiKeyId) -> Result<bool>;
+    /// Atomically revokes an API key inside a transaction while preventing revocation of the last
+    /// active admin (or last active wildcard `"*"` admin) when `allow_zero_admins` is `false`.
+    async fn revoke_api_key_guarded(&self, id: ApiKeyId, allow_zero_admins: bool) -> Result<bool>;
     async fn insert_audit_log(&self, entry: &AuditLogEntry) -> Result<()>;
     async fn list_audit_logs(
         &self,

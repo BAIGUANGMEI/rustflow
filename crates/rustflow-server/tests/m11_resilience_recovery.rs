@@ -1266,6 +1266,35 @@ async fn m11_auth_fail_closed_first_last_admin_strict_workspace_and_signal_clean
     .await;
     assert_eq!(wh_ok_st, StatusCode::ACCEPTED);
 
+    // Alias header X-Rustflow-Signature-256 is also accepted.
+    let (wh_alias_st, _) = send_raw(
+        srv_sec.addr,
+        Method::POST,
+        "/webhooks/deploy",
+        &[
+            ("x-rustflow-signature-256", &sig_hdr),
+            ("content-type", "application/json"),
+        ],
+        payload.to_vec(),
+    )
+    .await;
+    assert_eq!(wh_alias_st, StatusCode::ACCEPTED);
+
+    // Scoped key on webhook without per-slug secret must be rejected under strict_workspace_isolation.
+    let (wh_scoped_st, _) = send_raw(
+        srv_sec.addr,
+        Method::POST,
+        "/webhooks/other-slug",
+        &[
+            ("authorization", "Bearer staging-key"),
+            ("x-rustflow-workspace", "staging"),
+            ("content-type", "application/json"),
+        ],
+        payload.to_vec(),
+    )
+    .await;
+    assert_eq!(wh_scoped_st, StatusCode::FORBIDDEN);
+
     let oversized = format!(r#"{{"pad":"{}"}}"#, "a".repeat(300 * 1024));
     let (wh_big_st, _) = send_raw(
         srv_sec.addr,
@@ -1281,4 +1310,172 @@ async fn m11_auth_fail_closed_first_last_admin_strict_workspace_and_signal_clean
     assert_eq!(wh_big_st, StatusCode::PAYLOAD_TOO_LARGE);
 
     srv_sec.stop().await;
+}
+
+#[tokio::test]
+async fn batch_a_first_key_guards_masked_secrets_cancel_old_and_backfill_idempotency() {
+    // 1. Open mode with strict_workspace_isolation rejects expired or non-wildcard first key.
+    let srv_boot = M11TestServer::start_with(|s| s.with_strict_workspace_isolation(true)).await;
+    let past = (now_utc() - chrono::Duration::minutes(5)).to_rfc3339();
+    let (st_exp, _) = srv_boot
+        .http_json(
+            Method::POST,
+            "/api/v1/auth/keys",
+            Some(json!({ "name": "k1", "role": "admin", "workspace": "*", "expires_at": past })),
+        )
+        .await;
+    assert_eq!(st_exp, StatusCode::BAD_REQUEST);
+    let (st_non_wild, _) = srv_boot
+        .http_json(
+            Method::POST,
+            "/api/v1/auth/keys",
+            Some(json!({ "name": "k2", "role": "admin", "workspace": "default" })),
+        )
+        .await;
+    assert_eq!(st_non_wild, StatusCode::BAD_REQUEST);
+    srv_boot.stop().await;
+
+    // 2. Masked "********" preserves secret Variable and Block secret_fields on metadata updates.
+    let srv = M11TestServer::start().await;
+    let (st, _) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/variables",
+            Some(json!({ "key": "api_tok", "value": "real-secret-99", "is_secret": true, "description": "v1" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st_upd, _) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/variables",
+            Some(json!({ "key": "api_tok", "value": "********", "is_secret": true, "description": "v2" })),
+        )
+        .await;
+    assert_eq!(st_upd, StatusCode::OK);
+    let (_, var_body) = srv
+        .http_json(Method::GET, "/api/v1/variables/api_tok", None)
+        .await;
+    assert_eq!(var_body["variable"]["value"], json!("real-secret-99"));
+    assert_eq!(var_body["variable"]["description"], json!("v2"));
+
+    let (st_blk, _) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/blocks",
+            Some(json!({
+                "block_type_slug": "secret-credential",
+                "name": "prod-cred",
+                "data": { "value": "blk-secret-42" },
+                "description": "d1"
+            })),
+        )
+        .await;
+    assert_eq!(st_blk, StatusCode::OK);
+    let (st_blk_upd, _) = srv
+        .http_json(
+            Method::POST,
+            "/api/v1/blocks",
+            Some(json!({
+                "block_type_slug": "secret-credential",
+                "name": "prod-cred",
+                "data": { "value": "********" },
+                "description": "d2"
+            })),
+        )
+        .await;
+    assert_eq!(st_blk_upd, StatusCode::OK);
+    let (_, blk_body) = srv
+        .http_json(
+            Method::GET,
+            "/api/v1/blocks/secret-credential/prod-cred",
+            None,
+        )
+        .await;
+    assert_eq!(blk_body["block"]["data"]["value"], json!("blk-secret-42"));
+    assert_eq!(blk_body["block"]["description"], json!("d2"));
+
+    // 3. trigger_deployment CancelOld transitions Pending -> Cancelling (not directly Cancelled).
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("ba", "cancel-old-flow"))
+        .await
+        .unwrap();
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("ba-pool", "process"))
+        .await
+        .unwrap();
+    let dep = srv
+        .storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            work_pool_id: Some(pool.id),
+            concurrency_limit: Some(1),
+            collision_strategy: rustflow_core::CollisionStrategy::CancelOld,
+            schedule: Some(Schedule::Interval {
+                seconds: 60,
+                anchor_time: Some(now_utc()),
+            }),
+            ..UpsertDeployment::new(flow.id, "ba-dep")
+        })
+        .await
+        .unwrap();
+    let pending_run = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: Some(dep.id),
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "already-pending".to_string(),
+            initial_state: RunState::pending(),
+            parameters: json!({}),
+            idempotency_key: None,
+            skip_late_expiration: false,
+        })
+        .await
+        .unwrap();
+    let (st_run, _) = srv
+        .http_json(
+            Method::POST,
+            &format!("/api/v1/deployments/{}/run", dep.id),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(st_run, StatusCode::CREATED);
+    let after_pending = srv.storage.flow_runs().get_flow_run(pending_run.id).await.unwrap();
+    assert_eq!(after_pending.state_type, StateType::Cancelling);
+
+    // 4. Backfill idempotency hit does not duplicate flow_runs_created metric or events.
+    let t_start = now_utc() + chrono::Duration::minutes(2);
+    let t_end = t_start + chrono::Duration::minutes(2);
+    let (bf1, _) = srv
+        .http_json(
+            Method::POST,
+            &format!("/api/v1/deployments/{}/backfill", dep.id),
+            Some(json!({ "start_time": t_start.to_rfc3339(), "end_time": t_end.to_rfc3339() })),
+        )
+        .await;
+    assert_eq!(bf1, StatusCode::CREATED);
+    let (_, stats1) = srv.http_json(Method::GET, "/api/v1/stats", None).await;
+    let count1 = stats1["metrics"]["flow_runs_created_total"].as_u64().unwrap_or(0);
+    let (bf2, _) = srv
+        .http_json(
+            Method::POST,
+            &format!("/api/v1/deployments/{}/backfill", dep.id),
+            Some(json!({ "start_time": t_start.to_rfc3339(), "end_time": t_end.to_rfc3339() })),
+        )
+        .await;
+    assert_eq!(bf2, StatusCode::CREATED);
+    let (_, stats2) = srv.http_json(Method::GET, "/api/v1/stats", None).await;
+    let count2 = stats2["metrics"]["flow_runs_created_total"].as_u64().unwrap_or(0);
+    assert_eq!(count1, count2, "idempotent backfill must not double-count created metric");
+
+    srv.stop().await;
 }

@@ -500,6 +500,8 @@ impl OrchestrationCoordinator {
 
         if is_active_execution {
             self.emit_cancel_signal(flow_run_id, &reason);
+        } else if let Some(ref metrics) = self.metrics {
+            metrics.inc_flow_run_state(updated.state_type);
         }
         self.emit_domain_event(
             format!("rustflow.flow-run.{}", updated.state_type.as_str()),

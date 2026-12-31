@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use crate::error::{Result, RustflowError};
 
 const MAX_VALIDATION_DEPTH: usize = 32;
+const MAX_VALIDATION_STEPS: usize = 10_000;
 
 /// Merges partial parameter overrides into default parameters when both are JSON objects.
 #[must_use]
@@ -43,12 +44,14 @@ pub fn validate_parameters(schema: &Value, instance: &Value) -> Result<()> {
 
     let mut errors = Vec::new();
     let mut visited_refs = HashSet::new();
+    let mut remaining_steps = MAX_VALIDATION_STEPS;
     validate_node(
         schema,
         schema,
         instance,
         "$",
         0,
+        &mut remaining_steps,
         &mut visited_refs,
         &mut errors,
     );
@@ -69,6 +72,7 @@ fn validate_node(
     instance: &Value,
     path: &str,
     depth: usize,
+    remaining_steps: &mut usize,
     active_refs: &mut HashSet<(String, String)>,
     errors: &mut Vec<String>,
 ) {
@@ -76,6 +80,11 @@ fn validate_node(
         errors.push(format!("{path}: schema validation max depth exceeded"));
         return;
     }
+    if *remaining_steps == 0 {
+        errors.push(format!("{path}: schema validation complexity limit exceeded"));
+        return;
+    }
+    *remaining_steps -= 1;
     let Some(obj) = schema.as_object() else {
         return;
     };
@@ -87,7 +96,16 @@ fn validate_node(
         }
         if let Some(target) = resolve_local_ref(root, ref_str) {
             active_refs.insert(ref_key.clone());
-            validate_node(root, target, instance, path, depth + 1, active_refs, errors);
+            validate_node(
+                root,
+                target,
+                instance,
+                path,
+                depth + 1,
+                remaining_steps,
+                active_refs,
+                errors,
+            );
             active_refs.remove(&ref_key);
         } else {
             errors.push(format!("{path}: unresolved schema $ref `{ref_str}`"));
@@ -123,14 +141,27 @@ fn validate_node(
     match instance {
         Value::String(s) => validate_string(obj, s, path, errors),
         Value::Number(n) => validate_number(obj, n, path, errors),
-        Value::Array(items) => validate_array(root, obj, items, path, depth, active_refs, errors),
-        Value::Object(map) => validate_object(root, obj, map, path, depth, active_refs, errors),
+        Value::Array(items) => {
+            validate_array(root, obj, items, path, depth, remaining_steps, active_refs, errors)
+        }
+        Value::Object(map) => {
+            validate_object(root, obj, map, path, depth, remaining_steps, active_refs, errors)
+        }
         _ => {}
     }
 
     if let Some(all_of) = obj.get("allOf").and_then(Value::as_array) {
         for sub in all_of {
-            validate_node(root, sub, instance, path, depth + 1, active_refs, errors);
+            validate_node(
+                root,
+                sub,
+                instance,
+                path,
+                depth + 1,
+                remaining_steps,
+                active_refs,
+                errors,
+            );
         }
     }
 
@@ -145,11 +176,18 @@ fn validate_node(
                 instance,
                 path,
                 depth + 1,
+                remaining_steps,
                 active_refs,
                 &mut sub_errors,
             );
             sub_errors.is_empty()
         });
+        if *remaining_steps == 0 {
+            errors.push(format!(
+                "{path}: schema validation complexity limit exceeded"
+            ));
+            return;
+        }
         if !matched {
             errors.push(format!("{path}: value does not match any schema in anyOf"));
         }
@@ -168,12 +206,19 @@ fn validate_node(
                     instance,
                     path,
                     depth + 1,
+                    remaining_steps,
                     active_refs,
                     &mut sub_errors,
                 );
                 sub_errors.is_empty()
             })
             .count();
+        if *remaining_steps == 0 {
+            errors.push(format!(
+                "{path}: schema validation complexity limit exceeded"
+            ));
+            return;
+        }
         if match_count != 1 {
             errors.push(format!(
                 "{path}: value must match exactly one schema in oneOf (matched {match_count})"
@@ -237,7 +282,7 @@ fn validate_number(
         && mult > 0.0
     {
         let ratio = val / mult;
-        if (ratio - ratio.round()).abs() > 1e-9 {
+        if !ratio.is_finite() || (ratio - ratio.round()).abs() > 1e-9 {
             errors.push(format!("{path}: value {val} is not a multipleOf {mult}"));
         }
     }
@@ -249,6 +294,7 @@ fn validate_array(
     items: &[Value],
     path: &str,
     depth: usize,
+    remaining_steps: &mut usize,
     active_refs: &mut HashSet<(String, String)>,
     errors: &mut Vec<String>,
 ) {
@@ -286,6 +332,7 @@ fn validate_array(
                 item,
                 &child_path,
                 depth + 1,
+                remaining_steps,
                 active_refs,
                 errors,
             );
@@ -299,6 +346,7 @@ fn validate_object(
     map: &Map<String, Value>,
     path: &str,
     depth: usize,
+    remaining_steps: &mut usize,
     active_refs: &mut HashSet<(String, String)>,
     errors: &mut Vec<String>,
 ) {
@@ -321,6 +369,7 @@ fn validate_object(
                     val,
                     &child_path,
                     depth + 1,
+                    remaining_steps,
                     active_refs,
                     errors,
                 );
@@ -346,6 +395,7 @@ fn validate_object(
                         val,
                         &child_path,
                         depth + 1,
+                        remaining_steps,
                         active_refs,
                         errors,
                     );
@@ -357,11 +407,21 @@ fn validate_object(
 }
 
 fn resolve_local_ref<'a>(root: &'a Value, ref_str: &str) -> Option<&'a Value> {
+    if ref_str == "#" {
+        return Some(root);
+    }
     let pointer = ref_str.strip_prefix("#/")?;
     let mut current = root;
     for segment in pointer.split('/') {
         let key = segment.replace("~1", "/").replace("~0", "~");
-        current = current.as_object()?.get(&key)?;
+        current = match current {
+            Value::Object(map) => map.get(&key)?,
+            Value::Array(items) => {
+                let idx = key.parse::<usize>().ok()?;
+                items.get(idx)?
+            }
+            _ => return None,
+        };
     }
     Some(current)
 }
@@ -524,5 +584,42 @@ mod tests {
             "$ref": "#/$defs/Loop"
         });
         assert!(validate_parameters(&direct_cycle, &json!({})).is_ok());
+    }
+
+    #[test]
+    fn dag_ref_budget_multiple_of_overflow_and_root_array_refs() {
+        // Exponential DAG via $ref + anyOf (depth 24 <= 32, 3^12 > 10_000) must abort via step budget.
+        let mut defs = serde_json::Map::new();
+        for i in 0..12 {
+            let next = if i == 11 {
+                json!({ "type": "string" })
+            } else {
+                let target = format!("#/$defs/n{}", i + 1);
+                json!({ "anyOf": [{ "$ref": target }, { "$ref": target }, { "$ref": target }] })
+            };
+            defs.insert(format!("n{i}"), next);
+        }
+        let dag_schema = json!({ "$defs": defs, "$ref": "#/$defs/n0" });
+        let err = validate_parameters(&dag_schema, &json!(123))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("complexity limit exceeded"), "{err}");
+
+        // multipleOf overflow to infinity must fail instead of passing via NaN.
+        let mult_schema = json!({ "type": "number", "multipleOf": 1e-308 });
+        assert!(validate_parameters(&mult_schema, &json!(1e308)).is_err());
+
+        // Root self-reference "#" and array index pointer "#/allOf/0".
+        let root_ref = json!({
+            "type": "object",
+            "properties": { "self": { "$ref": "#" } }
+        });
+        assert!(validate_parameters(&root_ref, &json!({ "self": {} })).is_ok());
+        let array_ref = json!({
+            "allOf": [{ "type": "integer", "minimum": 1 }],
+            "$ref": "#/allOf/0"
+        });
+        assert!(validate_parameters(&array_ref, &json!(2)).is_ok());
+        assert!(validate_parameters(&array_ref, &json!(0)).is_err());
     }
 }
