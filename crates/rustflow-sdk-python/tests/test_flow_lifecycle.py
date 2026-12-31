@@ -229,6 +229,91 @@ def test_local_cancel_settles_async_task_during_wait(rustflow_server: str, phase
     assert [t["state_type"] for t in detail["task_runs"]] == ["cancelled"]
 
 
+@pytest.mark.parametrize("phase", ["create", "acquire", "release", "retry"])
+def test_async_cancel_during_native_transition(
+    rustflow_server: str, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    from rustflow import _native
+
+    _http_json("POST", f"{rustflow_server}/api/v1/concurrency-limits",
+               {"tag": "exclusive", "max_slots": 1, "active": True})
+    blocked = threading.Event()
+    resume = threading.Event()
+    original = _native.NativeFlowSession
+
+    def pause():
+        blocked.set()
+        assert resume.wait(timeout=5)
+
+    class SessionProxy:
+        @classmethod
+        def start(cls, **kwargs):
+            proxy = cls()
+            proxy.inner = original.start(**kwargs)
+            return proxy
+
+        def __getattr__(self, key):
+            return getattr(self.inner, key)
+
+        def create_task_run(self, **kwargs):
+            created = self.inner.create_task_run(**kwargs)
+            if phase == "create":
+                pause()
+            return created
+
+        def start_lease_guard(self, *args):
+            guard = self.inner.start_lease_guard(*args)
+            if phase == "acquire":
+                pause()
+
+            class Guard:
+                def release(self):
+                    if phase == "release":
+                        pause()
+                    return guard.release()
+
+            return Guard()
+
+        def propose_task_state(self, *args, **kwargs):
+            result = self.inner.propose_task_state(*args, **kwargs)
+            if phase == "retry" and kwargs.get("state_type") == "failed":
+                pause()
+            return result
+
+    monkeypatch.setattr(_native, "NativeFlowSession", SessionProxy)
+
+    @task(name="exclusive", concurrency_tag="exclusive", retries=1, retry_delay_seconds=30)
+    async def exclusive():
+        if phase == "retry":
+            raise RuntimeError("temporary error")
+        return "done"
+
+    @flow(name="interrupt-native", api_url=rustflow_server)
+    async def sample():
+        return await exclusive()
+
+    async def cancel():
+        running = asyncio.create_task(sample())
+        try:
+            assert await asyncio.to_thread(blocked.wait, 5)
+            running.cancel()
+            await asyncio.sleep(0)
+            running.cancel()
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(running, timeout=3)
+
+    asyncio.run(cancel())
+    _, runs = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs?limit=1")
+    run = runs["flow_runs"][0]
+    assert run["state_type"] == "cancelled"
+    _, detail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run['id']}")
+    assert [t["state_type"] for t in detail["task_runs"]] == ["cancelled"]
+    _, limits = _http_json("GET", f"{rustflow_server}/api/v1/concurrency-limits")
+    assert limits["limits"][0]["active_slots"] == 0
+
+
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_remote_cancel_interrupts_retry_backoff(rustflow_server: str, asynchronous: bool) -> None:
     from concurrent.futures import ThreadPoolExecutor

@@ -22,6 +22,7 @@ import typing
 import urllib.error
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, TypeVar
@@ -1073,26 +1074,6 @@ def _cancel_task(session: Any, task_run_id: str, version: int, message: str) -> 
         pass  # Preserve the original cancellation.
 
 
-def _wait_task(session: Any, task_run_id: str, version: int, seconds: float, reason: str) -> None:
-    try:
-        for interval in _wait_intervals(session, seconds, reason):
-            time.sleep(interval)
-    except (FlowCancelledError, asyncio.CancelledError, KeyboardInterrupt, SystemExit):
-        _cancel_task(session, task_run_id, version, reason)
-        raise
-
-
-async def _wait_task_async(
-    session: Any, task_run_id: str, version: int, seconds: float, reason: str
-) -> None:
-    try:
-        for interval in _wait_intervals(session, seconds, reason):
-            await asyncio.sleep(interval)
-    except (FlowCancelledError, asyncio.CancelledError, KeyboardInterrupt, SystemExit):
-        await _cleanup(asyncio.to_thread(_cancel_task, session, task_run_id, version, reason))
-        raise
-
-
 def _negotiate_running(
     session: Any,
     task_run_id: str,
@@ -1225,6 +1206,110 @@ def _persist_and_complete(
         raise TaskAbortedError(decision["reason"])
 
 
+_TASK_CANCELLED = (FlowCancelledError, asyncio.CancelledError, KeyboardInterrupt, SystemExit)
+
+
+async def _native_step(fn: Callable[..., Any], *args: Any) -> Any:
+    """Wait for a state-changing thread to settle before cancelling its task."""
+    operation = asyncio.create_task(asyncio.to_thread(fn, *args))
+    try:
+        return await asyncio.shield(operation)
+    except asyncio.CancelledError:
+        await _cleanup(operation)
+        raise
+
+
+class _TaskExecution:
+    """One task's server version and lease, shared by sync and async execution.
+
+    Each blocking operation records its result before returning to the event loop.
+    A cancellation racing the RPC can then release the right lease and use the
+    version the server actually accepted.
+    """
+
+    def __init__(self, name: str, cache_key: Optional[str], store: Optional[ResultStore]):
+        flow_ctx = _current_flow.get()
+        if flow_ctx is None:
+            raise RustflowError(f"@task `{name}` must be invoked inside an active @flow")
+        self.session = flow_ctx.session
+        if self.session.is_cancelled():
+            raise FlowCancelledError("flow run cancelled before task start")
+        self.name = name
+        self.cache_key = cache_key
+        self.store = store or flow_ctx.result_store or default_result_store()
+        self.upstream_ids, self.future = _pending_task_meta.get() or ([], None)
+        _pending_task_meta.set(None)
+        self.task_run_id = ""
+        self.version = 0
+        self.attempt = 1
+        self.lease = None
+
+    def create(self) -> None:
+        self.task_run_id, self.version = self.session.create_task_run(
+            task_key=self.name,
+            name=self.name,
+            cache_key=self.cache_key,
+            upstream_task_run_ids=self.upstream_ids,
+        )
+        if self.future is not None:
+            self.future.task_run_id = self.task_run_id
+
+    def negotiate(
+        self, tag: Optional[str], slots: int, ttl: float, retry_after: float
+    ) -> tuple[bool, Any, Any]:
+        should_run, self.version, extra, marker = _negotiate_running(
+            self.session, self.task_run_id, self.version, self.attempt,
+            tag, slots, ttl, retry_after, self.store,
+        )
+        if should_run:
+            self.lease = extra
+        return should_run, extra, marker
+
+    @contextmanager
+    def context(self) -> typing.Iterator[TaskRunContext]:
+        context = TaskRunContext(self.session, self.task_run_id, self.name, self.attempt)
+        token = _current_task.set(context)
+        try:
+            yield context
+        finally:
+            _current_task.reset(token)
+
+    def release(self) -> None:
+        if self.lease is not None:
+            guard, self.lease = self.lease, None
+            try:
+                guard.release()
+            except Exception:
+                pass
+
+    def cancel(self, exc: BaseException) -> None:
+        self.release()
+        if self.task_run_id:
+            _cancel_task(self.session, self.task_run_id, self.version, str(exc) or type(exc).__name__)
+
+    def fail(self, retries: int, delay: float, exc: BaseException) -> tuple[bool, float]:
+        self.release()
+        retry, self.version, self.attempt, wait = _handle_task_failure(
+            self.session, self.task_run_id, self.version, self.attempt, retries, delay, exc,
+        )
+        return retry, wait
+
+    def complete(self, value: Any, context: TaskRunContext, persist: bool) -> None:
+        try:
+            _persist_and_complete(
+                self.session, self.task_run_id, self.name, self.version, value,
+                context, self.cache_key, persist, self.store,
+            )
+        except Exception as exc:
+            try:
+                self.session.propose_task_state(
+                    self.task_run_id, self.version, "failed", str(exc) or type(exc).__name__, None, "{}"
+                )
+            except Exception:
+                pass
+            raise
+
+
 def task(
     name: Optional[str] = None,
     retries: int = 0,
@@ -1242,307 +1327,83 @@ def task(
     def decorator(fn: F) -> F:
         task_name = name or fn.__name__
 
+        limits = (concurrency_tag, concurrency_slots, concurrency_ttl_seconds, concurrency_retry_after_seconds)
+        slot_wait = "cancelled while awaiting concurrency slot"
+        retry_wait = "cancelled while awaiting retry"
+
         if inspect.iscoroutinefunction(fn):
 
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                flow_ctx = _current_flow.get()
-                if flow_ctx is None:
-                    raise RustflowError(
-                        f"@task `{task_name}` must be invoked inside an active @flow"
-                    )
-                session = flow_ctx.session
-                if session.is_cancelled():
-                    raise FlowCancelledError("flow run cancelled before task start")
-
-                active_store = result_store or flow_ctx.result_store or default_result_store()
-                pending_meta = _pending_task_meta.get()
-                upstream_ids: list[str] = []
-                future_handle: Optional[TaskFuture] = None
-                if pending_meta is not None:
-                    upstream_ids, future_handle = pending_meta
-                    _pending_task_meta.set(None)
-                task_run_id, version = await asyncio.to_thread(
-                    session.create_task_run,
-                    task_key=task_name,
-                    name=task_name,
-                    cache_key=cache_key,
-                    upstream_task_run_ids=upstream_ids,
-                )
-                if future_handle is not None:
-                    future_handle.task_run_id = task_run_id
-                attempt = 1
-
-                while True:
-                    lease_guard = None
+                run = _TaskExecution(task_name, cache_key, result_store)
+                try:
+                    await _native_step(run.create)
                     while True:
-                        should_run, version, extra, marker = await asyncio.to_thread(
-                            _negotiate_running,
-                            session,
-                            task_run_id,
-                            version,
-                            attempt,
-                            concurrency_tag,
-                            concurrency_slots,
-                            concurrency_ttl_seconds,
-                            concurrency_retry_after_seconds,
-                            active_store,
-                        )
-                        if should_run:
-                            lease_guard = extra
-                            break
-                        if marker is _CONCURRENCY_DELAY:
-                            await _wait_task_async(
-                                session, task_run_id, version, float(extra),
-                                "cancelled while awaiting concurrency slot",
-                            )
+                        should_run, extra, marker = await _native_step(run.negotiate, *limits)
+                        if not should_run:
+                            if marker is not _CONCURRENCY_DELAY:
+                                return marker
+                            for interval in _wait_intervals(run.session, float(extra), slot_wait):
+                                await asyncio.sleep(interval)
                             continue
-                        return marker
 
-                    task_ctx = TaskRunContext(
-                        session=session,
-                        task_run_id=task_run_id,
-                        task_name=task_name,
-                        attempt=attempt,
-                    )
-                    task_token = _current_task.set(task_ctx)
-                    try:
-                        value = await fn(*args, **kwargs)
-                    except (FlowCancelledError, asyncio.CancelledError, KeyboardInterrupt, SystemExit) as exc:
-                        _current_task.reset(task_token)
-                        if lease_guard is not None:
-                            rel_fut = asyncio.to_thread(lease_guard.release)
-                            try:
-                                await asyncio.shield(rel_fut)
-                            except asyncio.CancelledError:
-                                try:
-                                    await rel_fut
-                                except Exception:
-                                    pass
-                            except Exception:
-                                pass
-                            lease_guard = None
-                        cancel_fut = asyncio.to_thread(
-                            session.propose_task_state,
-                            task_run_id,
-                            version,
-                            "cancelled",
-                            str(exc) or type(exc).__name__,
-                            None,
-                            "{}",
-                        )
                         try:
-                            await asyncio.shield(cancel_fut)
-                        except asyncio.CancelledError:
-                            try:
-                                await cancel_fut
-                            except Exception:
-                                pass
-                        except Exception:
-                            pass
-                        raise
-                    except Exception as exc:
-                        _current_task.reset(task_token)
-                        if lease_guard is not None:
-                            try:
-                                await asyncio.shield(asyncio.to_thread(lease_guard.release))
-                            except BaseException:
-                                pass
-                            lease_guard = None
-                        should_retry, version, attempt, wait_s = await asyncio.to_thread(
-                            _handle_task_failure,
-                            session,
-                            task_run_id,
-                            version,
-                            attempt,
-                            retries,
-                            retry_delay_seconds,
-                            exc,
-                        )
-                        if should_retry:
-                            await _wait_task_async(
-                                session, task_run_id, version, wait_s,
-                                "cancelled while awaiting retry",
-                            )
-                            continue
-                        raise
-                    else:
-                        _current_task.reset(task_token)
-                        if lease_guard is not None:
-                            try:
-                                await asyncio.shield(asyncio.to_thread(lease_guard.release))
-                            except BaseException:
-                                pass
-                            lease_guard = None
-                        try:
-                            await asyncio.to_thread(
-                                _persist_and_complete,
-                                session,
-                                task_run_id,
-                                task_name,
-                                version,
-                                value,
-                                task_ctx,
-                                cache_key,
-                                persist_result,
-                                active_store,
-                            )
-                        except Exception as persist_exc:
-                            try:
-                                await asyncio.shield(
-                                    asyncio.to_thread(
-                                        session.propose_task_state,
-                                        task_run_id,
-                                        version,
-                                        "failed",
-                                        str(persist_exc) or type(persist_exc).__name__,
-                                        None,
-                                        "{}",
-                                    )
-                                )
-                            except BaseException:
-                                pass
+                            with run.context() as context:
+                                value = await fn(*args, **kwargs)
+                        except _TASK_CANCELLED:
                             raise
+                        except Exception as exc:
+                            retry, delay = await _native_step(run.fail, retries, retry_delay_seconds, exc)
+                            if not retry:
+                                raise
+                            for interval in _wait_intervals(run.session, delay, retry_wait):
+                                await asyncio.sleep(interval)
+                            continue
+
+                        if run.lease is not None:
+                            await _native_step(run.release)
+                        await _native_step(run.complete, value, context, persist_result)
                         return value
+                except _TASK_CANCELLED as exc:
+                    await _cleanup(asyncio.to_thread(run.cancel, exc))
+                    raise
 
             wrapper: Any = async_wrapper
         else:
 
             @functools.wraps(fn)
             def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-                flow_ctx = _current_flow.get()
-                if flow_ctx is None:
-                    raise RustflowError(
-                        f"@task `{task_name}` must be invoked inside an active @flow"
-                    )
-                session = flow_ctx.session
-                if session.is_cancelled():
-                    raise FlowCancelledError("flow run cancelled before task start")
-
-                active_store = result_store or flow_ctx.result_store or default_result_store()
-                pending_meta = _pending_task_meta.get()
-                upstream_ids: list[str] = []
-                future_handle: Optional[TaskFuture] = None
-                if pending_meta is not None:
-                    upstream_ids, future_handle = pending_meta
-                    _pending_task_meta.set(None)
-                task_run_id, version = session.create_task_run(
-                    task_key=task_name,
-                    name=task_name,
-                    cache_key=cache_key,
-                    upstream_task_run_ids=upstream_ids,
-                )
-                if future_handle is not None:
-                    future_handle.task_run_id = task_run_id
-                attempt = 1
-
-                while True:
-                    lease_guard = None
+                run = _TaskExecution(task_name, cache_key, result_store)
+                try:
+                    run.create()
                     while True:
-                        should_run, version, extra, marker = _negotiate_running(
-                            session,
-                            task_run_id,
-                            version,
-                            attempt,
-                            concurrency_tag,
-                            concurrency_slots,
-                            concurrency_ttl_seconds,
-                            concurrency_retry_after_seconds,
-                            active_store,
-                        )
-                        if should_run:
-                            lease_guard = extra
-                            break
-                        if marker is _CONCURRENCY_DELAY:
-                            _wait_task(
-                                session, task_run_id, version, float(extra),
-                                "cancelled while awaiting concurrency slot",
-                            )
+                        should_run, extra, marker = run.negotiate(*limits)
+                        if not should_run:
+                            if marker is not _CONCURRENCY_DELAY:
+                                return marker
+                            for interval in _wait_intervals(run.session, float(extra), slot_wait):
+                                time.sleep(interval)
                             continue
-                        return marker
 
-                    task_ctx = TaskRunContext(
-                        session=session,
-                        task_run_id=task_run_id,
-                        task_name=task_name,
-                        attempt=attempt,
-                    )
-                    task_token = _current_task.set(task_ctx)
-                    try:
-                        value = fn(*args, **kwargs)
-                    except (FlowCancelledError, asyncio.CancelledError, KeyboardInterrupt, SystemExit) as exc:
-                        _current_task.reset(task_token)
-                        if lease_guard is not None:
-                            try:
-                                lease_guard.release()
-                            except Exception:
-                                pass
-                            lease_guard = None
                         try:
-                            session.propose_task_state(
-                                task_run_id, version, "cancelled", str(exc) or type(exc).__name__, None, "{}"
-                            )
-                        except Exception:
-                            pass
-                        raise
-                    except Exception as exc:
-                        _current_task.reset(task_token)
-                        if lease_guard is not None:
-                            try:
-                                lease_guard.release()
-                            except Exception:
-                                pass
-                            lease_guard = None
-                        should_retry, version, attempt, wait_s = _handle_task_failure(
-                            session,
-                            task_run_id,
-                            version,
-                            attempt,
-                            retries,
-                            retry_delay_seconds,
-                            exc,
-                        )
-                        if should_retry:
-                            _wait_task(
-                                session, task_run_id, version, wait_s,
-                                "cancelled while awaiting retry",
-                            )
-                            continue
-                        raise
-                    else:
-                        _current_task.reset(task_token)
-                        if lease_guard is not None:
-                            try:
-                                lease_guard.release()
-                            except Exception:
-                                pass
-                            lease_guard = None
-                        try:
-                            _persist_and_complete(
-                                session,
-                                task_run_id,
-                                task_name,
-                                version,
-                                value,
-                                task_ctx,
-                                cache_key,
-                                persist_result,
-                                active_store,
-                            )
-                        except Exception as persist_exc:
-                            try:
-                                session.propose_task_state(
-                                    task_run_id,
-                                    version,
-                                    "failed",
-                                    str(persist_exc) or type(persist_exc).__name__,
-                                    None,
-                                    "{}",
-                                )
-                            except Exception:
-                                pass
+                            with run.context() as context:
+                                value = fn(*args, **kwargs)
+                        except _TASK_CANCELLED:
                             raise
+                        except Exception as exc:
+                            retry, delay = run.fail(retries, retry_delay_seconds, exc)
+                            if not retry:
+                                raise
+                            for interval in _wait_intervals(run.session, delay, retry_wait):
+                                time.sleep(interval)
+                            continue
+
+                        run.release()
+                        run.complete(value, context, persist_result)
                         return value
+                except _TASK_CANCELLED as exc:
+                    run.cancel(exc)
+                    raise
 
             wrapper = sync_wrapper
 
