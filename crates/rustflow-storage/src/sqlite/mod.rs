@@ -169,6 +169,14 @@ impl StorageBackend for SqliteStorage {
             .map_err(|err| RustflowError::Database(format!("sqlite migration failed: {err}")))
     }
 
+    async fn overview(&self) -> Result<crate::Overview> {
+        let rows = sqlx::query_as(crate::overview::QUERY)
+            .fetch_all(self.read_pool())
+            .await
+            .map_err(codec::map_sqlx_err)?;
+        crate::overview::from_rows(rows)
+    }
+
     fn flows(&self) -> &dyn FlowRepo {
         self
     }

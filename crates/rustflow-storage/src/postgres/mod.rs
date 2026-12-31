@@ -109,6 +109,14 @@ impl StorageBackend for PostgresStorage {
             .map_err(|err| RustflowError::Database(format!("postgres migration failed: {err}")))
     }
 
+    async fn overview(&self) -> Result<crate::Overview> {
+        let rows = sqlx::query_as(crate::overview::QUERY)
+            .fetch_all(self.pool())
+            .await
+            .map_err(map_pg_err)?;
+        crate::overview::from_rows(rows)
+    }
+
     fn flows(&self) -> &dyn FlowRepo {
         self
     }

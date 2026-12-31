@@ -30,6 +30,12 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
     /// Applies any pending embedded schema migrations idempotently.
     async fn migrate(&self) -> Result<()>;
 
+    /// Counts all pools, online workers, and enabled rules, plus a short pool preview.
+    /// SQL backends override this portable fallback with a single consistent read.
+    async fn overview(&self) -> Result<crate::Overview> {
+        crate::overview::from_repositories(self).await
+    }
+
     /// Flow metadata repository.
     fn flows(&self) -> &dyn FlowRepo;
 

@@ -9,6 +9,7 @@ mod collision;
 pub mod factory;
 mod lease_policy;
 mod migrations;
+mod overview;
 pub mod postgres;
 pub mod query;
 mod schedules;
@@ -17,6 +18,7 @@ pub mod traits;
 
 pub use collision::{DeploymentRunPlan, ScheduledTrigger, SupersededRun, plan_deployment_run};
 pub use factory::open_storage;
+pub use overview::{Overview, WorkPoolHealth};
 pub use postgres::PostgresStorage;
 pub use sqlite::SqliteStorage;
 pub use traits::{

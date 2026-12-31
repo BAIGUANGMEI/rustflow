@@ -34,6 +34,7 @@ mod claim_contention;
 
 async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     backend.health_check().await.expect("health check passes");
+    assert_eq!(backend.overview().await.unwrap(), Default::default());
 
     conformance_flow_and_work_pool_upsert(backend.clone()).await;
     conformance_flow_run_lifecycle_idempotency_and_filters(backend.clone()).await;
@@ -56,7 +57,72 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_deployment_collisions(backend.clone()).await;
     conformance_automation_dedup_and_saturated_queue_claiming(backend.clone()).await;
     conformance_atomic_reactive_trigger_and_event_dedup(backend.clone()).await;
+    conformance_overview(backend.as_ref()).await;
     concurrent_idempotent_inserts(backend.clone(), backend).await;
+}
+
+async fn conformance_overview(storage: &dyn StorageBackend) {
+    let initial = storage.overview().await.unwrap();
+    let now = now_utc();
+    for i in (0..55).rev() {
+        let mut cmd = UpsertWorkPool::new(format!("000-overview-{i:02}"), "process");
+        cmd.paused = i == 1;
+        let pool = storage.work_pools().upsert_work_pool(cmd).await.unwrap();
+        if i != 0 && i != 54 {
+            continue;
+        }
+        for status in ["online", "draining", "offline"] {
+            let worker = storage
+                .workers()
+                .register_worker(RegisterWorker::new(pool.id, status), now)
+                .await
+                .unwrap();
+            storage
+                .workers()
+                .heartbeat_worker(worker.id, status, now)
+                .await
+                .unwrap();
+        }
+    }
+    for i in 0..102 {
+        storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: format!("overview-rule-{i}"),
+                enabled: i != 0,
+                trigger: TriggerSpec::Proactive {
+                    after_event_prefix: "start".into(),
+                    expect_event_prefix: "done".into(),
+                    resource_kind: None,
+                    within_ms: 1000,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "info".into(),
+                    message: "test".into(),
+                }],
+            })
+            .await
+            .unwrap();
+    }
+    let result = storage.overview().await.unwrap();
+    assert_eq!(
+        result.enabled_automation_count,
+        initial.enabled_automation_count + 101
+    );
+    assert_eq!(result.work_pool_count, initial.work_pool_count + 55);
+    assert_eq!(result.online_worker_count, initial.online_worker_count + 2);
+    assert_eq!(result.work_pools.len(), 5);
+    for (i, p) in result.work_pools.iter().enumerate() {
+        assert_eq!(p.name, format!("000-overview-{i:02}"));
+        assert_eq!(p.paused, i == 1);
+        assert_eq!(p.pool_type, "process");
+        assert_eq!(
+            storage.work_pools().get_work_pool(p.id).await.unwrap().name,
+            p.name
+        );
+        let counts = if i == 0 { (3, 1, 1) } else { (0, 0, 0) };
+        assert_eq!((p.workers, p.online, p.draining), counts);
+    }
 }
 
 async fn concurrent_work_registration(left: &dyn StorageBackend, right: &dyn StorageBackend) {
