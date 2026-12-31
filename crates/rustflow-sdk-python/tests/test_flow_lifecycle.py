@@ -94,3 +94,60 @@ def test_deep_dependency_failure_resolves_every_future(cancel: bool) -> None:
         finally:
             _current_flow.reset(token)
     assert context._pending_submissions == 0
+
+
+@pytest.mark.parametrize("phase", ["startup", "drain"])
+def test_repeated_cancellation_does_not_leave_async_flow_running(
+    rustflow_server: str, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    from rustflow import _native, get_flow_context
+
+    blocked = threading.Event()
+    resume = threading.Event()
+    run_ids = []
+
+    def pause() -> None:
+        blocked.set()
+        assert resume.wait(timeout=5)
+
+    if phase == "startup":
+        original = _native.NativeFlowSession
+
+        class DelayedSession:
+            @staticmethod
+            def start(**kwargs):
+                session = original.start(**kwargs)
+                run_ids.append(session.flow_run_id)
+                pause()
+                return session
+
+        monkeypatch.setattr(_native, "NativeFlowSession", DelayedSession)
+
+    @task(name="hold-open")
+    def hold_open() -> None:
+        pause()
+
+    @flow(name="cancel-during-" + phase, namespace="audit", api_url=rustflow_server)
+    async def interrupted_flow() -> None:
+        assert phase == "drain", "startup was cancelled before entering the body"
+        run_ids.append(get_flow_context().flow_run_id)
+        hold_open.submit()
+
+    async def interrupt() -> None:
+        active = asyncio.create_task(interrupted_flow())
+        try:
+            assert await asyncio.to_thread(blocked.wait, 5)
+            active.cancel()
+            await asyncio.sleep(0)
+            active.cancel()
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(active, timeout=5)
+
+    asyncio.run(interrupt())
+    assert len(run_ids) == 1
+    _, detail = _http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_ids[0]}")
+    assert detail["flow_run"]["state_type"] == "cancelled"
+    if phase == "drain":
+        assert [row["state_type"] for row in detail["task_runs"]] == ["completed"]

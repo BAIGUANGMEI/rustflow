@@ -46,6 +46,23 @@ F = TypeVar("F", bound=Callable[..., Any])
 DEFAULT_API_URL = "http://127.0.0.1:4200"
 
 
+async def _cleanup(awaitable: typing.Awaitable[Any]) -> Any:
+    """Settle one cleanup operation while preserving the caller's original error."""
+    operation = asyncio.ensure_future(awaitable)
+    while not operation.done():
+        try:
+            await asyncio.shield(operation)
+        except asyncio.CancelledError:
+            # Another cancel() must not interrupt the same native operation.
+            continue
+        except Exception:
+            return None
+    try:
+        return operation.result()
+    except (Exception, asyncio.CancelledError):
+        return None
+
+
 def _parse_wait_seconds(scheduled_time: Optional[str], fallback: float) -> float:
     if not scheduled_time:
         return fallback
@@ -624,55 +641,46 @@ def flow(
                     max_workers,
                     workspace=workspace,
                 )
+                startup = asyncio.create_task(
+                    asyncio.to_thread(_native.NativeFlowSession.start, **start_kwargs)
+                )
                 try:
-                    raw_session = await asyncio.to_thread(
-                        _native.NativeFlowSession.start, **start_kwargs
-                    )
+                    raw_session = await asyncio.shield(startup)
+                except asyncio.CancelledError as exc:
+                    # A native call continues in its thread. If it created a run,
+                    # settle that run before propagating cancellation to the caller.
+                    raw_session = await _cleanup(startup)
+                    if raw_session is not None:
+                        await _cleanup(asyncio.to_thread(
+                            raw_session.finish, "cancelled", str(exc) or "cancelled during startup"
+                        ))
+                    raise
                 except RuntimeError as exc:
                     raise RustflowError(str(exc)) from exc
                 session, flow_ctx, ctx_token, ov_token = _bind_started_session(
                     raw_session, start_kwargs, parent_flow, rstore, pool_workers
                 )
-                def _shield_sync(fn_call: Any, *a: Any, **kw: Any) -> Any:
-                    return asyncio.shield(asyncio.to_thread(fn_call, *a, **kw))
-
-                async def _finish_shielded(state_name: str, msg: Optional[str]) -> None:
-                    fut = asyncio.to_thread(session.finish, state_name, msg)
-                    try:
-                        await asyncio.shield(fut)
-                    except asyncio.CancelledError:
-                        # Ensure cleanup finishes even if caller cancels repeatedly.
-                        try:
-                            await fut
-                        except Exception:
-                            pass
-                    except Exception:
-                        pass
-
+                drain = None
                 try:
                     with attach_logging_bridge():
                         result = await fn(*args, **call_kwargs)
-                except (FlowCancelledError, asyncio.CancelledError) as exc:
-                    try:
-                        await _shield_sync(flow_ctx._shutdown_executor)
-                    except BaseException:
-                        pass
-                    await _finish_shielded("cancelled", str(exc) or type(exc).__name__)
-                    raise
+                        drain = asyncio.create_task(asyncio.to_thread(flow_ctx._shutdown_executor))
+                        await asyncio.shield(drain)
+                    if session.is_cancelled():
+                        raise FlowCancelledError("flow run was cancelled")
                 except BaseException as exc:
-                    try:
-                        await _shield_sync(flow_ctx._shutdown_executor)
-                    except BaseException:
-                        pass
-                    term_state = "cancelled" if session.is_cancelled() else "failed"
-                    await _finish_shielded(term_state, str(exc))
+                    await _cleanup(drain if drain is not None else asyncio.to_thread(flow_ctx._shutdown_executor))
+                    cancelled = isinstance(exc, (FlowCancelledError, asyncio.CancelledError))
+                    state = "cancelled" if cancelled or session.is_cancelled() else "failed"
+                    await _cleanup(asyncio.to_thread(session.finish, state, str(exc) or type(exc).__name__))
                     raise
                 else:
-                    await asyncio.to_thread(flow_ctx._shutdown_executor)
-                    if session.is_cancelled():
-                        await _finish_shielded("cancelled", "cancelled during execution")
-                        raise FlowCancelledError("flow run was cancelled")
-                    await asyncio.to_thread(session.finish, "completed", None)
+                    finish = asyncio.create_task(asyncio.to_thread(session.finish, "completed", None))
+                    try:
+                        await asyncio.shield(finish)
+                    except asyncio.CancelledError:
+                        await _cleanup(finish)
+                        raise
                     return result
                 finally:
                     _attach_flow_override.reset(ov_token)
