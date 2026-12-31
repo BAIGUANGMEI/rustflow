@@ -26,22 +26,46 @@ export function SchemaParamForm({
   const [mode, setMode] = useState<'form' | 'json'>(entries.length > 0 ? 'form' : 'json');
   const [rawJson, setRawJson] = useState(() => JSON.stringify(value ?? {}, null, 2));
   const [jsonError, setJsonError] = useState('');
+  const [fieldTexts, setFieldTexts] = useState<Record<string, string>>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (mode === 'form') {
       setRawJson(JSON.stringify(value ?? {}, null, 2));
       setJsonError('');
+      setFieldTexts((prev) => {
+        const next: Record<string, string> = {};
+        for (const [k, spec] of entries) {
+          const info = resolveSchemaProp(spec, schema);
+          if (info.type === 'object' || info.type === 'array' || info.type === 'any') {
+            if (fieldErrors[k]) {
+              next[k] = prev[k] ?? '';
+            } else {
+              const cur = value[k] !== undefined ? value[k] : info.defaultValue;
+              next[k] = cur !== undefined ? JSON.stringify(cur, null, 2) : '';
+            }
+          }
+        }
+        return next;
+      });
     }
-  }, [mode, value]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, value, schema]);
 
   const validationErrors = validateParamsAgainstSchema(schema, value);
+  const activeFieldErrors = Object.values(fieldErrors).filter(Boolean);
+  const combinedErrors = jsonError
+    ? [jsonError]
+    : [...activeFieldErrors, ...validationErrors];
+
   useEffect(() => {
-    onErrorsChange?.(jsonError ? [jsonError] : validationErrors);
+    onErrorsChange?.(combinedErrors);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jsonError, JSON.stringify(validationErrors)]);
+  }, [JSON.stringify(combinedErrors)]);
 
   const switchMode = (next: 'form' | 'json') => {
     if (next === 'form' && jsonError) return;
+    if (next === 'json' && activeFieldErrors.length > 0) return;
     setMode(next);
   };
 
@@ -50,6 +74,31 @@ export function SchemaParamForm({
     if (nextVal === undefined) delete next[key];
     else next[key] = nextVal;
     onChange(next);
+  };
+
+  const handleFieldJsonChange = (key: string, raw: string) => {
+    setFieldTexts((prev) => ({ ...prev, [key]: raw }));
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      updateField(key, undefined);
+      return;
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      updateField(key, parsed);
+    } catch {
+      setFieldErrors((prev) => ({ ...prev, [key]: `${key}: ${t('label.invalidJson')}` }));
+    }
   };
 
   const handleJsonChange = (txt: string) => {
@@ -61,6 +110,7 @@ export function SchemaParamForm({
         return;
       }
       setJsonError('');
+      setFieldErrors({});
       onChange(parsed as Record<string, unknown>);
     } catch {
       setJsonError(t('label.invalidJson'));
@@ -95,11 +145,13 @@ export function SchemaParamForm({
       {mode === 'form' && entries.length > 0 ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {entries.map(([key, spec]) => {
-            const info = resolveSchemaProp(spec);
+            const info = resolveSchemaProp(spec, schema);
             const cur = value[key] !== undefined ? value[key] : info.defaultValue;
             const isReq = required.has(key);
 
             if (info.enumValues) {
+              const serializedCur = cur === undefined ? '' : JSON.stringify(cur);
+              const matchesEnum = info.enumValues.some((ev) => JSON.stringify(ev) === serializedCur);
               return (
                 <div key={key} className="flex flex-col gap-1">
                   <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
@@ -108,13 +160,20 @@ export function SchemaParamForm({
                   </label>
                   <select
                     className="rf-select"
-                    value={cur === undefined ? '' : JSON.stringify(cur)}
+                    aria-label={key}
+                    value={matchesEnum ? serializedCur : ''}
                     onChange={(e) => {
                       if (e.target.value === '') updateField(key, undefined);
                       else updateField(key, JSON.parse(e.target.value));
                     }}
                   >
-                    {!isReq && <option value="">—</option>}
+                    {isReq ? (
+                      <option value="" disabled>
+                        Select…
+                      </option>
+                    ) : (
+                      <option value="">—</option>
+                    )}
                     {info.enumValues.map((ev) => (
                       <option key={JSON.stringify(ev)} value={JSON.stringify(ev)}>
                         {String(ev)}
@@ -165,30 +224,26 @@ export function SchemaParamForm({
               );
             }
 
-            if (info.type === 'object' || info.type === 'array') {
+            if (info.type === 'object' || info.type === 'array' || info.type === 'any') {
+              const textVal =
+                fieldTexts[key] !== undefined
+                  ? fieldTexts[key]
+                  : cur !== undefined
+                    ? JSON.stringify(cur, null, 2)
+                    : '';
               return (
                 <div key={key} className="flex flex-col gap-1 sm:col-span-2">
                   <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                    {key} ({info.type})
+                    {key} ({info.type === 'any' ? 'json' : info.type})
                     {isReq && <span className="text-[var(--bad)]"> *</span>}
                   </label>
                   <textarea
                     rows={3}
+                    aria-label={key}
                     className="rf-input font-mono-code"
-                    defaultValue={cur !== undefined ? JSON.stringify(cur, null, 2) : ''}
-                    onBlur={(e) => {
-                      const raw = e.target.value.trim();
-                      if (!raw) {
-                        updateField(key, undefined);
-                        return;
-                      }
-                      try {
-                        updateField(key, JSON.parse(raw));
-                        setJsonError('');
-                      } catch {
-                        setJsonError(`${key}: ${t('label.invalidJson')}`);
-                      }
-                    }}
+                    placeholder={info.description || (info.type === 'any' ? 'JSON value' : '')}
+                    value={textVal}
+                    onChange={(e) => handleFieldJsonChange(key, e.target.value)}
                   />
                 </div>
               );
@@ -223,9 +278,9 @@ export function SchemaParamForm({
         />
       )}
 
-      {(jsonError || validationErrors.length > 0) && (
+      {combinedErrors.length > 0 && (
         <div className="rounded-lg border border-[var(--bad)]/40 bg-[var(--bad-soft)] px-3 py-2 text-[11.5px] text-[var(--bad)]">
-          {jsonError || validationErrors.join(' · ')}
+          {combinedErrors.join(' · ')}
         </div>
       )}
     </div>

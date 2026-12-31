@@ -91,6 +91,8 @@ export async function streamSse(url: string, options: StreamSseOptions): Promise
         signal,
       });
 
+      if (signal.aborted) return;
+
       if (resp.status === 401 || resp.status === 403) {
         onError?.(new Error(`SSE auth rejected (${resp.status})`), true);
         return;
@@ -109,18 +111,22 @@ export async function streamSse(url: string, options: StreamSseOptions): Promise
 
       while (!signal.aborted) {
         const { value, done } = await reader.read();
+        if (signal.aborted) return;
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const { frames, rest } = parseSseChunks(buffer);
         buffer = rest;
         for (const frame of frames) {
+          if (signal.aborted) return;
           onMessage(frame);
         }
       }
+      if (signal.aborted) return;
       buffer += decoder.decode();
       if (buffer.trim()) {
         const { frames } = parseSseChunks(`${buffer}\n\n`);
         for (const frame of frames) {
+          if (signal.aborted) return;
           onMessage(frame);
         }
       }

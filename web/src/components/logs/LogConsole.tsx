@@ -14,7 +14,7 @@ import { formatClock } from '../../lib/format';
 import { useI18n } from '../../i18n';
 import { useWorkbench } from '../../context/WorkbenchContext';
 
-const LEVELS = ['ALL', 'DEBUG', 'INFO', 'WARNING', 'ERROR'] as const;
+const LEVELS = ['ALL', 'DEBUG', 'INFO', 'WARN', 'ERROR'] as const;
 
 function levelColor(level: string): { text: string; bg: string } {
   const up = level.toUpperCase();
@@ -84,7 +84,7 @@ export function LogConsole({
       if (levelFilter && levelFilter !== 'ALL') {
         const up = l.level.toUpperCase();
         const want = levelFilter.toUpperCase();
-        if (want === 'WARNING') {
+        if (want === 'WARN' || want === 'WARNING') {
           if (up !== 'WARNING' && up !== 'WARN') return false;
         } else if (up !== want) {
           return false;

@@ -1,5 +1,5 @@
 export interface ResolvedSchemaProp {
-  type: 'string' | 'integer' | 'number' | 'boolean' | 'object' | 'array';
+  type: 'string' | 'integer' | 'number' | 'boolean' | 'object' | 'array' | 'any';
   nullable: boolean;
   enumValues: unknown[] | null;
   defaultValue: unknown;
@@ -10,11 +10,61 @@ export interface ResolvedSchemaProp {
   maxLength?: number;
 }
 
-export function resolveSchemaProp(rawSpec: unknown): ResolvedSchemaProp {
-  if (!rawSpec || typeof rawSpec !== 'object') {
-    return { type: 'string', nullable: false, enumValues: null, defaultValue: undefined };
+function lookupJsonPointer(ref: string, rootSchema?: Record<string, unknown> | null): unknown {
+  if (!rootSchema || !ref.startsWith('#/')) return undefined;
+  const parts = ref
+    .slice(2)
+    .split('/')
+    .map((p) => p.replace(/~1/g, '/').replace(/~0/g, '~'));
+  let cur: unknown = rootSchema;
+  for (const part of parts) {
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return undefined;
+    cur = (cur as Record<string, unknown>)[part];
   }
-  const obj = rawSpec as Record<string, unknown>;
+  return cur;
+}
+
+export function resolveSchemaProp(
+  rawSpec: unknown,
+  rootSchema?: Record<string, unknown> | null,
+  visited: Set<string> = new Set()
+): ResolvedSchemaProp {
+  if (!rawSpec || typeof rawSpec !== 'object') {
+    return { type: 'any', nullable: false, enumValues: null, defaultValue: undefined };
+  }
+  let obj = rawSpec as Record<string, unknown>;
+
+  if (typeof obj.$ref === 'string') {
+    const ref = obj.$ref;
+    if (!visited.has(ref)) {
+      const target = lookupJsonPointer(ref, rootSchema);
+      if (target && typeof target === 'object') {
+        const nextVisited = new Set(visited);
+        nextVisited.add(ref);
+        const { $ref: _ignored, ...siblings } = obj;
+        const resolvedTarget = resolveSchemaProp(target, rootSchema, nextVisited);
+        const mergedObj = { ...(target as Record<string, unknown>), ...siblings };
+        const mergedResolved = resolveSchemaProp(mergedObj, rootSchema, nextVisited);
+        return {
+          ...resolvedTarget,
+          ...mergedResolved,
+          defaultValue: siblings.default !== undefined ? siblings.default : resolvedTarget.defaultValue,
+          description:
+            typeof siblings.description === 'string'
+              ? siblings.description
+              : resolvedTarget.description,
+        };
+      }
+    }
+    return {
+      type: 'any',
+      nullable: false,
+      enumValues: null,
+      defaultValue: obj.default,
+      description: typeof obj.description === 'string' ? obj.description : undefined,
+    };
+  }
+
   let nullable = false;
   let spec: Record<string, unknown> = obj;
 
@@ -22,44 +72,85 @@ export function resolveSchemaProp(rawSpec: unknown): ResolvedSchemaProp {
     nullable = obj.anyOf.some(
       (v) => v && typeof v === 'object' && (v as Record<string, unknown>).type === 'null'
     );
-    const nonNull = obj.anyOf.find(
+    const nonNullBranches = obj.anyOf.filter(
       (v) => v && typeof v === 'object' && (v as Record<string, unknown>).type !== 'null'
-    ) as Record<string, unknown> | undefined;
-    if (nonNull) {
-      spec = { ...obj, ...nonNull };
+    );
+    if (nonNullBranches.length === 1) {
+      const inner = resolveSchemaProp(nonNullBranches[0], rootSchema, visited);
+      return {
+        ...inner,
+        nullable: nullable || inner.nullable,
+        defaultValue: obj.default !== undefined ? obj.default : inner.defaultValue,
+        description:
+          typeof obj.description === 'string' ? obj.description : inner.description,
+      };
+    }
+    if (nonNullBranches.length > 1) {
+      const resolvedBranches = nonNullBranches.map((b) =>
+        resolveSchemaProp(b, rootSchema, visited)
+      );
+      const distinctTypes = new Set(resolvedBranches.map((b) => b.type));
+      return {
+        type: distinctTypes.size === 1 ? resolvedBranches[0].type : 'any',
+        nullable,
+        enumValues: Array.isArray(obj.enum) ? obj.enum : null,
+        defaultValue: obj.default,
+        description: typeof obj.description === 'string' ? obj.description : undefined,
+      };
     }
   }
 
   const rawType = spec.type;
-  let typeStr = 'string';
+  let typeStr: string | null = null;
   if (Array.isArray(rawType)) {
     if (rawType.includes('null')) nullable = true;
     const found = rawType.find((x) => x !== 'null');
     if (typeof found === 'string') typeStr = found;
   } else if (typeof rawType === 'string') {
-    typeStr = rawType;
+    if (rawType === 'null') {
+      nullable = true;
+    } else {
+      typeStr = rawType;
+    }
   }
 
   const normalizedType: ResolvedSchemaProp['type'] =
+    typeStr === 'string' ||
     typeStr === 'integer' ||
     typeStr === 'number' ||
     typeStr === 'boolean' ||
     typeStr === 'object' ||
     typeStr === 'array'
       ? typeStr
-      : 'string';
+      : 'any';
 
   return {
     type: normalizedType,
     nullable,
     enumValues: Array.isArray(spec.enum) ? spec.enum : null,
-    defaultValue: spec.default ?? obj.default,
+    defaultValue: spec.default !== undefined ? spec.default : obj.default,
     description: typeof obj.description === 'string' ? obj.description : undefined,
     minimum: typeof spec.minimum === 'number' ? spec.minimum : undefined,
     maximum: typeof spec.maximum === 'number' ? spec.maximum : undefined,
     minLength: typeof spec.minLength === 'number' ? spec.minLength : undefined,
     maxLength: typeof spec.maxLength === 'number' ? spec.maxLength : undefined,
   };
+}
+
+export function seedParamsFromSchema(
+  schema: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  if (!schema || typeof schema !== 'object') return {};
+  const props = schema.properties;
+  if (!props || typeof props !== 'object') return {};
+  const seeded: Record<string, unknown> = {};
+  for (const [key, rawSpec] of Object.entries(props as Record<string, unknown>)) {
+    const info = resolveSchemaProp(rawSpec, schema);
+    if (info.defaultValue !== undefined) {
+      seeded[key] = info.defaultValue;
+    }
+  }
+  return seeded;
 }
 
 export function validateParamsAgainstSchema(
@@ -76,7 +167,7 @@ export function validateParamsAgainstSchema(
     if (val === undefined) {
       errors.push(`${key}: is required`);
     } else if (val === null) {
-      const info = resolveSchemaProp(props?.[key]);
+      const info = resolveSchemaProp(props?.[key], schema);
       if (!info.nullable) errors.push(`${key}: must not be null`);
     }
   }
@@ -86,7 +177,7 @@ export function validateParamsAgainstSchema(
   for (const [key, rawSpec] of Object.entries(props)) {
     if (!(key in params) || params[key] === undefined) continue;
     const val = params[key];
-    const info = resolveSchemaProp(rawSpec);
+    const info = resolveSchemaProp(rawSpec, schema);
     if (val === null) {
       if (!info.nullable) errors.push(`${key}: must not be null`);
       continue;
@@ -94,6 +185,10 @@ export function validateParamsAgainstSchema(
 
     if (info.enumValues && !info.enumValues.some((e) => JSON.stringify(e) === JSON.stringify(val))) {
       errors.push(`${key}: must be one of ${info.enumValues.map((e) => JSON.stringify(e)).join(', ')}`);
+      continue;
+    }
+
+    if (info.type === 'any') {
       continue;
     }
 

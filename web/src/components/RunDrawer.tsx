@@ -114,9 +114,15 @@ export function RunDrawer() {
           // ignore
         }
       },
+      onError: (err, fatal) => {
+        if (fatal) {
+          setLiveLogsActive(false);
+          toast(`Log stream rejected: ${(err as Error).message}`, 'bad');
+        }
+      },
     });
     return () => controller.abort();
-  }, [auth, drawerRunId, liveLogsActive, logTaskId]);
+  }, [auth, drawerRunId, liveLogsActive, logTaskId, toast]);
 
   const cancelMut = useMutation({
     mutationFn: () => api.cancelFlowRun(drawerRunId!, cancelReason.trim() || 'cancelled via Web UI'),

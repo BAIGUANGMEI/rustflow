@@ -187,8 +187,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setApiClientAuth(next);
       saveStoredAuth(next);
       authPromptedRef.current = false;
+      setLiveEvents([]);
+      setSelectedEventId(null);
       setAuthVersion((v) => v + 1);
-      queryClient.invalidateQueries();
+      queryClient.removeQueries();
     },
     [queryClient]
   );
@@ -280,6 +282,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         if (commandPaletteOpen) setCommandPaletteOpen(false);
         else if (authModalOpen) setAuthModalOpen(false);
         else if (metricsModalOpen) setMetricsModalOpen(false);

@@ -111,17 +111,19 @@ export function WorkPoolsView() {
   });
 
   const saveQueueMut = useMutation({
-    mutationFn: () =>
-      api.upsertWorkQueue(queuePool!.id, {
-        name: qName.trim(),
-        priority: qPriority,
-        concurrency_limit: qCap.trim() === '' ? null : Number(qCap),
-        paused: qPaused,
-        description: qDesc.trim() || null,
-      }),
-    onSuccess: () => {
+    mutationFn: (vars: {
+      poolId: string;
+      payload: {
+        name: string;
+        priority: number;
+        concurrency_limit: number | null;
+        paused: boolean;
+        description: string | null;
+      };
+    }) => api.upsertWorkQueue(vars.poolId, vars.payload),
+    onSuccess: (_res, vars) => {
       toast(t('label.saved'), 'ok');
-      queryClient.invalidateQueries({ queryKey: ['work-queues', queuePool!.id] });
+      queryClient.invalidateQueries({ queryKey: ['work-queues', vars.poolId] });
       setQueuePool(null);
     },
     onError: (err) => toast((err as Error).message, 'bad'),
@@ -398,8 +400,20 @@ export function WorkPoolsView() {
             <button
               type="button"
               className="rf-btn rf-btn-primary"
-              disabled={saveQueueMut.isPending || !qName.trim()}
-              onClick={() => saveQueueMut.mutate()}
+              disabled={saveQueueMut.isPending || !qName.trim() || !queuePool}
+              onClick={() => {
+                if (!queuePool) return;
+                saveQueueMut.mutate({
+                  poolId: queuePool.id,
+                  payload: {
+                    name: qName.trim(),
+                    priority: qPriority,
+                    concurrency_limit: qCap.trim() === '' ? null : Number(qCap),
+                    paused: qPaused,
+                    description: qDesc.trim() || null,
+                  },
+                });
+              }}
             >
               {t('btn.save')}
             </button>

@@ -10,7 +10,7 @@ import { LogConsole } from '../components/logs/LogConsole';
 
 export function GlobalLogsView() {
   const { t } = useI18n();
-  const { auth, openRunDrawer } = useWorkbench();
+  const { auth, openRunDrawer, toast } = useWorkbench();
 
   const [mode, setMode] = useState<'history' | 'live'>('history');
   const [level, setLevel] = useState('ALL');
@@ -53,9 +53,14 @@ export function GlobalLogsView() {
           // ignore
         }
       },
+      onError: (err, fatal) => {
+        if (fatal) {
+          toast(`Log stream rejected: ${(err as Error).message}`, 'bad');
+        }
+      },
     });
     return () => controller.abort();
-  }, [applied, auth, mode]);
+  }, [applied, auth, mode, toast]);
 
   const applySearch = () => setApplied({ level, q, runId });
 
@@ -115,7 +120,7 @@ export function GlobalLogsView() {
         onSearchChange={setQ}
         liveActive={mode === 'live'}
         onToggleLive={() => setMode((m) => (m === 'live' ? 'history' : 'live'))}
-        onClear={() => setLiveLogs([])}
+        onClear={mode === 'live' ? () => setLiveLogs([]) : undefined}
         showRunId
         onOpenRun={openRunDrawer}
         downloadName="rustflow-global.log"

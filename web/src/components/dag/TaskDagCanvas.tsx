@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Background,
   Controls,
@@ -231,6 +231,20 @@ export function TaskDagCanvas({
   const { t } = useI18n();
   const [direction, setDirection] = useState<DagDirection>('LR');
   const [fullscreen, setFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [fullscreen]);
 
   const hasEdges = useMemo(
     () => taskRuns.some((tr) => Array.isArray(tr.upstream_task_run_ids) && tr.upstream_task_run_ids.length > 0),

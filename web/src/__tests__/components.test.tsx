@@ -9,7 +9,12 @@ import { AutomationBuilder, AUTOMATION_PRESETS } from '../components/forms/Autom
 import { AuthModal } from '../components/GlobalModals';
 import { CommandPalette } from '../components/CommandPalette';
 import { ArtifactCard } from '../components/artifacts/ArtifactCard';
+import { Modal } from '../components/ui/Primitives';
 import { FlowRunsView } from '../views/FlowRunsView';
+import { VariablesView } from '../views/VariablesView';
+import { BlocksView } from '../views/BlocksView';
+import { AccessView } from '../views/AccessView';
+import { SchemaParamForm } from '../components/forms/SchemaParamForm';
 import type { ActionSpec, Artifact, PullStep, TriggerSpec } from '../types/api';
 
 function withProviders(ui: React.ReactNode) {
@@ -23,13 +28,33 @@ function withProviders(ui: React.ReactNode) {
   );
 }
 
+function pendingSseResponse(signal?: AbortSignal | null): Promise<Response> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<Response>((_resolve, reject) => {
+    signal?.addEventListener(
+      'abort',
+      () => reject(new DOMException('Aborted', 'AbortError')),
+      { once: true }
+    );
+  });
+}
+
 function mockJsonFetch(routes: Record<string, unknown>) {
-  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const signal = init?.signal;
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
     if (url.includes('/events/stream')) {
-      return new Response(new ReadableStream({ start() {} }), {
+      return pendingSseResponse(signal);
+    }
+    if (url.includes('/api/v1/events?')) {
+      return new Response(JSON.stringify({ events: [] }), {
         status: 200,
-        headers: { 'content-type': 'text/event-stream' },
+        headers: { 'content-type': 'application/json' },
       });
     }
     for (const [pattern, body] of Object.entries(routes)) {
@@ -235,6 +260,329 @@ describe('WebUI interactive components', () => {
       expect(calls.some((u) => u.includes('/api/v1/flow-runs/run-1/cancel'))).toBe(true);
     });
 
+    fetchSpy.mockRestore();
+  });
+
+  it('VariablesView preserves unrevealed secret value and string type on metadata-only edit', async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) {
+        return pendingSseResponse(init?.signal);
+      }
+      if (url.includes('/api/v1/events?')) {
+        return new Response(JSON.stringify({ events: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (init?.method === 'POST' && url.endsWith('/api/v1/variables')) {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        sentBodies.push(body);
+        return new Response(JSON.stringify({ variable: { ...body, created_at: '', updated_at: '' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/variables/my_secret')) {
+        return new Response(
+          JSON.stringify({
+            variable: { key: 'my_secret', value: 'top-secret', is_secret: true, description: 'old', created_at: '', updated_at: '' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v1/variables')) {
+        return new Response(
+          JSON.stringify({
+            variables: [
+              { key: 'my_secret', value: '********', is_secret: true, description: 'old', created_at: '', updated_at: '' },
+              { key: 'str_num', value: '123', is_secret: false, description: 'old-num', created_at: '', updated_at: '' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+
+    withProviders(<VariablesView />);
+    await screen.findByText('my_secret');
+
+    const rows = screen.getAllByRole('row');
+    const secretRowButtons = rows[1].querySelectorAll('button');
+    fireEvent.click(secretRowButtons[2]); // Edit button (reveal, copy, edit, delete)
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(sentBodies[0].value).toBe('top-secret');
+
+    const strRowButtons = rows[2].querySelectorAll('button');
+    fireEvent.click(strRowButtons[1]); // Edit button (copy, edit, delete)
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(sentBodies).toHaveLength(2));
+    expect(sentBodies[1].value).toBe('123');
+    fetchSpy.mockRestore();
+  });
+
+  it('BlocksView eagerly loads decrypted data on edit and renders enum select & JSON textarea', async () => {
+    let resolveGetBlock!: (res: Response) => void;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) {
+        return pendingSseResponse(init?.signal);
+      }
+      if (url.includes('/api/v1/events?')) {
+        return new Response(JSON.stringify({ events: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/block-types')) {
+        return new Response(
+          JSON.stringify({
+            block_types: [
+              {
+                slug: 'custom-conn',
+                display_name: 'Custom Conn',
+                description: 'test',
+                secret_fields: ['token'],
+                schema: {
+                  type: 'object',
+                  required: ['mode'],
+                  properties: {
+                    mode: { type: 'string', enum: ['a', 'b'], default: 'a' },
+                    token: { type: 'string' },
+                    opts: { type: 'object' },
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v1/blocks/custom-conn/main') && (!init?.method || init.method === 'GET')) {
+        return new Promise<Response>((resolve) => {
+          resolveGetBlock = resolve;
+        });
+      }
+      if (url.includes('/api/v1/blocks')) {
+        return new Response(
+          JSON.stringify({
+            blocks: [
+              {
+                id: 'b1',
+                block_type_slug: 'custom-conn',
+                name: 'main',
+                description: 'd',
+                data: { mode: 'b', token: '********', opts: { k: 1 } },
+                created_at: '',
+                updated_at: '',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+
+    withProviders(<BlocksView />);
+    await screen.findByText('main');
+    const row = screen.getAllByRole('row')[1];
+    fireEvent.click(row.querySelectorAll('button')[1]); // edit
+
+    // Save button disabled until decrypted block loads
+    const loadingBtn = await screen.findByRole('button', { name: 'Loading…' });
+    expect(loadingBtn).toBeDisabled();
+
+    resolveGetBlock(
+      new Response(
+        JSON.stringify({
+          block: {
+            id: 'b1',
+            block_type_slug: 'custom-conn',
+            name: 'main',
+            description: 'd',
+            data: { mode: 'b', token: 'real-tok', opts: { k: 1 } },
+            created_at: '',
+            updated_at: '',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+
+    const saveBtn = await screen.findByRole('button', { name: 'Save' });
+    await waitFor(() => expect(saveBtn).not.toBeDisabled());
+    expect((screen.getByLabelText('token') as HTMLInputElement).value).toBe('real-tok');
+    expect((screen.getByLabelText('mode') as HTMLSelectElement).value).toBe('"b"');
+    expect((screen.getByLabelText('opts') as HTMLTextAreaElement).value).toContain('"k": 1');
+    fetchSpy.mockRestore();
+  });
+
+  it('AccessView defers api-keys invalidation until one-time modal closes', async () => {
+    let keyListCalls = 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) {
+        return pendingSseResponse(init?.signal);
+      }
+      if (url.includes('/api/v1/events?')) {
+        return new Response(JSON.stringify({ events: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/auth/keys') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            api_key: 'rf_once_secret',
+            record: { id: 'k1', name: 'ci', key_prefix: 'rf_once', role: 'operator', workspace: 'default', revoked: false, created_at: '' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v1/auth/keys')) {
+        keyListCalls += 1;
+        return new Response(JSON.stringify({ api_keys: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/auth/whoami')) {
+        return new Response(JSON.stringify({ principal: { actor: 'admin', role: 'admin', workspace: 'default', is_anonymous: false } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/workspaces')) {
+        return new Response(JSON.stringify({ workspaces: [{ name: 'default', description: '', updated_at: null }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/audit-logs')) {
+        return new Response(JSON.stringify({ audit_logs: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+
+    withProviders(<AccessView />);
+    await waitFor(() => expect(keyListCalls).toBe(1));
+    fireEvent.click(screen.getByRole('button', { name: /Create API Key/i }));
+    fireEvent.change(screen.getByRole('dialog').querySelector('input')!, { target: { value: 'ci' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    await screen.findByText('rf_once_secret');
+    expect(keyListCalls).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(keyListCalls).toBe(2));
+    fetchSpy.mockRestore();
+  });
+
+  it('AuthModal downgrades empty bearer to none and scrubs stale credentials', () => {
+    const fetchSpy = mockJsonFetch({});
+    localStorage.setItem(
+      'rf_auth_config',
+      JSON.stringify({ mode: 'basic', apiKey: 'stale-key', username: 'bob', password: 'pw', workspace: '' })
+    );
+    function Opener() {
+      const { setAuthModalOpen, auth } = useWorkbench();
+      return (
+        <>
+          <button type="button" onClick={() => setAuthModalOpen(true)}>open-auth</button>
+          <span data-testid="auth-mode">{auth.mode}</span>
+          <AuthModal />
+        </>
+      );
+    }
+    withProviders(<Opener />);
+    fireEvent.click(screen.getByText('open-auth'));
+    fireEvent.click(screen.getByRole('button', { name: 'API Key (Bearer)' }));
+    fireEvent.change(screen.getByLabelText(/API Key/i), { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Reconnect' }));
+
+    expect(screen.getByTestId('auth-mode')).toHaveTextContent('none');
+    const saved = JSON.parse(localStorage.getItem('rf_auth_config') || '{}');
+    expect(saved).toEqual({ mode: 'none', apiKey: '', username: '', password: '', workspace: '' });
+    fetchSpy.mockRestore();
+  });
+
+  it('SchemaParamForm keeps required enum unselected placeholder and validates object JSON live', () => {
+    const fetchSpy = mockJsonFetch({});
+    let latestErrs: string[] = [];
+    function Harness() {
+      const [val, setVal] = React.useState<Record<string, unknown>>({});
+      return (
+        <SchemaParamForm
+          schema={{
+            type: 'object',
+            required: ['env'],
+            properties: {
+              env: { type: 'string', enum: ['dev', 'prod'] },
+              cfg: { type: 'object' },
+            },
+          }}
+          value={val}
+          onChange={setVal}
+          onErrorsChange={(errs) => {
+            latestErrs = errs;
+          }}
+        />
+      );
+    }
+    withProviders(<Harness />);
+    expect((screen.getByLabelText('env') as HTMLSelectElement).value).toBe('');
+    fireEvent.change(screen.getByLabelText('cfg'), { target: { value: '{broken' } });
+    expect(latestErrs.some((e) => e.includes('cfg'))).toBe(true);
+    fetchSpy.mockRestore();
+  });
+
+  it('AutomationBuilder picks lowest unused X-Custom-N header and syncs external preset in JSON mode', () => {
+    const fetchSpy = mockJsonFetch({});
+    let lastErr = '';
+    function Harness() {
+      const [trigger, setTrigger] = React.useState<TriggerSpec>(AUTOMATION_PRESETS.reactive_failure.trigger);
+      const [actions, setActions] = React.useState<ActionSpec[]>([
+        { kind: 'webhook', url: 'https://example.com', headers: { 'X-Custom-2': 'two' } },
+      ]);
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setTrigger(AUTOMATION_PRESETS.proactive_sla.trigger);
+              setActions(AUTOMATION_PRESETS.proactive_sla.actions);
+            }}
+          >
+            apply-sla
+          </button>
+          <AutomationBuilder
+            trigger={trigger}
+            actions={actions}
+            deployments={[]}
+            onChangeTrigger={setTrigger}
+            onChangeActions={setActions}
+            onErrorChange={(e) => {
+              lastErr = e;
+            }}
+          />
+        </>
+      );
+    }
+    withProviders(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: /Add Header/i }));
+    expect(screen.getByDisplayValue('X-Custom-1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Raw JSON' }));
+    const textareas = screen.getAllByRole('textbox');
+    fireEvent.change(textareas[0], { target: { value: '{bad' } });
+    expect(lastErr).not.toBe('');
+
+    fireEvent.click(screen.getByText('apply-sla'));
+    expect(textareas[0]).toHaveValue(JSON.stringify(AUTOMATION_PRESETS.proactive_sla.trigger, null, 2));
+    expect(lastErr).toBe('');
+    fetchSpy.mockRestore();
+  });
+
+  it('Modal Escape prevents underlying drawer close via capture-phase preventDefault', () => {
+    const fetchSpy = mockJsonFetch({});
+    const onCloseModal = vi.fn();
+    withProviders(
+      <Modal open title="Top Modal" onClose={onCloseModal}>
+        body
+      </Modal>
+    );
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    window.dispatchEvent(ev);
+    expect(onCloseModal).toHaveBeenCalledTimes(1);
+    expect(ev.defaultPrevented).toBe(true);
     fetchSpy.mockRestore();
   });
 });

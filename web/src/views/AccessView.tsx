@@ -63,10 +63,14 @@ export function AccessView() {
     onSuccess: (res) => {
       setKeyOpen(false);
       setCreatedKey({ apiKey: res.api_key, role: res.record.role, workspace: res.record.workspace });
-      queryClient.invalidateQueries({ queryKey: ['api-keys'] });
     },
     onError: (err) => toast((err as Error).message, 'bad'),
   });
+
+  const closeCreatedKeyModal = () => {
+    setCreatedKey(null);
+    queryClient.invalidateQueries({ queryKey: ['api-keys'] });
+  };
 
   const revokeKeyMut = useMutation({
     mutationFn: (id: string) => api.revokeApiKey(id),
@@ -424,11 +428,11 @@ export function AccessView() {
       <Modal
         open={Boolean(createdKey)}
         title={t('access.keyOnceTitle')}
-        onClose={() => setCreatedKey(null)}
+        onClose={closeCreatedKeyModal}
         footer={
           <>
             {createdKey && <CopyButton text={createdKey.apiKey} />}
-            <button type="button" className="rf-btn rf-btn-primary" onClick={() => setCreatedKey(null)}>
+            <button type="button" className="rf-btn rf-btn-primary" onClick={closeCreatedKeyModal}>
               {t('btn.done')}
             </button>
           </>

@@ -34,9 +34,11 @@ export function AutomationsView() {
   const [enabled, setEnabled] = useState(true);
   const [trigger, setTrigger] = useState<TriggerSpec>(AUTOMATION_PRESETS.reactive_failure.trigger);
   const [actions, setActions] = useState<ActionSpec[]>(AUTOMATION_PRESETS.reactive_failure.actions);
+  const [builderErr, setBuilderErr] = useState('');
 
   const openModal = (auto: Automation | null) => {
     setEditing(auto);
+    setBuilderErr('');
     if (auto) {
       setName(auto.name);
       setEnabled(auto.enabled);
@@ -189,7 +191,7 @@ export function AutomationsView() {
             <button
               type="button"
               className="rf-btn rf-btn-primary"
-              disabled={saveMut.isPending || !name.trim()}
+              disabled={saveMut.isPending || !name.trim() || Boolean(builderErr)}
               onClick={() => saveMut.mutate()}
             >
               {t('btn.save')}
@@ -234,6 +236,7 @@ export function AutomationsView() {
             deployments={deps}
             onChangeTrigger={setTrigger}
             onChangeActions={setActions}
+            onErrorChange={setBuilderErr}
           />
         </div>
       </Modal>

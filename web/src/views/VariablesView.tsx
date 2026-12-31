@@ -26,12 +26,14 @@ export function VariablesView() {
   const [valInput, setValInput] = useState('');
   const [descInput, setDescInput] = useState('');
   const [isSecret, setIsSecret] = useState(false);
+  const [valDirty, setValDirty] = useState(false);
 
   const openModal = (v: Variable | null) => {
     setEditing(v);
     setKeyInput(v?.key ?? '');
     setDescInput(v?.description ?? '');
     setIsSecret(v?.is_secret ?? false);
+    setValDirty(false);
     if (!v) {
       setValInput('');
     } else if (v.is_secret) {
@@ -60,12 +62,24 @@ export function VariablesView() {
   };
 
   const saveMut = useMutation({
-    mutationFn: () => {
-      let parsed: unknown = valInput;
-      try {
-        parsed = JSON.parse(valInput);
-      } catch {
-        parsed = valInput;
+    mutationFn: async () => {
+      let parsed: unknown;
+      if (editing && editing.is_secret && !valDirty && valInput === '') {
+        if (revealed[editing.key] !== undefined) {
+          parsed = revealed[editing.key];
+        } else {
+          const existing = await api.getVariable(editing.key);
+          parsed = existing.variable.value;
+        }
+      } else if (editing && !editing.is_secret && !valDirty) {
+        // Preserve original value type (e.g. string "123") when only metadata changed.
+        parsed = editing.value;
+      } else {
+        try {
+          parsed = JSON.parse(valInput);
+        } catch {
+          parsed = valInput;
+        }
       }
       return api.upsertVariable({
         key: keyInput.trim(),
@@ -219,10 +233,14 @@ export function VariablesView() {
             <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('col.value')}</label>
             <textarea
               rows={4}
+              aria-label={t('col.value')}
               className="rf-input font-mono-code text-[12px]"
               value={valInput}
               placeholder={editing?.is_secret ? t('vars.overwriteHint') : 'value or {"k":"v"}'}
-              onChange={(e) => setValInput(e.target.value)}
+              onChange={(e) => {
+                setValInput(e.target.value);
+                setValDirty(true);
+              }}
             />
           </div>
           <div>

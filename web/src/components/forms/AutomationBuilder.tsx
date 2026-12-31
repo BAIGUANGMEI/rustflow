@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { ActionSpec, Deployment, TriggerSpec } from '../../types/api';
 import { useI18n } from '../../i18n';
@@ -77,26 +77,36 @@ export function AutomationBuilder({
   deployments,
   onChangeTrigger,
   onChangeActions,
+  onErrorChange,
 }: {
   trigger: TriggerSpec;
   actions: ActionSpec[];
   deployments: Deployment[];
   onChangeTrigger: (next: TriggerSpec) => void;
   onChangeActions: (next: ActionSpec[]) => void;
+  onErrorChange?: (err: string) => void;
 }) {
   const { t } = useI18n();
   const [mode, setMode] = useState<'visual' | 'json'>('visual');
   const [rawTrigger, setRawTrigger] = useState(() => JSON.stringify(trigger, null, 2));
   const [rawActions, setRawActions] = useState(() => JSON.stringify(actions, null, 2));
   const [jsonErr, setJsonErr] = useState('');
+  const skipNextSync = useRef(false);
 
   useEffect(() => {
-    if (mode === 'visual') {
-      setRawTrigger(JSON.stringify(trigger, null, 2));
-      setRawActions(JSON.stringify(actions, null, 2));
-      setJsonErr('');
+    if (skipNextSync.current) {
+      skipNextSync.current = false;
+      return;
     }
+    setRawTrigger(JSON.stringify(trigger, null, 2));
+    setRawActions(JSON.stringify(actions, null, 2));
+    setJsonErr('');
   }, [actions, mode, trigger]);
+
+  useEffect(() => {
+    onErrorChange?.(jsonErr);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jsonErr]);
 
   const win = decomposeMs(trigger.within_ms || 60_000);
 
@@ -137,6 +147,7 @@ export function AutomationBuilder({
         return;
       }
       setJsonErr('');
+      skipNextSync.current = true;
       onChangeTrigger(tp);
       onChangeActions(ap);
     } catch {
@@ -448,12 +459,15 @@ export function AutomationBuilder({
                         <button
                           type="button"
                           className="rf-btn rf-btn-ghost rf-btn-xs self-start"
-                          onClick={() =>
+                          onClick={() => {
+                            const existing = act.headers ?? {};
+                            let n = 1;
+                            while (`X-Custom-${n}` in existing) n += 1;
                             updateAction(idx, {
                               ...act,
-                              headers: { ...(act.headers ?? {}), [`X-Custom-${Object.keys(act.headers ?? {}).length + 1}`]: '' },
-                            })
-                          }
+                              headers: { ...existing, [`X-Custom-${n}`]: '' },
+                            });
+                          }}
                         >
                           <Plus className="h-3 w-3" />
                           <span>{t('btn.addHeader')}</span>

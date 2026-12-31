@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Folder, GitBranch, Globe, HardDriveDownload, Plus, Trash2 } from 'lucide-react';
 import type { BlockDocument, PullStep } from '../../types/api';
 import { useI18n } from '../../i18n';
@@ -33,23 +33,33 @@ function stepMeta(kind: PullStep['kind'], t: (k: 'pull.gitClone' | 'pull.s3Pull'
 export function PullStepsBuilder({
   steps,
   onChange,
+  onErrorChange,
   blocks = [],
 }: {
   steps: PullStep[];
   onChange: (next: PullStep[]) => void;
+  onErrorChange?: (err: string) => void;
   blocks?: BlockDocument[];
 }) {
   const { t } = useI18n();
   const [mode, setMode] = useState<'visual' | 'json'>('visual');
   const [rawJson, setRawJson] = useState(() => JSON.stringify(steps, null, 2));
   const [jsonErr, setJsonErr] = useState('');
+  const skipNextSync = useRef(false);
 
   useEffect(() => {
-    if (mode === 'visual') {
-      setRawJson(JSON.stringify(steps, null, 2));
-      setJsonErr('');
+    if (skipNextSync.current) {
+      skipNextSync.current = false;
+      return;
     }
+    setRawJson(JSON.stringify(steps, null, 2));
+    setJsonErr('');
   }, [mode, steps]);
+
+  useEffect(() => {
+    onErrorChange?.(jsonErr);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jsonErr]);
 
   const blockNames = blocks.map((b) => `${b.block_type_slug}/${b.name}`);
 
@@ -83,6 +93,7 @@ export function PullStepsBuilder({
         return;
       }
       setJsonErr('');
+      skipNextSync.current = true;
       onChange(parsed as PullStep[]);
     } catch {
       setJsonErr(t('label.invalidJson'));

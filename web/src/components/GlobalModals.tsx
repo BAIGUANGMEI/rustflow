@@ -16,11 +16,16 @@ export function AuthModal() {
   }, [auth, authModalOpen]);
 
   const handleSave = () => {
+    const trimmedKey = draft.apiKey.trim();
+    const trimmedUser = draft.username.trim();
+    const hasBearer = draft.mode === 'bearer' && Boolean(trimmedKey);
+    const hasBasic = draft.mode === 'basic' && Boolean(trimmedUser || draft.password);
+    const mode: AuthConfig['mode'] = hasBearer ? 'bearer' : hasBasic ? 'basic' : 'none';
     setAuth({
-      mode: draft.mode,
-      apiKey: draft.apiKey.trim(),
-      username: draft.username.trim(),
-      password: draft.password,
+      mode,
+      apiKey: mode === 'bearer' ? trimmedKey : '',
+      username: mode === 'basic' ? trimmedUser : '',
+      password: mode === 'basic' ? draft.password : '',
       workspace: draft.workspace.trim(),
     });
     toast(t('label.saved'), 'ok');

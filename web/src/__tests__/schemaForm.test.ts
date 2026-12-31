@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { resolveSchemaProp, validateParamsAgainstSchema } from '../lib/schemaForm';
+import {
+  resolveSchemaProp,
+  seedParamsFromSchema,
+  validateParamsAgainstSchema,
+} from '../lib/schemaForm';
 
 describe('schemaForm', () => {
   it('resolves nullable anyOf and enum metadata', () => {
@@ -13,6 +17,41 @@ describe('schemaForm', () => {
     expect(resolved.minimum).toBe(1);
     expect(resolved.maximum).toBe(10);
     expect(resolved.defaultValue).toBe(3);
+  });
+
+  it('resolves $ref, guards cycles, handles untyped & multi-branch anyOf, and seeds defaults', () => {
+    const schema = {
+      type: 'object',
+      $defs: {
+        Mode: { type: 'string', enum: ['fast', 'safe'], default: 'fast', description: 'mode desc' },
+        Node: { $ref: '#/$defs/Node' },
+      },
+      properties: {
+        mode: { $ref: '#/$defs/Mode', default: 'safe' },
+        dynamic: { anyOf: [{ type: 'string' }, { type: 'integer' }, { type: 'null' }] },
+        anything: {},
+        cyclic: { $ref: '#/$defs/Node' },
+        retries: { type: 'integer', default: 2 },
+      },
+      required: ['mode'],
+    };
+
+    const modeInfo = resolveSchemaProp(schema.properties.mode, schema);
+    expect(modeInfo.type).toBe('string');
+    expect(modeInfo.enumValues).toEqual(['fast', 'safe']);
+    expect(modeInfo.defaultValue).toBe('safe');
+    expect(modeInfo.description).toBe('mode desc');
+
+    const dynInfo = resolveSchemaProp(schema.properties.dynamic, schema);
+    expect(dynInfo.type).toBe('any');
+    expect(dynInfo.nullable).toBe(true);
+
+    expect(resolveSchemaProp(schema.properties.anything, schema).type).toBe('any');
+    expect(resolveSchemaProp(schema.properties.cyclic, schema).type).toBe('any');
+
+    expect(seedParamsFromSchema(schema)).toEqual({ mode: 'safe', retries: 2 });
+    expect(validateParamsAgainstSchema(schema, { mode: 'fast', dynamic: 42, anything: { a: 1 } })).toEqual([]);
+    expect(validateParamsAgainstSchema(schema, { mode: 'bad' }).some((e) => e.includes('mode'))).toBe(true);
   });
 
   it('validates required fields, types, enums, nullability, and numeric bounds', () => {

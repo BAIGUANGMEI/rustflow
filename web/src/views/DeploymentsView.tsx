@@ -14,18 +14,22 @@ import type { CollisionStrategy, Deployment, PullStep, Schedule, WorkQueue } fro
 import { EmptyState, IdChip, Modal, SwitchToggle } from '../components/ui/Primitives';
 import { SchemaParamForm } from '../components/forms/SchemaParamForm';
 import { PullStepsBuilder } from '../components/forms/PullStepsBuilder';
+import { seedParamsFromSchema } from '../lib/schemaForm';
 
 interface ScheduleDraft {
   kind: 'cron' | 'interval' | 'rrule';
   value: string;
   timezone: string;
+  anchor_time?: string | null;
 }
 
 function toScheduleDrafts(dep: Deployment | null): ScheduleDraft[] {
   if (!dep) return [];
   return effectiveSchedules(dep).map((s) => {
     if (s.kind === 'cron') return { kind: 'cron', value: s.expression, timezone: s.timezone || 'UTC' };
-    if (s.kind === 'interval') return { kind: 'interval', value: String(s.seconds), timezone: 'UTC' };
+    if (s.kind === 'interval') {
+      return { kind: 'interval', value: String(s.seconds), timezone: 'UTC', anchor_time: s.anchor_time ?? null };
+    }
     return { kind: 'rrule', value: s.rrule, timezone: s.timezone || 'UTC' };
   });
 }
@@ -39,7 +43,7 @@ function toSchedules(drafts: ScheduleDraft[]): Schedule[] {
     else if (d.kind === 'interval') {
       const secs = Number(v);
       if (Number.isFinite(secs) && secs > 0) {
-        out.push({ kind: 'interval', seconds: Math.round(secs), anchor_time: null });
+        out.push({ kind: 'interval', seconds: Math.round(secs), anchor_time: d.anchor_time ?? null });
       }
     } else {
       out.push({ kind: 'rrule', rrule: v, timezone: d.timezone.trim() || 'UTC' });
@@ -96,6 +100,7 @@ export function DeploymentsView() {
   const [dSchedules, setDSchedules] = useState<ScheduleDraft[]>([]);
   const [dParamsRaw, setDParamsRaw] = useState('{}');
   const [dPullSteps, setDPullSteps] = useState<PullStep[]>([]);
+  const [dPullStepsErr, setDPullStepsErr] = useState('');
   const [dPaused, setDPaused] = useState(false);
   const [previewOcc, setPreviewOcc] = useState<string[]>([]);
   const [previewErr, setPreviewErr] = useState('');
@@ -133,6 +138,7 @@ export function DeploymentsView() {
     setDSchedules(toScheduleDrafts(dep));
     setDParamsRaw(JSON.stringify(dep?.parameters ?? {}, null, 2));
     setDPullSteps(dep?.pull_steps ?? []);
+    setDPullStepsErr('');
     setDPaused(dep?.paused ?? false);
     setPreviewOcc([]);
     setPreviewErr('');
@@ -405,7 +411,10 @@ export function DeploymentsView() {
                             onClick={() => {
                               setTriggerDep(dep);
                               setTrigName('');
-                              setTrigParams({ ...(dep.parameters ?? {}) });
+                              setTrigParams({
+                                ...seedParamsFromSchema(dep.parameter_schema),
+                                ...(dep.parameters ?? {}),
+                              });
                               setTrigErrors([]);
                             }}
                           >
@@ -535,7 +544,7 @@ export function DeploymentsView() {
             <button
               type="button"
               className="rf-btn rf-btn-primary"
-              disabled={saveDepMut.isPending || !dName.trim() || !dFlowId}
+              disabled={saveDepMut.isPending || !dName.trim() || !dFlowId || Boolean(dPullStepsErr)}
               onClick={() => saveDepMut.mutate()}
             >
               {t('btn.save')}
@@ -732,6 +741,7 @@ export function DeploymentsView() {
             <PullStepsBuilder
               steps={dPullSteps}
               onChange={setDPullSteps}
+              onErrorChange={setDPullStepsErr}
               blocks={blocksQ.data?.blocks ?? []}
             />
           </div>

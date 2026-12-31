@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Blocks, Eye, EyeOff, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatIsoShort } from '../lib/format';
-import { resolveSchemaProp } from '../lib/schemaForm';
+import { resolveSchemaProp, seedParamsFromSchema } from '../lib/schemaForm';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { BlockDocument } from '../types/api';
@@ -31,22 +31,70 @@ export function BlocksView() {
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
   const [formData, setFormData] = useState<Record<string, unknown>>({});
+  const [loadingEdit, setLoadingEdit] = useState(false);
+  const [jsonTexts, setJsonTexts] = useState<Record<string, string>>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const editReqSeq = useRef(0);
+
+  const seedJsonTexts = (data: Record<string, unknown>, schema?: Record<string, unknown> | null) => {
+    const schemaProps = (schema?.properties ?? {}) as Record<string, unknown>;
+    const texts: Record<string, string> = {};
+    for (const [k, spec] of Object.entries(schemaProps)) {
+      const info = resolveSchemaProp(spec, schema);
+      if (info.type === 'object' || info.type === 'array' || info.type === 'any') {
+        const val = data[k] !== undefined ? data[k] : info.defaultValue;
+        texts[k] = val !== undefined ? JSON.stringify(val, null, 2) : '';
+      }
+    }
+    setJsonTexts(texts);
+    setFieldErrors({});
+  };
 
   const openModal = (typeSlug?: string, doc?: BlockDocument) => {
     const chosen = doc?.block_type_slug || typeSlug || blockTypes[0]?.slug || 'secret-credential';
+    const btSchema = blockTypes.find((bt) => bt.slug === chosen)?.schema;
+    const reqId = ++editReqSeq.current;
     setEditing(doc ?? null);
     setSlug(chosen);
     setName(doc?.name ?? '');
     setDesc(doc?.description ?? '');
+    setFieldErrors({});
     if (doc) {
-      const seed = revealed[`${doc.block_type_slug}/${doc.name}`] ?? doc.data ?? {};
-      const clean: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(seed)) {
-        if (v !== '********') clean[k] = v;
+      const cached = revealed[`${doc.block_type_slug}/${doc.name}`];
+      if (cached) {
+        setFormData({ ...cached });
+        seedJsonTexts(cached, btSchema);
+        setLoadingEdit(false);
+      } else {
+        const clean: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(doc.data ?? {})) {
+          if (v !== '********') clean[k] = v;
+        }
+        setFormData(clean);
+        seedJsonTexts(clean, btSchema);
+        setLoadingEdit(true);
+        void api
+          .getBlock(doc.block_type_slug, doc.name)
+          .then((res) => {
+            if (editReqSeq.current !== reqId) return;
+            const full = res.block.data ?? {};
+            setRevealed((prev) => ({ ...prev, [`${doc.block_type_slug}/${doc.name}`]: full }));
+            setFormData({ ...full });
+            seedJsonTexts(full, btSchema);
+            setLoadingEdit(false);
+          })
+          .catch((err) => {
+            if (editReqSeq.current !== reqId) return;
+            setLoadingEdit(false);
+            toast((err as Error).message, 'bad');
+            setModalOpen(false);
+          });
       }
-      setFormData(clean);
     } else {
-      setFormData({});
+      const seeded = seedParamsFromSchema(btSchema);
+      setFormData(seeded);
+      seedJsonTexts(seeded, btSchema);
+      setLoadingEdit(false);
     }
     setModalOpen(true);
   };
@@ -248,10 +296,10 @@ export function BlocksView() {
             <button
               type="button"
               className="rf-btn rf-btn-primary"
-              disabled={saveMut.isPending || !name.trim()}
+              disabled={saveMut.isPending || loadingEdit || !name.trim() || Object.keys(fieldErrors).length > 0}
               onClick={() => saveMut.mutate()}
             >
-              {t('btn.save')}
+              {loadingEdit ? t('label.loading') : t('btn.save')}
             </button>
           </>
         }
@@ -264,8 +312,12 @@ export function BlocksView() {
               value={slug}
               disabled={Boolean(editing)}
               onChange={(e) => {
-                setSlug(e.target.value);
-                setFormData({});
+                const nextSlug = e.target.value;
+                const nextSchema = blockTypes.find((bt) => bt.slug === nextSlug)?.schema;
+                const seeded = seedParamsFromSchema(nextSchema);
+                setSlug(nextSlug);
+                setFormData(seeded);
+                seedJsonTexts(seeded, nextSchema);
               }}
             >
               {blockTypes.map((bt) => (
@@ -291,10 +343,50 @@ export function BlocksView() {
           </div>
 
           {Object.entries(props).map(([k, spec]) => {
-            const info = resolveSchemaProp(spec);
+            const info = resolveSchemaProp(spec, activeType?.schema);
             const isSec = secretFields.has(k);
             const req = required.has(k);
             const val = formData[k] !== undefined ? formData[k] : (info.defaultValue ?? '');
+            if (info.enumValues) {
+              const serialized = formData[k] !== undefined ? JSON.stringify(formData[k]) : info.defaultValue !== undefined ? JSON.stringify(info.defaultValue) : '';
+              const valid = info.enumValues.some((ev) => JSON.stringify(ev) === serialized);
+              return (
+                <div key={k}>
+                  <label className="mb-1 flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                    <span>{k}{req ? <span className="text-[var(--bad)]"> *</span> : null}</span>
+                  </label>
+                  <select
+                    className="rf-select w-full"
+                    aria-label={k}
+                    value={valid ? serialized : ''}
+                    onChange={(e) => {
+                      if (e.target.value === '') {
+                        setFormData((d) => {
+                          const next = { ...d };
+                          delete next[k];
+                          return next;
+                        });
+                      } else {
+                        setFormData((d) => ({ ...d, [k]: JSON.parse(e.target.value) }));
+                      }
+                    }}
+                  >
+                    {req ? (
+                      <option value="" disabled>
+                        Select…
+                      </option>
+                    ) : (
+                      <option value="">—</option>
+                    )}
+                    {info.enumValues.map((ev) => (
+                      <option key={JSON.stringify(ev)} value={JSON.stringify(ev)}>
+                        {String(ev)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            }
             if (info.type === 'boolean') {
               return (
                 <label key={k} className="flex cursor-pointer items-center gap-2 text-[12px]">
@@ -306,6 +398,64 @@ export function BlocksView() {
                   />
                   <span>{k}{req ? ' *' : ''}</span>
                 </label>
+              );
+            }
+            if (info.type === 'object' || info.type === 'array' || info.type === 'any') {
+              const rawText =
+                jsonTexts[k] !== undefined
+                  ? jsonTexts[k]
+                  : val !== '' && val !== undefined
+                    ? JSON.stringify(val, null, 2)
+                    : '';
+              return (
+                <div key={k} className="sm:col-span-2">
+                  <label className="mb-1 flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                    <span>{k} ({info.type === 'any' ? 'json' : info.type}){req ? <span className="text-[var(--bad)]"> *</span> : null}</span>
+                    {isSec && (
+                      <span className="rounded bg-[var(--warn-soft)] px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-[var(--warn)]">
+                        {t('label.secret')}
+                      </span>
+                    )}
+                  </label>
+                  <textarea
+                    rows={3}
+                    aria-label={k}
+                    className="rf-input font-mono-code text-[12px]"
+                    value={rawText}
+                    onChange={(e) => {
+                      const txt = e.target.value;
+                      setJsonTexts((prev) => ({ ...prev, [k]: txt }));
+                      const trimmed = txt.trim();
+                      if (!trimmed) {
+                        setFieldErrors((prev) => {
+                          const next = { ...prev };
+                          delete next[k];
+                          return next;
+                        });
+                        setFormData((d) => {
+                          const next = { ...d };
+                          delete next[k];
+                          return next;
+                        });
+                        return;
+                      }
+                      try {
+                        const parsed = JSON.parse(trimmed);
+                        setFieldErrors((prev) => {
+                          const next = { ...prev };
+                          delete next[k];
+                          return next;
+                        });
+                        setFormData((d) => ({ ...d, [k]: parsed }));
+                      } catch {
+                        setFieldErrors((prev) => ({ ...prev, [k]: `${k}: ${t('label.invalidJson')}` }));
+                      }
+                    }}
+                  />
+                  {fieldErrors[k] && (
+                    <div className="mt-1 text-[11px] text-[var(--bad)]">{fieldErrors[k]}</div>
+                  )}
+                </div>
               );
             }
             return (
@@ -321,6 +471,7 @@ export function BlocksView() {
                 <input
                   type={isSec ? 'password' : info.type === 'integer' || info.type === 'number' ? 'number' : 'text'}
                   className="rf-input font-mono-code"
+                  aria-label={k}
                   value={String(val ?? '')}
                   onChange={(e) =>
                     setFormData((d) => ({

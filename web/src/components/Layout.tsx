@@ -77,7 +77,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
   });
 
   const stats = statsQuery.data;
-  const authActive = auth.mode !== 'none' || Boolean(auth.workspace.trim());
+  const hasCreds =
+    (auth.mode === 'bearer' && Boolean(auth.apiKey.trim())) ||
+    (auth.mode === 'basic' && Boolean(auth.username.trim() || auth.password));
+  const authActive = hasCreds || Boolean(auth.workspace.trim());
 
   const sseMeta: Record<string, { color: string; bg: string; pulse?: boolean }> = {
     live: { color: 'var(--ok)', bg: 'var(--ok-soft)', pulse: true },

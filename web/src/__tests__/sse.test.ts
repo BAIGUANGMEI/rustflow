@@ -88,4 +88,38 @@ describe('streamSse', () => {
     expect(onError).toHaveBeenCalledWith(expect.any(Error), true);
     fetchSpy.mockRestore();
   });
+
+  it('suppresses onOpen, onMessage, and onError if aborted while fetch is resolving', async () => {
+    const controller = new AbortController();
+    let resolveFetch!: (res: Response) => void;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+    const onOpen = vi.fn();
+    const onMessage = vi.fn();
+    const onError = vi.fn();
+
+    const p = streamSse('/api/v1/events/stream', {
+      signal: controller.signal,
+      onOpen,
+      onMessage,
+      onError,
+    });
+    controller.abort();
+    resolveFetch(
+      new Response('data: {"late":true}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    );
+    await p;
+
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
 });
