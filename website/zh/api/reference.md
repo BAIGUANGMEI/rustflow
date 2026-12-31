@@ -47,6 +47,10 @@
 | `GET /api/v1/flow-runs/{id}/logs` | 路径参数 `id`，`?task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
 | `POST /api/v1/flow-runs/{id}/cancel` | 可选 `{ "reason": "..." }` | `200 { "flow_run": FlowRun }` |
 
+**重复注册流程**。在 v0.2.3 及更高版本中，按相同的 `namespace` 和 `name` 注册时，省略 `labels` 或通过 HTTP 传入 `null` 会保留已有标签和更新时间。新流程的标签默认为 `{}`。传入 JSON 对象会整体替换标签，传入 `{}` 会清空标签。工作台中留空即可保留标签。
+
+gRPC 客户端可省略 `UpsertFlow.labels_json` 或将其设为空字符串。非空的 `labels_json` 和 `CreateFlowRun.parameters_json` 必须编码为 JSON 对象。Rust SDK 可通过 `FlowOptions::with_labels` 指定替换值。请先升级所有服务端，再升级 SDK 和 Worker。旧客户端仍可能主动发送 `{}`。
+
 规范 `StateType` 值：`scheduled`、`pending`、`running`、`paused`、`awaiting_retry`、`awaiting_concurrency_slot`、`cancelling`、`completed`、`failed`、`crashed`、`cancelled`。
 
 ### Deployments
@@ -143,6 +147,6 @@
 grpcurl -plaintext \
   -import-path proto \
   -proto rustflow/v1/orchestration.proto \
-  -d '{"namespace":"analytics","name":"demo-flow","labels_json":"{}"}' \
+  -d '{"namespace":"analytics","name":"demo-flow"}' \
   127.0.0.1:4200 rustflow.v1.OrchestrationService/UpsertFlow
 ```

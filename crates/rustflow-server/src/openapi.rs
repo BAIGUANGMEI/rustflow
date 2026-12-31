@@ -515,7 +515,11 @@ fn build_paths(
                                 "properties": {
                                     "namespace": { "type": "string", "default": "default" },
                                     "name": { "type": "string" },
-                                    "labels": { "type": "object", "additionalProperties": true }
+                                    "labels": {
+                                        "type": ["object", "null"],
+                                        "additionalProperties": true,
+                                        "description": "Omit or send null to preserve labels. An object replaces all labels. Send {} to clear them."
+                                    }
                                 }
                             }
                         }

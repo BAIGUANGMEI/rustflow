@@ -57,6 +57,10 @@ Source of truth: [`crates/rustflow-server/src/http.rs`](../crates/rustflow-serve
 | `GET /api/v1/flow-runs/{id}/logs` | Path `id` (UUID), `?task_run_id&level&q&since&until&limit=200&offset=0` | `200 { "logs": LogEntry[] }` |
 | `POST /api/v1/flow-runs/{id}/cancel` | Optional `{ "reason": "..." }` | `200 { "flow_run": FlowRun }` |
 
+**Registering the same flow again.** Since v0.2.3, a request for the same `namespace` and `name` preserves labels and the update timestamp when you omit `labels` or send HTTP `null`. New flows default to `{}`. An object replaces the entire set of labels. Send `{}` to clear them. In the workbench, leave the labels field blank to keep its current value.
+
+gRPC callers may omit `UpsertFlow.labels_json` or send an empty string. Nonempty `labels_json` and `CreateFlowRun.parameters_json` must encode JSON objects. The Rust SDK uses `FlowOptions::with_labels` for explicit replacement. Upgrade all servers before SDKs and workers. Old clients can still send an explicit `{}`.
+
 Canonical `StateType` values (from `rustflow_core::StateType`):
 
 `scheduled`, `pending`, `running`, `paused`, `awaiting_retry`, `awaiting_concurrency_slot`, `cancelling`, `completed`, `failed`, `crashed`, `cancelled`.
@@ -281,7 +285,7 @@ Since gRPC reflection is not enabled by default, pass the `.proto` path explicit
 grpcurl -plaintext \
   -import-path proto \
   -proto rustflow/v1/orchestration.proto \
-  -d '{"namespace":"analytics","name":"demo-flow","labels_json":"{}"}' \
+  -d '{"namespace":"analytics","name":"demo-flow"}' \
   127.0.0.1:4200 rustflow.v1.OrchestrationService/UpsertFlow
 ```
 
