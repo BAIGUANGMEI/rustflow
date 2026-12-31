@@ -13,6 +13,7 @@ use rustflow_core::{
 use rustflow_proto::convert::{datetime_to_proto, proto_to_datetime};
 use rustflow_proto::v1;
 use rustflow_proto::v1::orchestration_service_server::OrchestrationService;
+use rustflow_storage::FlowRunCreation;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
@@ -232,11 +233,11 @@ impl OrchestrationService for OrchestrationGrpcService {
         };
         let parameters = parse_json_object(&req.parameters_json, "parameters_json")?;
 
-        let run = self
+        let outcome = self
             .coordinator
             .storage()
             .flow_runs()
-            .create_flow_run(CreateFlowRun {
+            .create_flow_run_with_outcome(CreateFlowRun {
                 flow_id,
                 deployment_id,
                 work_pool_id,
@@ -251,6 +252,10 @@ impl OrchestrationService for OrchestrationGrpcService {
             })
             .await
             .map_err(map_err_to_status)?;
+        let run = match outcome {
+            FlowRunCreation::Created(run) => run,
+            FlowRunCreation::Existing(run) => return Ok(Response::new(flow_run_to_proto(run))),
+        };
 
         if run.state_type == StateType::Scheduled
             && run.scheduled_start_time.is_none_or(|ts| ts <= now_utc())

@@ -793,3 +793,55 @@ async fn m4_graceful_shutdown_drains_open_sse_and_grpc_streams() {
         .await
         .expect("server failed to drain open SSE and gRPC streams during graceful shutdown");
 }
+
+#[tokio::test]
+async fn idempotent_create_emits_one_event_and_counts_one_run() {
+    let srv = M3TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("ns", "replay"))
+        .await
+        .unwrap();
+    let mut client = OrchestrationServiceClient::connect(srv.api_url())
+        .await
+        .unwrap();
+    let request = v1::CreateFlowRunRequest {
+        flow_id: flow.id.to_string(),
+        name: "retry".into(),
+        parameters_json: "{}".into(),
+        idempotency_key: Some("replayed-request".into()),
+        ..Default::default()
+    };
+    let first = client
+        .create_flow_run(request.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    // The server must return the existing run without re-emitting a lifecycle event.
+    let again = client.create_flow_run(request).await.unwrap().into_inner();
+    assert_eq!(first.id, again.id);
+    let events = srv
+        .storage
+        .events()
+        .list_events(
+            &rustflow_core::EventFilter {
+                resource_id: Some(first.id),
+                resource_kind: Some("flow_run".to_string()),
+                ..Default::default()
+            },
+            rustflow_core::Pagination::new(10, 0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name, "rustflow.flow-run.pending");
+    let (_, _, metrics) = srv.http_raw(Method::GET, "/metrics", None).await;
+    assert!(
+        metrics
+            .lines()
+            .any(|line| line == "rustflow_flow_runs_created_total 1")
+    );
+    drop(client);
+    srv.shutdown().await;
+}
