@@ -43,4 +43,45 @@ impl SignalHub {
             let _ = tx.send(signal);
         }
     }
+
+    /// Removes the channel entry when no receivers remain subscribed.
+    pub fn cleanup_if_unused(&self, flow_run_id: FlowRunId) {
+        let mut guard = self.channels.write().unwrap_or_else(|e| e.into_inner());
+        if guard
+            .get(&flow_run_id)
+            .is_some_and(|tx| tx.receiver_count() == 0)
+        {
+            guard.remove(&flow_run_id);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn channel_count(&self) -> usize {
+        self.channels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_if_unused_removes_entry_after_last_receiver_drops() {
+        let hub = SignalHub::new();
+        let id = FlowRunId::new();
+        let rx1 = hub.subscribe(id);
+        let rx2 = hub.subscribe(id);
+        assert_eq!(hub.channel_count(), 1);
+
+        drop(rx1);
+        hub.cleanup_if_unused(id);
+        assert_eq!(hub.channel_count(), 1);
+
+        drop(rx2);
+        hub.cleanup_if_unused(id);
+        assert_eq!(hub.channel_count(), 0);
+    }
 }

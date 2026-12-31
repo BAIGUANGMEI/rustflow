@@ -25,6 +25,7 @@ use crate::work_hub::WorkNotifyHub;
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
 const STREAM_PULL_FALLBACK_INTERVAL: Duration = Duration::from_millis(250);
+const MAX_WORK_CLAIM_LIMIT: u32 = 1_000;
 
 /// Tonic handler implementing all 5 RPCs of `rustflow.v1.WorkerService`.
 #[derive(Clone, Debug)]
@@ -223,7 +224,7 @@ impl WorkerService for WorkerGrpcService {
         let runs = self
             .storage
             .flow_runs()
-            .claim_pending_flow_runs(pool_id, req.limit.max(1), now_utc())
+            .claim_pending_flow_runs(pool_id, req.limit.clamp(1, MAX_WORK_CLAIM_LIMIT), now_utc())
             .await
             .map_err(map_err_to_status)?;
 
@@ -242,15 +243,13 @@ impl WorkerService for WorkerGrpcService {
     ) -> Result<Response<Self::StreamWorkStream>, Status> {
         let req = request.into_inner();
         let pool_id = parse_id(&req.work_pool_id, "work_pool_id")?;
-        let pool = self
+        let _pool = self
             .storage
             .work_pools()
             .get_work_pool(pool_id)
             .await
             .map_err(map_err_to_status)?;
-        let template_json =
-            serde_json::to_string(&pool.base_job_template).unwrap_or_else(|_| "{}".to_string());
-        let batch_limit = req.max_concurrent.max(1);
+        let batch_limit = req.max_concurrent.clamp(1, MAX_WORK_CLAIM_LIMIT);
 
         let notify = self.work_hub.notifier(pool_id);
         let storage = self.storage.clone();
@@ -266,14 +265,16 @@ impl WorkerService for WorkerGrpcService {
                 // Register notification waiter before checking paused state / claiming so wake-ups
                 // during DB queries are never missed.
                 let notified = notify.notified();
-                let is_paused = match storage.work_pools().get_work_pool(pool_id).await {
-                    Ok(p) => p.paused,
+                let pool = match storage.work_pools().get_work_pool(pool_id).await {
+                    Ok(p) => p,
                     Err(err) => {
                         let _ = tx.send(Err(map_err_to_status(err))).await;
                         break;
                     }
                 };
-                if !is_paused {
+                if !pool.paused {
+                    let template_json = serde_json::to_string(&pool.base_job_template)
+                        .unwrap_or_else(|_| "{}".to_string());
                     match storage
                         .flow_runs()
                         .claim_pending_flow_runs(pool_id, batch_limit, now_utc())

@@ -615,6 +615,7 @@ impl OrchestrationService for OrchestrationGrpcService {
         }
 
         let shutdown = self.shutdown.clone();
+        let signals = self.coordinator.signals().clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -633,6 +634,8 @@ impl OrchestrationService for OrchestrationGrpcService {
                     }
                 }
             }
+            drop(rx);
+            signals.cleanup_if_unused(flow_run_id);
         });
 
         Ok(Response::new(ReceiverStream::new(stream_rx)))

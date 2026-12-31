@@ -567,3 +567,182 @@ async fn rbac_basic_auth_dynamic_keys_workspaces_and_audit_logs() {
 
     srv.stop().await;
 }
+
+#[tokio::test]
+async fn grpc_enforces_db_only_api_keys_roles_and_workspace_scope() {
+    use rustflow_core::CreateApiKeyRecord;
+    use rustflow_server::auth::hash_api_key;
+    use tonic::{Code, Request};
+
+    let srv = M7TestServer::start(|s| s).await;
+
+    let op_raw = "rf_db_operator_team_a";
+    let viewer_raw = "rf_db_viewer_global";
+    srv.storage
+        .governance()
+        .create_api_key(CreateApiKeyRecord {
+            name: "db-op".to_string(),
+            key_prefix: "rf_db_op".to_string(),
+            key_hash: hash_api_key(op_raw),
+            role: Role::Operator,
+            workspace: "team-a".to_string(),
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    srv.storage
+        .governance()
+        .create_api_key(CreateApiKeyRecord {
+            name: "db-viewer".to_string(),
+            key_prefix: "rf_db_vi".to_string(),
+            key_hash: hash_api_key(viewer_raw),
+            role: Role::Viewer,
+            workspace: "*".to_string(),
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+
+    let ch = Endpoint::from_shared(srv.url())
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut orch = OrchestrationServiceClient::new(ch);
+
+    // 1. Missing credentials must NOT bypass auth even with zero static keys.
+    let err = orch
+        .list_flow_runs(v1::ListFlowRunsRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::Unauthenticated, "{err:?}");
+
+    // 2. Viewer DB key rejected on gRPC plane.
+    let mut req = Request::new(v1::ListFlowRunsRequest::default());
+    req.metadata_mut()
+        .insert("authorization", format!("Bearer {viewer_raw}").parse().unwrap());
+    let err = orch.list_flow_runs(req).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
+
+    // 3. Operator DB key scoped to team-a rejected on default workspace.
+    let mut req = Request::new(v1::ListFlowRunsRequest::default());
+    req.metadata_mut()
+        .insert("authorization", format!("Bearer {op_raw}").parse().unwrap());
+    req.metadata_mut()
+        .insert("x-rustflow-workspace", "default".parse().unwrap());
+    let err = orch.list_flow_runs(req).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
+
+    // 4. Operator DB key scoped to team-a succeeds on team-a workspace.
+    let mut req = Request::new(v1::ListFlowRunsRequest::default());
+    req.metadata_mut()
+        .insert("authorization", format!("Bearer {op_raw}").parse().unwrap());
+    req.metadata_mut()
+        .insert("x-rustflow-workspace", "team-a".parse().unwrap());
+    orch.list_flow_runs(req)
+        .await
+        .expect("scoped DB operator key succeeds on matching workspace");
+
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn stream_work_picks_up_updated_template_and_builtin_block_type_protected() {
+    use rustflow_core::{CreateFlowRun, UpsertWorkPool};
+    use rustflow_proto::v1::worker_service_client::WorkerServiceClient;
+
+    let srv = M7TestServer::start(|s| s).await;
+
+    // 1. Overwriting a built-in block type slug must fail with 400.
+    let (st, _) = srv
+        .http_req(
+            Method::POST,
+            "/api/v1/block-types",
+            None,
+            None,
+            Some(json!({
+                "slug": "secret-credential",
+                "display_name": "Hijacked",
+                "schema": { "type": "object", "properties": {} },
+                "secret_fields": []
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 2. stream_work must emit updated base_job_template without reconnect.
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m7", "template-refresh"))
+        .await
+        .unwrap();
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool {
+            name: "refresh-pool".to_string(),
+            pool_type: "process".to_string(),
+            base_job_template: json!({ "command": ["echo", "old"] }),
+            paused: false,
+        })
+        .await
+        .unwrap();
+
+    let ch = Endpoint::from_shared(srv.url())
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut worker = WorkerServiceClient::new(ch);
+    let mut stream = worker
+        .stream_work(v1::StreamWorkRequest {
+            worker_id: "w1".to_string(),
+            work_pool_id: pool.id.to_string(),
+            max_concurrent: 2,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    srv.storage
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool {
+            name: "refresh-pool".to_string(),
+            pool_type: "process".to_string(),
+            base_job_template: json!({ "command": ["echo", "updated"] }),
+            paused: false,
+        })
+        .await
+        .unwrap();
+    srv.storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: None,
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "refresh-run".to_string(),
+            initial_state: RunState::scheduled(Some(now_utc())),
+            parameters: json!({}),
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+
+    let assignment = tokio::time::timeout(Duration::from_secs(3), stream.message())
+        .await
+        .expect("timed out waiting for assignment")
+        .expect("stream ok")
+        .expect("assignment present");
+    assert!(
+        assignment.job_template_json.contains("updated"),
+        "expected updated template, got {}",
+        assignment.job_template_json
+    );
+
+    srv.stop().await;
+}

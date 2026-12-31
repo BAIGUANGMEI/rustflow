@@ -163,6 +163,14 @@ where
     }
 }
 
+pub(crate) fn normalize_log_level_filter(raw: Option<String>) -> Option<String> {
+    let s = raw?.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    Some(if s == "warning" { "warn".to_string() } else { s })
+}
+
 pub(crate) async fn query_logs(
     State(state): State<HttpState>,
     Query(q): Query<LogsQuery>,
@@ -178,7 +186,7 @@ pub(crate) async fn query_logs(
     let filter = LogFilter {
         flow_run_id,
         task_run_id,
-        level: q.level,
+        level: normalize_log_level_filter(q.level),
         search: q.q,
         since: q.since,
         until: q.until,
@@ -253,10 +261,7 @@ pub(crate) async fn stream_logs_sse(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let level_filter = q
-        .level
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
+    let level_filter = normalize_log_level_filter(q.level);
     let search_filter =
         q.q.map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
@@ -269,6 +274,7 @@ pub(crate) async fn stream_logs_sse(
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => break,
+                () = tx.closed() => break,
                 msg = rx.recv() => {
                     let entry = match msg {
                         Ok(e) => e,
@@ -281,8 +287,12 @@ pub(crate) async fn stream_logs_sse(
                     if let Some(tr) = task_run_id && entry.task_run_id != Some(tr) {
                         continue;
                     }
-                    if let Some(ref lvl) = level_filter && entry.level.to_ascii_lowercase() != *lvl {
-                        continue;
+                    if let Some(ref lvl) = level_filter {
+                        let entry_lvl = entry.level.to_ascii_lowercase();
+                        let normalized_entry = if entry_lvl == "warning" { "warn" } else { entry_lvl.as_str() };
+                        if normalized_entry != lvl.as_str() {
+                            continue;
+                        }
                     }
                     if let Some(ref needle) = search_filter
                         && !entry.message.to_ascii_lowercase().contains(needle)
@@ -456,10 +466,19 @@ pub(crate) async fn upsert_block_type(
     State(state): State<HttpState>,
     Json(req): Json<UpsertBlockTypeRequest>,
 ) -> Response {
-    if req.slug.trim().is_empty() || req.display_name.trim().is_empty() {
+    let trimmed_slug = req.slug.trim();
+    if trimmed_slug.is_empty() || req.display_name.trim().is_empty() {
         return error_response(RustflowError::InvalidInput(
             "block type slug and display_name must not be empty".to_string(),
         ));
+    }
+    if builtin_block_types()
+        .iter()
+        .any(|bt| bt.slug == trimmed_slug)
+    {
+        return error_response(RustflowError::InvalidInput(format!(
+            "cannot overwrite built-in block type `{trimmed_slug}`"
+        )));
     }
     if !req.schema.is_object() {
         return error_response(RustflowError::InvalidInput(

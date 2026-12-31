@@ -126,18 +126,14 @@ impl ApiAuth {
         !self.static_keys.is_empty() || !self.scoped_keys.is_empty() || !self.basic_users.is_empty()
     }
 
-    async fn is_any_auth_enabled(&self) -> bool {
+    async fn is_any_auth_enabled(&self) -> rustflow_core::Result<bool> {
         if self.is_enabled() {
-            return true;
+            return Ok(true);
         }
         if let Some(ref storage) = self.storage {
-            return storage
-                .governance()
-                .has_active_api_keys()
-                .await
-                .unwrap_or(false);
+            return storage.governance().has_active_api_keys().await;
         }
-        false
+        Ok(false)
     }
 
     /// Synchronously verifies a token against static & scoped keys (used by unit tests & gRPC).
@@ -428,30 +424,39 @@ pub async fn http_auth_middleware(
         .and_then(|hdr| auth.authenticate_basic(hdr));
     let token = extract_http_token(&req);
 
-    let principal = if auth.is_any_auth_enabled().await {
-        let Some(p) = auth.authenticate_credentials(basic_hit, token).await else {
-            write_audit_best_effort(
-                auth.storage.as_ref(),
-                AuditEvent {
-                    actor: "unauthenticated".to_string(),
-                    role: "none".to_string(),
-                    workspace: req_workspace,
-                    method: method.to_string(),
-                    path,
-                    status: StatusCode::UNAUTHORIZED,
-                    detail: Some("missing or invalid credentials".to_string()),
-                },
-            )
-            .await;
+    let principal = match auth.is_any_auth_enabled().await {
+        Ok(true) => {
+            let Some(p) = auth.authenticate_credentials(basic_hit, token).await else {
+                write_audit_best_effort(
+                    auth.storage.as_ref(),
+                    AuditEvent {
+                        actor: "unauthenticated".to_string(),
+                        role: "none".to_string(),
+                        workspace: req_workspace,
+                        method: method.to_string(),
+                        path,
+                        status: StatusCode::UNAUTHORIZED,
+                        detail: Some("missing or invalid credentials".to_string()),
+                    },
+                )
+                .await;
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "unauthorized" })),
+                )
+                    .into_response();
+            };
+            p
+        }
+        Ok(false) => AuthPrincipal::anonymous_admin(),
+        Err(err) => {
+            tracing::error!(error = %err, "failed to verify authentication configuration");
             return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "unauthorized" })),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "authentication backend unavailable" })),
             )
                 .into_response();
-        };
-        p
-    } else {
-        AuthPrincipal::anonymous_admin()
+        }
     };
 
     let needed = required_role(&method, &path);
@@ -521,6 +526,140 @@ pub async fn http_auth_middleware(
         .await;
     }
     resp
+}
+
+fn grpc_error_response(code: &str, message: &str) -> Response {
+    let mut encoded = String::with_capacity(message.len());
+    for b in message.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.' | b':' | b'`') {
+            encoded.push(b as char);
+        } else {
+            encoded.push('%');
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            encoded.push(HEX[(b >> 4) as usize] as char);
+            encoded.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    let mut resp = Response::new(axum::body::Body::empty());
+    *resp.status_mut() = StatusCode::OK;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/grpc"),
+    );
+    if let Ok(val) = axum::http::HeaderValue::from_str(code) {
+        headers.insert("grpc-status", val);
+    }
+    if let Ok(val) = axum::http::HeaderValue::from_str(&encoded) {
+        headers.insert("grpc-message", val);
+    }
+    resp
+}
+
+/// Async Axum middleware enforcing static keys, scoped keys, Basic Auth, dynamic DB API keys,
+/// RBAC (`operator`/`admin`), and workspace scoping across all gRPC services.
+pub async fn grpc_auth_middleware(
+    State(auth): State<ApiAuth>,
+    mut req: AxumRequest,
+    next: Next,
+) -> Response {
+    let auth_enabled = match auth.is_any_auth_enabled().await {
+        Ok(enabled) => enabled,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to verify gRPC authentication configuration");
+            return grpc_error_response("14", "authentication backend unavailable");
+        }
+    };
+    if !auth_enabled {
+        return next.run(req).await;
+    }
+
+    let path = req.uri().path().to_string();
+    let req_workspace = req
+        .headers()
+        .get("x-rustflow-workspace")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
+
+    let basic_hit = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|hdr| auth.authenticate_basic(hdr));
+    let token = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(extract_bearer)
+        .map(str::to_string)
+        .or_else(|| {
+            req.headers()
+                .get("x-api-key")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+        });
+
+    let Some(principal) = auth.authenticate_credentials(basic_hit, token).await else {
+        write_audit_best_effort(
+            auth.storage.as_ref(),
+            AuditEvent {
+                actor: "unauthenticated".to_string(),
+                role: "none".to_string(),
+                workspace: req_workspace,
+                method: "GRPC".to_string(),
+                path,
+                status: StatusCode::UNAUTHORIZED,
+                detail: Some("missing or invalid gRPC credentials".to_string()),
+            },
+        )
+        .await;
+        return grpc_error_response("16", "missing or invalid API key");
+    };
+
+    if !principal.role.allows(Role::Operator) {
+        let msg = "gRPC plane requires operator or admin role";
+        write_audit_best_effort(
+            auth.storage.as_ref(),
+            AuditEvent {
+                actor: principal.actor,
+                role: principal.role.as_str().to_string(),
+                workspace: req_workspace,
+                method: "GRPC".to_string(),
+                path,
+                status: StatusCode::FORBIDDEN,
+                detail: Some(msg.to_string()),
+            },
+        )
+        .await;
+        return grpc_error_response("7", msg);
+    }
+
+    if principal.workspace != "*" && principal.workspace != req_workspace {
+        let msg = format!(
+            "principal restricted to workspace `{}`",
+            principal.workspace
+        );
+        write_audit_best_effort(
+            auth.storage.as_ref(),
+            AuditEvent {
+                actor: principal.actor,
+                role: principal.role.as_str().to_string(),
+                workspace: req_workspace,
+                method: "GRPC".to_string(),
+                path,
+                status: StatusCode::FORBIDDEN,
+                detail: Some(msg.clone()),
+            },
+        )
+        .await;
+        return grpc_error_response("7", &msg);
+    }
+
+    req.extensions_mut().insert(principal);
+    next.run(req).await
 }
 
 /// Tonic gRPC interceptor enforcing [`ApiAuth`] across all RPC services.

@@ -692,7 +692,7 @@ async fn list_flow_run_logs(
     let filter = rustflow_core::LogFilter {
         flow_run_id: Some(flow_run_id),
         task_run_id,
-        level: q.level,
+        level: http_m7::normalize_log_level_filter(q.level),
         search: q.q,
         since: q.since,
         until: q.until,

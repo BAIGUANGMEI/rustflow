@@ -218,26 +218,29 @@ pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToke
         auth.clone(),
     );
 
-    let interceptor = GrpcAuthInterceptor::new(auth);
     let mut routes = Routes::builder();
-    routes.add_service(OrchestrationServiceServer::with_interceptor(
+    routes.add_service(OrchestrationServiceServer::new(
         OrchestrationGrpcService::new(coordinator, state.work_hub.clone())
             .with_log_hub(state.log_hub.clone())
             .with_shutdown(shutdown.child_token()),
-        interceptor.clone(),
     ));
-    routes.add_service(WorkerServiceServer::with_interceptor(
+    routes.add_service(WorkerServiceServer::new(
         WorkerGrpcService::new(state.storage, state.work_hub)
             .with_events(state.events.clone())
             .with_metrics(state.metrics)
             .with_shutdown(shutdown.child_token()),
-        interceptor.clone(),
     ));
-    routes.add_service(EventServiceServer::with_interceptor(
+    routes.add_service(EventServiceServer::new(
         EventGrpcService::new(state.events, state.broker).with_shutdown(shutdown),
-        interceptor,
     ));
-    let grpc_router = routes.routes().prepare().into_axum_router();
+    let grpc_router = routes
+        .routes()
+        .prepare()
+        .into_axum_router()
+        .route_layer(axum::middleware::from_fn_with_state(
+            auth,
+            auth::grpc_auth_middleware,
+        ));
 
     http_router.merge(grpc_router)
 }
