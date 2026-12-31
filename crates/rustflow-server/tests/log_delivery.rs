@@ -277,3 +277,61 @@ async fn worker_retries_transient_log_delivery_before_reporting_job_failure() {
         handle.await.unwrap().unwrap();
     }
 }
+
+#[tokio::test]
+async fn sparse_logs_become_visible_before_the_client_closes_the_stream() {
+    use rustflow_proto::v1::{
+        LogEntryMessage, orchestration_service_client::OrchestrationServiceClient,
+    };
+    use tokio_stream::wrappers::ReceiverStream;
+    let mut server = LogServer::start(Fault::None).await;
+    let mut client = OrchestrationServiceClient::connect(server.url.clone())
+        .await
+        .unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let send = async {
+        for message in ["first", "second"] {
+            tx.send(LogEntryMessage {
+                message: message.to_string(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let observed = tokio::time::timeout(Duration::from_secs(2), server.live.recv())
+                .await
+                .expect("entry is hidden until the RPC finishes")
+                .unwrap();
+            assert_eq!(observed.message, message);
+        }
+        drop(tx);
+    };
+    let (result, ()) = tokio::join!(client.stream_logs(ReceiverStream::new(rx)), send);
+    assert_eq!(result.unwrap().into_inner().accepted, 2);
+}
+
+#[tokio::test]
+async fn a_record_larger_than_the_buffer_target_stays_intact_and_in_order() {
+    use rustflow_proto::v1::{
+        LogEntryMessage, orchestration_service_client::OrchestrationServiceClient,
+    };
+    let mut server = LogServer::start(Fault::None).await;
+    let mut client = OrchestrationServiceClient::connect(server.url.clone())
+        .await
+        .unwrap();
+    let large = "雪".repeat(700_000);
+    let entries = ["prefix".to_string(), large.clone(), "suffix".to_string()].map(|message| {
+        LogEntryMessage {
+            message,
+            ..Default::default()
+        }
+    });
+    let response = client
+        .stream_logs(tokio_stream::iter(entries))
+        .await
+        .unwrap();
+    assert_eq!(response.into_inner().accepted, 3);
+    assert_eq!(server.live.try_recv().unwrap().message, "prefix");
+    assert!(server.live.try_recv().unwrap().message == large);
+    assert_eq!(server.live.try_recv().unwrap().message, "suffix");
+    assert!(server.live.try_recv().is_err());
+}

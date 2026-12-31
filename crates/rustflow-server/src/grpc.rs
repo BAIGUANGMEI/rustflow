@@ -25,6 +25,8 @@ use crate::log_hub::LogHub;
 use crate::work_hub::WorkNotifyHub;
 
 const LOG_BATCH_SIZE: usize = 128;
+const LOG_BATCH_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const LOG_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Tonic handler implementing all 12 RPCs of `rustflow.v1.OrchestrationService`.
 #[derive(Clone, Debug)]
@@ -598,16 +600,25 @@ impl OrchestrationService for OrchestrationGrpcService {
     ) -> Result<Response<v1::StreamLogsResponse>, Status> {
         let mut stream = request.into_inner();
         let mut buffer = Vec::with_capacity(LOG_BATCH_SIZE);
+        let mut text_bytes = 0;
+        let flush_deadline = tokio::time::sleep(LOG_FLUSH_INTERVAL);
+        tokio::pin!(flush_deadline);
         let mut accepted = 0u64;
         let shutdown = self.shutdown.clone();
 
         loop {
             let next_msg = tokio::select! {
+                biased;
                 () = shutdown.cancelled() => {
                     // A normal response tells clients that the entire stream
                     // arrived. Flush our prefix and let them replay stable IDs.
                     self.flush_logs(&mut buffer).await?;
                     return Err(Status::unavailable("shutdown interrupted the log stream"));
+                }
+                () = &mut flush_deadline, if !buffer.is_empty() => {
+                    accepted += self.flush_logs(&mut buffer).await?;
+                    text_bytes = 0;
+                    continue;
                 }
                 res = stream.message() => res,
             };
@@ -639,10 +650,24 @@ impl OrchestrationService for OrchestrationGrpcService {
                 logger_name: msg.logger_name,
                 timestamp,
             };
+            let bytes = entry.level.len() + entry.message.len() + entry.logger_name.len();
+            if !buffer.is_empty() && text_bytes + bytes > LOG_BATCH_TEXT_BYTES {
+                accepted += self.flush_logs(&mut buffer).await?;
+                text_bytes = 0;
+            }
+            if buffer.is_empty() {
+                // Start at the first buffered message. Later entries must not
+                // postpone visibility, and idle streams should not wake up.
+                flush_deadline
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + LOG_FLUSH_INTERVAL);
+            }
+            text_bytes += bytes;
             buffer.push(entry);
 
-            if buffer.len() >= LOG_BATCH_SIZE {
+            if buffer.len() >= LOG_BATCH_SIZE || text_bytes >= LOG_BATCH_TEXT_BYTES {
                 accepted += self.flush_logs(&mut buffer).await?;
+                text_bytes = 0;
             }
         }
 
