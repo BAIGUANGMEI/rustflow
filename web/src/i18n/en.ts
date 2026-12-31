@@ -317,6 +317,7 @@ export const en = {
   'dep.schedules': 'Schedules',
   'dep.previewTitle': 'Next 5 Scheduled Runs Preview',
   'dep.previewLoading': 'Validating schedules…',
+  'dep.previewNoRuns': 'No runs in the preview window.',
   'dep.previewEmpty': 'Add a cron, interval, or rrule schedule to preview upcoming run times.',
   'dep.defaultParams': 'Default Parameters (JSON)',
   'dep.pullSteps': 'Pull Steps (Code Distribution)',

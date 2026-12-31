@@ -726,6 +726,56 @@ describe('WebUI interactive components', () => {
     spy.mockRestore();
   });
 
+  function renderScheduledDeployment(schedules: unknown[]) {
+    const dep = {
+      id: 'dep-2',
+      flow_id: 'f-1',
+      name: 'daily',
+      schedules,
+      parameters: {},
+      pull_steps: [],
+      paused: false,
+      version: 1,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-02-01T00:00:00Z',
+    };
+    const spy = mockJsonFetch({
+      '/api/v1/flows': { flows: [{ id: 'f-1', namespace: 'default', name: 'job' }] },
+      '/api/v1/deployments': { deployments: [dep], deployment: dep },
+      '/api/v1/schedules/preview': { occurrences: [] },
+    });
+    withProviders(<DeploymentsView />);
+    return spy;
+  }
+
+  it('previews from the original deployment anchor and distinguishes an exhausted schedule', async () => {
+    const schedules = [{ kind: 'rrule', rrule: 'FREQ=DAILY;COUNT=1', timezone: 'UTC' }];
+    const spy = renderScheduledDeployment(schedules);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(await screen.findByText('No runs in the preview window.')).toBeInTheDocument();
+    const request = spy.mock.calls.find(([url]) => String(url).includes('/schedules/preview'));
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+      schedules, count: 5, default_anchor: '2026-01-01T00:00:00Z',
+    });
+    spy.mockRestore();
+  });
+
+  it('aborts pending previews and clears the loading indicator when removing the last schedule', async () => {
+    const spy = renderScheduledDeployment([{ kind: 'cron', expression: '0 * * * *', timezone: 'UTC' }]);
+    const respond = spy.getMockImplementation()!;
+    spy.mockImplementation((url, init) => String(url).includes('/schedules/preview')
+      ? pendingSseResponse(init?.signal) : respond(url, init));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const signal = () => spy.mock.calls.find(([url]) => String(url).includes('/schedules/preview'))?.[1]?.signal;
+    await waitFor(() => expect(signal()?.aborted).toBe(false));
+    expect(screen.getByText('Validating schedules…')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove schedule' }));
+    expect(signal()?.aborted).toBe(true);
+    expect(screen.queryByText('Validating schedules…')).not.toBeInTheDocument();
+    expect(screen.getByText(/Add a cron, interval, or rrule/)).toBeInTheDocument();
+    spy.mockRestore();
+  });
+
   it('SwitchToggle blocks clicks while loading and DeploymentsView modal uses Active (!paused) semantics', async () => {
     const onToggle = vi.fn();
     const sentDeployments: Array<Record<string, unknown>> = [];

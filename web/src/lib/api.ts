@@ -316,10 +316,11 @@ export const api = {
     apiRequest<{ upcoming: UpcomingRun[] }>(
       `/api/v1/deployments/upcoming?limit=${limit}&horizon_hours=${horizonHours}`
     ),
-  previewSchedules: (schedules: Schedule[], count = 5) =>
+  previewSchedules: (schedules: Schedule[], count = 5, defaultAnchor?: string, signal?: AbortSignal) =>
     apiRequest<{ occurrences: string[] }>('/api/v1/schedules/preview', {
       method: 'POST',
-      body: { schedules, count },
+      body: { schedules, count, default_anchor: defaultAnchor },
+      signal,
     }),
 
   // Work Pools, Queues, Workers

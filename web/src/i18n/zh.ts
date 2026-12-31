@@ -319,6 +319,7 @@ export const zh: Record<TranslationKey, string> = {
   'dep.schedules': '调度规则',
   'dep.previewTitle': '未来 5 次触发时间预览',
   'dep.previewLoading': '正在校验调度表达式…',
+  'dep.previewNoRuns': '预览时间范围内没有触发计划。',
   'dep.previewEmpty': '添加 cron、interval 或 rrule 调度后即可预览即将触发时间。',
   'dep.defaultParams': '默认参数 (JSON)',
   'dep.pullSteps': 'Pull Steps（动态代码分发）',

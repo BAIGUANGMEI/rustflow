@@ -171,32 +171,27 @@ export function DeploymentsView() {
   useEffect(() => {
     if (!depModalOpen) return;
     const valid = toSchedules(dSchedules);
-    if (!valid.length) {
-      setPreviewOcc([]);
-      setPreviewErr('');
-      return;
-    }
-    let cancelled = false;
+    setPreviewOcc([]);
+    setPreviewErr('');
+    setPreviewLoading(valid.length > 0);
+    if (!valid.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     const timer = window.setTimeout(async () => {
-      setPreviewLoading(true);
       try {
-        const res = await api.previewSchedules(valid, 5);
-        if (cancelled) return;
-        setPreviewOcc(res.occurrences || []);
-        setPreviewErr('');
+        const res = await api.previewSchedules(valid, 5, editingDep?.created_at, signal);
+        if (!signal.aborted) setPreviewOcc(res.occurrences);
       } catch (err) {
-        if (cancelled) return;
-        setPreviewOcc([]);
-        setPreviewErr((err as Error).message);
+        if (!signal.aborted) setPreviewErr((err as Error).message);
       } finally {
-        if (!cancelled) setPreviewLoading(false);
+        if (!signal.aborted) setPreviewLoading(false);
       }
     }, 400);
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [dSchedules, depModalOpen]);
+  }, [dSchedules, depModalOpen, editingDep?.created_at]);
 
   const saveDepMut = useMutation({
     mutationFn: async () => {
@@ -897,7 +892,9 @@ export function DeploymentsView() {
               ) : previewErr ? (
                 <div className="text-[var(--bad)]">{previewErr}</div>
               ) : previewOcc.length === 0 ? (
-                <div className="text-[var(--text-muted)]">{t('dep.previewEmpty')}</div>
+                <div className="text-[var(--text-muted)]">
+                  {t(dSchedules.length ? 'dep.previewNoRuns' : 'dep.previewEmpty')}
+                </div>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {previewOcc.map((ts) => (
