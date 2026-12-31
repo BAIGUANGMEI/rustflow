@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { I18nProvider } from '../i18n';
 import { WorkbenchProvider, useWorkbench } from '../context/WorkbenchContext';
@@ -9,13 +9,20 @@ import { AutomationBuilder, AUTOMATION_PRESETS } from '../components/forms/Autom
 import { AuthModal } from '../components/GlobalModals';
 import { CommandPalette } from '../components/CommandPalette';
 import { ArtifactCard } from '../components/artifacts/ArtifactCard';
-import { Modal } from '../components/ui/Primitives';
+import { Modal, SegmentedControl, Select, SwitchToggle } from '../components/ui/Primitives';
 import { FlowRunsView } from '../views/FlowRunsView';
+import { DeploymentsView } from '../views/DeploymentsView';
 import { VariablesView } from '../views/VariablesView';
 import { BlocksView } from '../views/BlocksView';
 import { AccessView } from '../views/AccessView';
 import { SchemaParamForm } from '../components/forms/SchemaParamForm';
 import type { ActionSpec, Artifact, PullStep, TriggerSpec } from '../types/api';
+
+async function selectRadixOption(trigger: HTMLElement, optionName: string | RegExp) {
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  const opt = await screen.findByRole('option', { name: optionName });
+  fireEvent.click(opt);
+}
 
 function withProviders(ui: React.ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -245,7 +252,7 @@ describe('WebUI interactive components', () => {
     withProviders(<FlowRunsView />);
     await screen.findByText('active-etl');
 
-    fireEvent.change(screen.getByLabelText('Deployment'), { target: { value: 'd-1' } });
+    await selectRadixOption(screen.getByLabelText('Deployment'), 'daily-etl');
     await waitFor(() => {
       const calls = fetchSpy.mock.calls.map((c) => String(c[0]));
       expect(calls.some((u) => u.includes('deployment_id=d-1'))).toBe(true);
@@ -412,7 +419,7 @@ describe('WebUI interactive components', () => {
     const saveBtn = await screen.findByRole('button', { name: 'Save' });
     await waitFor(() => expect(saveBtn).not.toBeDisabled());
     expect((screen.getByLabelText('token') as HTMLInputElement).value).toBe('real-tok');
-    expect((screen.getByLabelText('mode') as HTMLSelectElement).value).toBe('"b"');
+    expect(screen.getByLabelText('mode')).toHaveTextContent('b');
     expect((screen.getByLabelText('opts') as HTMLTextAreaElement).value).toContain('"k": 1');
     fetchSpy.mockRestore();
   });
@@ -518,7 +525,7 @@ describe('WebUI interactive components', () => {
       );
     }
     withProviders(<Harness />);
-    expect((screen.getByLabelText('env') as HTMLSelectElement).value).toBe('');
+    expect(screen.getByLabelText('env')).toHaveTextContent('Select…');
     fireEvent.change(screen.getByLabelText('cfg'), { target: { value: '{broken' } });
     expect(latestErrs.some((e) => e.includes('cfg'))).toBe(true);
     fetchSpy.mockRestore();
@@ -583,6 +590,213 @@ describe('WebUI interactive components', () => {
     window.dispatchEvent(ev);
     expect(onCloseModal).toHaveBeenCalledTimes(1);
     expect(ev.defaultPrevented).toBe(true);
+    fetchSpy.mockRestore();
+  });
+
+  it('Select maps empty-string sentinel options cleanly and respects disabled state', async () => {
+    const fetchSpy = mockJsonFetch({});
+    let latest = 'prod';
+    function Harness() {
+      const [val, setVal] = React.useState('prod');
+      return (
+        <>
+          <Select
+            ariaLabel="Environment"
+            value={val}
+            onValueChange={(v) => {
+              latest = v;
+              setVal(v);
+            }}
+            options={[
+              { value: '', label: 'All environments' },
+              { value: 'dev', label: 'Development' },
+              { value: 'prod', label: 'Production' },
+            ]}
+          />
+          <Select
+            ariaLabel="Locked Queue"
+            value=""
+            disabled
+            onValueChange={() => {}}
+            options={[
+              { value: '', label: 'All queues' },
+              { value: 'q1', label: 'Q1' },
+            ]}
+          />
+        </>
+      );
+    }
+    withProviders(<Harness />);
+    const envTrigger = screen.getByLabelText('Environment');
+    expect(envTrigger).toHaveTextContent('Production');
+
+    await selectRadixOption(envTrigger, 'All environments');
+    expect(latest).toBe('');
+    expect(envTrigger).toHaveTextContent('All environments');
+
+    await selectRadixOption(envTrigger, 'Development');
+    expect(latest).toBe('dev');
+
+    const disabledTrigger = screen.getByLabelText('Locked Queue');
+    expect(disabledTrigger).toBeDisabled();
+    fireEvent.keyDown(disabledTrigger, { key: 'ArrowDown' });
+    expect(screen.queryByRole('option', { name: 'Q1' })).not.toBeInTheDocument();
+    fetchSpy.mockRestore();
+  });
+
+  it('Escape closes an open Radix Select inside a Modal before closing the Modal itself', async () => {
+    const fetchSpy = mockJsonFetch({});
+    const onCloseModal = vi.fn();
+    function Harness() {
+      const [open, setOpen] = React.useState(true);
+      const [val, setVal] = React.useState('a');
+      return (
+        <Modal
+          open={open}
+          title="Select Modal"
+          onClose={() => {
+            onCloseModal();
+            setOpen(false);
+          }}
+        >
+          <Select
+            ariaLabel="Choice"
+            value={val}
+            onValueChange={setVal}
+            options={[
+              { value: 'a', label: 'Alpha' },
+              { value: 'b', label: 'Beta' },
+            ]}
+          />
+        </Modal>
+      );
+    }
+    withProviders(<Harness />);
+    const trigger = screen.getByLabelText('Choice');
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    await screen.findByRole('option', { name: 'Beta' });
+
+    // First Escape closes only the Radix Select listbox.
+    fireEvent.keyDown(document.activeElement || window, { key: 'Escape', bubbles: true, cancelable: true });
+    await waitFor(() => expect(screen.queryByRole('option', { name: 'Beta' })).not.toBeInTheDocument());
+    expect(onCloseModal).not.toHaveBeenCalled();
+
+    // Second Escape closes the Modal itself.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onCloseModal).toHaveBeenCalledTimes(1);
+    fetchSpy.mockRestore();
+  });
+
+  it('SwitchToggle blocks clicks while loading and DeploymentsView modal uses Active (!paused) semantics', async () => {
+    const onToggle = vi.fn();
+    const sentDeployments: Array<Record<string, unknown>> = [];
+    const pausedDep = {
+      id: 'dep-1',
+      flow_id: 'f-1',
+      work_pool_id: null,
+      work_queue_id: null,
+      name: 'paused-job',
+      schedule: null,
+      schedules: [],
+      parameters: {},
+      parameter_schema: {},
+      concurrency_limit: null,
+      collision_strategy: 'enqueue',
+      entrypoint: null,
+      working_dir: null,
+      pull_steps: [],
+      paused: true,
+      version: 1,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) return pendingSseResponse(init?.signal);
+      if (url.includes('/api/v1/events?')) {
+        return new Response(JSON.stringify({ events: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/deployments') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        sentDeployments.push(body);
+        return new Response(JSON.stringify({ deployment: { ...pausedDep, ...body } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/deployments')) {
+        return new Response(JSON.stringify({ deployments: [pausedDep] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/flows')) {
+        return new Response(JSON.stringify({ flows: [{ id: 'f-1', namespace: 'core', name: 'job', labels: {}, created_at: '', updated_at: '' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/work-pools')) {
+        return new Response(JSON.stringify({ work_pools: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/blocks')) {
+        return new Response(JSON.stringify({ blocks: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+
+    withProviders(
+      <>
+        <SwitchToggle checked={false} loading label="Loading switch" onChange={onToggle} />
+        <DeploymentsView />
+      </>
+    );
+
+    const busySwitch = screen.getByRole('switch', { name: 'Loading switch' });
+    expect(busySwitch).toHaveAttribute('aria-busy', 'true');
+    expect(busySwitch).toBeDisabled();
+    fireEvent.click(busySwitch);
+    expect(onToggle).not.toHaveBeenCalled();
+
+    await screen.findByText('paused-job');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+
+    const dialog = await screen.findByRole('dialog');
+    const modalSwitch = dialog.querySelector('[role="switch"]') as HTMLElement;
+    expect(modalSwitch).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(modalSwitch);
+    expect(modalSwitch).toHaveAttribute('aria-checked', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sentDeployments).toHaveLength(1));
+    expect(sentDeployments[0].paused).toBe(false);
+    fetchSpy.mockRestore();
+  });
+
+  it('SegmentedControl toggles active option and updates aria-pressed', () => {
+    const fetchSpy = mockJsonFetch({});
+    function Harness() {
+      const [val, setVal] = React.useState<'a' | 'b'>('a');
+      return (
+        <SegmentedControl
+          ariaLabel="Mode picker"
+          value={val}
+          onChange={setVal}
+          options={[
+            { value: 'a', label: 'Alpha' },
+            { value: 'b', label: 'Beta' },
+          ]}
+        />
+      );
+    }
+    withProviders(<Harness />);
+    const alpha = screen.getByRole('button', { name: 'Alpha' });
+    const beta = screen.getByRole('button', { name: 'Beta' });
+    expect(alpha).toHaveAttribute('aria-pressed', 'true');
+    expect(beta).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(beta);
+    expect(alpha).toHaveAttribute('aria-pressed', 'false');
+    expect(beta).toHaveAttribute('aria-pressed', 'true');
     fetchSpy.mockRestore();
   });
 });
