@@ -2,6 +2,20 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.2.1] - 2026-12-31
+
+### Scheduling and retries
+- `catch_up_all` resumes a bounded scan on the next tick. More than 10,240 existing slots can no longer hide missing runs. Changing a deployment, moving the window earlier or restarting the scheduler causes a safe recheck.
+- SQLite and PostgreSQL now identify which request inserted an idempotent run. Overlapping scheduler ticks count only newly inserted runs. Concurrent gRPC retries and HTTP backfills return the existing run without duplicating its creation events or metrics.
+- Manual, scheduled and automation triggers persist the replacement before cancelling older work. A retry, a newly claimed slot or a deferred run is protected against stale cancellation decisions.
+
+### Database performance
+- Enqueue skips the active-run query. `cancel_new` checks capacity using an index probe. `cancel_old` reads only the IDs and versions of eligible older runs.
+- In a local Windows debug build with SQLite, 500 active runs and 4 KiB parameters per run, the median enqueue request took 1.26 ms, down from 19.55 ms. This was a single-endpoint comparison over a persistent HTTP connection.
+
+### Upgrade notes
+No new database migration since v0.2.0. Update all servers first. If upgrading from v0.1.x, update the SDK and workers next, then restart `flow.serve()`. Custom storage backends should implement `FlowRunRepo::create_flow_run_with_outcome` atomically for concurrent requests. The default implementation recognizes sequential retries.
+
 ## [0.2.0] - 2026-12-31
 
 ### Worker dispatch
