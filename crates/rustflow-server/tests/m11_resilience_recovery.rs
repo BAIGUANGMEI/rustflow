@@ -885,3 +885,175 @@ async fn m11_workspace_admin_cannot_escalate_or_access_other_workspace_governanc
 
     srv.stop().await;
 }
+
+#[tokio::test]
+async fn m11_worker_session_fencing_and_stream_backpressure() {
+    use rustflow_proto::v1;
+    use rustflow_proto::v1::worker_service_client::WorkerServiceClient;
+    use tonic::Code;
+    use tonic::transport::Endpoint;
+
+    let srv = M11TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("m11", "session-fence"))
+        .await
+        .expect("flow");
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("m11-fence-pool", "process"))
+        .await
+        .expect("pool");
+
+    let ch = Endpoint::from_shared(srv.api_url())
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut wc = WorkerServiceClient::new(ch);
+
+    // 1. Malformed non-empty worker_id / session_id rejected with INVALID_ARGUMENT.
+    let err = wc
+        .poll_work(v1::PollWorkRequest {
+            worker_id: "not-a-uuid".to_string(),
+            work_pool_id: pool.id.to_string(),
+            limit: 1,
+            session_id: String::new(),
+        })
+        .await
+        .expect_err("malformed worker_id");
+    assert_eq!(err.code(), Code::InvalidArgument);
+
+    let err = wc
+        .poll_work(v1::PollWorkRequest {
+            worker_id: String::new(),
+            work_pool_id: pool.id.to_string(),
+            limit: 1,
+            session_id: "bad-session".to_string(),
+        })
+        .await
+        .expect_err("malformed session_id");
+    assert_eq!(err.code(), Code::InvalidArgument);
+
+    // 2. Register session A, then supersede with same-name session B.
+    let reg_a = wc
+        .register_worker(v1::RegisterWorkerRequest {
+            work_pool_name: "m11-fence-pool".to_string(),
+            worker_name: "same-name".to_string(),
+            metadata_json: "{}".to_string(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!reg_a.session_id.is_empty());
+
+    let reg_b = wc
+        .register_worker(v1::RegisterWorkerRequest {
+            work_pool_name: "m11-fence-pool".to_string(),
+            worker_name: "same-name".to_string(),
+            metadata_json: "{}".to_string(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_ne!(reg_a.session_id, reg_b.session_id);
+
+    // Stale session A heartbeat and claim must be rejected (Aborted / Conflict).
+    let hb_err = wc
+        .heartbeat(v1::HeartbeatRequest {
+            worker_id: reg_a.worker_id.clone(),
+            status: "online".to_string(),
+            active_runs: 0,
+            session_id: reg_a.session_id.clone(),
+        })
+        .await
+        .expect_err("stale heartbeat");
+    assert_eq!(hb_err.code(), Code::Aborted);
+
+    let claim_err = wc
+        .poll_work(v1::PollWorkRequest {
+            worker_id: reg_a.worker_id.clone(),
+            work_pool_id: pool.id.to_string(),
+            limit: 1,
+            session_id: reg_a.session_id.clone(),
+        })
+        .await
+        .expect_err("stale poll");
+    assert_eq!(claim_err.code(), Code::Aborted);
+
+    // 3. Session B claims run 1; stale session A report_infra_event must fail precondition.
+    let run1 = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: None,
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "fence-run-1".to_string(),
+            initial_state: RunState::scheduled(Some(now_utc())),
+            parameters: json!({}),
+            idempotency_key: None,
+            skip_late_expiration: false,
+        })
+        .await
+        .expect("run1");
+    let _run2 = srv
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: None,
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "fence-run-2".to_string(),
+            initial_state: RunState::scheduled(Some(now_utc())),
+            parameters: json!({}),
+            idempotency_key: None,
+            skip_late_expiration: false,
+        })
+        .await
+        .expect("run2");
+
+    // StreamWork with max_concurrent = 1 must deliver run1 and NOT claim run2 while run1 is active.
+    let mut stream = wc
+        .stream_work(v1::StreamWorkRequest {
+            worker_id: reg_b.worker_id.clone(),
+            work_pool_id: pool.id.to_string(),
+            max_concurrent: 1,
+            session_id: reg_b.session_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let first = tokio::time::timeout(Duration::from_secs(2), stream.message())
+        .await
+        .expect("first assignment timeout")
+        .expect("stream ok")
+        .expect("first assignment");
+    assert_eq!(first.flow_run.unwrap().id, run1.id.to_string());
+
+    let second = tokio::time::timeout(Duration::from_millis(450), stream.message()).await;
+    assert!(second.is_err(), "stream_work must respect max_concurrent=1");
+
+    let ev_err = wc
+        .report_infra_event(v1::ReportInfraEventRequest {
+            worker_id: reg_a.worker_id,
+            flow_run_id: run1.id.to_string(),
+            event_kind: "process_failed".to_string(),
+            message: "stale crash".to_string(),
+            occurred_at: None,
+            session_id: reg_a.session_id,
+        })
+        .await
+        .expect_err("stale infra event must be rejected");
+    assert_eq!(ev_err.code(), Code::FailedPrecondition);
+
+    srv.stop().await;
+}

@@ -296,6 +296,7 @@ async fn m5_work_pool_pause_blocks_poll_and_stream_claiming() {
             worker_id: reg.worker_id.clone(),
             work_pool_id: reg.work_pool_id.clone(),
             limit: 10,
+            session_id: reg.session_id.clone(),
         })
         .await
         .unwrap()
@@ -319,6 +320,7 @@ async fn m5_work_pool_pause_blocks_poll_and_stream_claiming() {
             worker_id: reg.worker_id,
             work_pool_id: reg.work_pool_id,
             limit: 10,
+            session_id: reg.session_id,
         })
         .await
         .unwrap()

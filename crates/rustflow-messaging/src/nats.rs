@@ -12,6 +12,8 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::{EventBroker, EventStream};
 
 const SUBSCRIBER_BUFFER: usize = 256;
+const STREAM_MAX_MESSAGES: i64 = 100_000;
+const STREAM_MAX_AGE_SECS: u64 = 7 * 24 * 3600;
 
 fn sanitize_subject_suffix(name: &str) -> String {
     let cleaned = name
@@ -68,6 +70,8 @@ impl NatsBroker {
             .get_or_create_stream(jetstream::stream::Config {
                 name: stream_name.to_string(),
                 subjects: vec![wildcard_subject.clone()],
+                max_messages: STREAM_MAX_MESSAGES,
+                max_age: std::time::Duration::from_secs(STREAM_MAX_AGE_SECS),
                 ..Default::default()
             })
             .await

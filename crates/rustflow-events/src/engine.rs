@@ -23,6 +23,7 @@ use crate::actions::{ActionContext, ActionExecutor};
 
 const PROACTIVE_PREFIX: &str = "proactive:";
 const MAX_CONCURRENT_ACTIONS: usize = 32;
+const MAX_QUEUED_ACTION_TASKS: usize = 256;
 
 fn compute_window_end(
     now: chrono::DateTime<Utc>,
@@ -381,7 +382,15 @@ impl AutomationEngine {
             .await
         {
             Ok(a) if a.enabled => a,
-            Ok(_) | Err(_) => return Ok(()),
+            Ok(_) | Err(RustflowError::NotFound { .. }) => {
+                let _ = self
+                    .storage
+                    .automations()
+                    .delete_bucket(automation_id, &bucket_key)
+                    .await;
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
         };
 
         let resource_kind = match serde_json::from_value::<TriggerSpec>(auto.trigger_spec.clone()) {
@@ -436,6 +445,16 @@ impl AutomationEngine {
         action_tasks: &mut JoinSet<()>,
         action_sem: &Arc<Semaphore>,
     ) {
+        while action_tasks.try_join_next().is_some() {}
+        if action_tasks.len() >= MAX_QUEUED_ACTION_TASKS {
+            tracing::warn!(
+                automation = %ctx.automation_name,
+                queued = action_tasks.len(),
+                max = MAX_QUEUED_ACTION_TASKS,
+                "dropping automation action execution because action queue is full"
+            );
+            return;
+        }
         let executor = self.executor.clone();
         let on_triggered = self.on_triggered.clone();
         let sem = action_sem.clone();
@@ -873,5 +892,72 @@ mod tests {
         let (end, dur) = compute_window_end(now, u64::MAX).expect("clamped");
         assert!(end > now);
         assert_eq!(dur, Duration::from_millis(MAX_TRIGGER_WITHIN_MS));
+    }
+
+    #[tokio::test]
+    async fn proactive_expiry_deletes_bucket_when_automation_disabled() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let broker = Arc::new(InMemoryBroker::new(16));
+        let exec = Arc::new(RecordingExecutor::default());
+
+        let auto = storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "disabled-proactive".to_string(),
+                enabled: false,
+                trigger: TriggerSpec::Proactive {
+                    after_event_prefix: "job.started".to_string(),
+                    expect_event_prefix: "job.finished".to_string(),
+                    resource_kind: Some("job".to_string()),
+                    within_ms: 100,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "warn".to_string(),
+                    message: "should not fire".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+
+        let now = now_utc();
+        let bucket_key = format!("{PROACTIVE_PREFIX}job-1");
+        storage
+            .automations()
+            .upsert_bucket(&AutomationBucket {
+                automation_id: auto.id,
+                bucket_key: bucket_key.clone(),
+                count: 1,
+                window_start: now - ChronoDuration::seconds(5),
+                window_end: now - ChronoDuration::seconds(1),
+                triggered_at: None,
+            })
+            .await
+            .unwrap();
+
+        let engine = AutomationEngine::new(storage.clone(), broker, exec.clone());
+        let mut active_keys = HashMap::new();
+        let mut tasks = JoinSet::new();
+        let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_ACTIONS));
+
+        engine
+            .handle_proactive_expiry(
+                (auto.id, bucket_key.clone()),
+                &mut active_keys,
+                &mut tasks,
+                &sem,
+            )
+            .await
+            .unwrap();
+
+        assert!(exec.calls.lock().unwrap().is_empty());
+        assert!(
+            storage
+                .automations()
+                .get_bucket(auto.id, &bucket_key)
+                .await
+                .unwrap()
+                .is_none(),
+            "expired bucket for disabled automation must be deleted"
+        );
     }
 }

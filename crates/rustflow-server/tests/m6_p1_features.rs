@@ -224,8 +224,9 @@ async fn work_queues_priority_pause_and_cap_enforced_over_http_and_grpc() {
     let polled = worker_client
         .poll_work(v1::PollWorkRequest {
             work_pool_id: pool.id.to_string(),
-            worker_id: "w-1".to_string(),
+            worker_id: String::new(),
             limit: 4,
+            session_id: String::new(),
         })
         .await
         .unwrap()

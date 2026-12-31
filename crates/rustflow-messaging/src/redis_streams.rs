@@ -1,12 +1,14 @@
 //! Redis Streams [`EventBroker`] using `XADD`, `XREVRANGE`, and blocking `XREAD`.
 
 use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use redis::streams::{StreamRangeReply, StreamReadOptions, StreamReadReply};
 use redis::{AsyncCommands, Client};
 use rustflow_core::{Event, Result, RustflowError};
-use tokio::sync::mpsc;
+use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{EventBroker, EventStream};
@@ -15,12 +17,15 @@ const PAYLOAD_FIELD: &str = "payload";
 const SUBSCRIBER_BUFFER: usize = 256;
 const XREAD_BLOCK_MS: usize = 500;
 const XREAD_COUNT: usize = 64;
+const STREAM_MAX_LEN: usize = 100_000;
+const RECONNECT_INITIAL_BACKOFF: Duration = Duration::from_millis(200);
+const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(5);
 
 /// Distributed [`EventBroker`] backed by a Redis Stream.
 #[derive(Clone)]
 pub struct RedisStreamsBroker {
     client: Client,
-    publisher: redis::aio::MultiplexedConnection,
+    publisher: Arc<RwLock<redis::aio::MultiplexedConnection>>,
     stream_key: String,
 }
 
@@ -45,7 +50,7 @@ impl RedisStreamsBroker {
 
         Ok(Self {
             client,
-            publisher,
+            publisher: Arc::new(RwLock::new(publisher)),
             stream_key,
         })
     }
@@ -54,6 +59,23 @@ impl RedisStreamsBroker {
     #[must_use]
     pub fn stream_key(&self) -> &str {
         &self.stream_key
+    }
+
+    async fn xadd_with_conn(
+        conn: &mut redis::aio::MultiplexedConnection,
+        stream_key: &str,
+        payload: &str,
+    ) -> redis::RedisResult<String> {
+        redis::cmd("XADD")
+            .arg(stream_key)
+            .arg("MAXLEN")
+            .arg("~")
+            .arg(STREAM_MAX_LEN)
+            .arg("*")
+            .arg(PAYLOAD_FIELD)
+            .arg(payload)
+            .query_async(conn)
+            .await
     }
 }
 
@@ -66,12 +88,30 @@ impl EventBroker for RedisStreamsBroker {
     async fn publish(&self, event: Event) -> Result<()> {
         let payload = serde_json::to_string(&event)
             .map_err(|err| RustflowError::Serialization(err.to_string()))?;
-        let mut conn = self.publisher.clone();
-        let _: String = conn
-            .xadd(&self.stream_key, "*", &[(PAYLOAD_FIELD, payload.as_str())])
-            .await
-            .map_err(|err| RustflowError::Internal(format!("redis XADD failed: {err}")))?;
-        Ok(())
+        let mut conn = self.publisher.read().await.clone();
+        match Self::xadd_with_conn(&mut conn, &self.stream_key, &payload).await {
+            Ok(_) => Ok(()),
+            Err(first_err) => {
+                tracing::warn!(error = %first_err, stream = %self.stream_key, "redis XADD failed; reconnecting once");
+                let mut writer = self.publisher.write().await;
+                let fresh = self
+                    .client
+                    .get_multiplexed_async_connection()
+                    .await
+                    .map_err(|err| {
+                        RustflowError::Internal(format!(
+                            "redis reconnect failed after XADD error ({first_err}): {err}"
+                        ))
+                    })?;
+                *writer = fresh.clone();
+                drop(writer);
+                let mut retry_conn = fresh;
+                Self::xadd_with_conn(&mut retry_conn, &self.stream_key, &payload)
+                    .await
+                    .map_err(|err| RustflowError::Internal(format!("redis XADD failed: {err}")))?;
+                Ok(())
+            }
+        }
     }
 
     async fn subscribe(&self) -> Result<EventStream> {
@@ -96,6 +136,7 @@ impl EventBroker for RedisStreamsBroker {
             .next()
             .map_or_else(|| "0-0".to_string(), |entry| entry.id);
 
+        let client = self.client.clone();
         let stream_key = self.stream_key.clone();
         let (tx, rx) = mpsc::channel(SUBSCRIBER_BUFFER);
 
@@ -103,6 +144,7 @@ impl EventBroker for RedisStreamsBroker {
             let opts = StreamReadOptions::default()
                 .block(XREAD_BLOCK_MS)
                 .count(XREAD_COUNT);
+            let mut backoff = RECONNECT_INITIAL_BACKOFF;
 
             loop {
                 if tx.is_closed() {
@@ -115,6 +157,7 @@ impl EventBroker for RedisStreamsBroker {
 
                 match reply {
                     Ok(Some(stream_reply)) => {
+                        backoff = RECONNECT_INITIAL_BACKOFF;
                         for key in stream_reply.keys {
                             for entry in key.ids {
                                 last_id = entry.id;
@@ -148,14 +191,41 @@ impl EventBroker for RedisStreamsBroker {
                             }
                         }
                     }
-                    Ok(None) => continue,
+                    Ok(None) => {
+                        backoff = RECONNECT_INITIAL_BACKOFF;
+                    }
                     Err(err) => {
                         tracing::warn!(
                             error = %err,
                             stream = %stream_key,
-                            "redis XREAD error; stopping stream subscription"
+                            backoff_ms = backoff.as_millis() as u64,
+                            "redis XREAD error; reconnecting subscription from last_id"
                         );
-                        break;
+                        loop {
+                            if tx.is_closed() {
+                                return;
+                            }
+                            tokio::time::sleep(backoff).await;
+                            if tx.is_closed() {
+                                return;
+                            }
+                            match client.get_multiplexed_async_connection().await {
+                                Ok(new_conn) => {
+                                    conn = new_conn;
+                                    break;
+                                }
+                                Err(reconn_err) => {
+                                    tracing::warn!(
+                                        error = %reconn_err,
+                                        stream = %stream_key,
+                                        backoff_ms = backoff.as_millis() as u64,
+                                        "redis subscriber reconnect failed; retrying"
+                                    );
+                                    backoff =
+                                        (backoff.saturating_mul(2)).min(RECONNECT_MAX_BACKOFF);
+                                }
+                            }
+                        }
                     }
                 }
             }

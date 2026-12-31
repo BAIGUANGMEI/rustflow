@@ -23,12 +23,14 @@ message RegisterWorkerResponse {
   string worker_id = 1;
   string work_pool_id = 2;
   uint64 heartbeat_interval_ms = 3;
+  string session_id = 4;
 }
 
 message HeartbeatRequest {
   string worker_id = 1;
   string status = 2;
   uint32 active_runs = 3;
+  string session_id = 4;
 }
 
 message HeartbeatResponse {
@@ -40,12 +42,14 @@ message StreamWorkRequest {
   string worker_id = 1;
   string work_pool_id = 2;
   uint32 max_concurrent = 3;
+  string session_id = 4;
 }
 
 message PollWorkRequest {
   string worker_id = 1;
   string work_pool_id = 2;
   uint32 limit = 3;
+  string session_id = 4;
 }
 
 message WorkAssignment {
@@ -67,6 +71,7 @@ message ReportInfraEventRequest {
   string event_kind = 3;
   string message = 4;
   google.protobuf.Timestamp occurred_at = 5;
+  string session_id = 6;
 }
 
 message ReportInfraEventResponse {

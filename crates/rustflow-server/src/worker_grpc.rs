@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
+use uuid::Uuid;
 
 use crate::grpc::{flow_run_to_proto, map_err_to_status};
 use crate::metrics::MetricsRegistry;
@@ -101,6 +102,18 @@ where
     T::from_str(raw).map_err(|err| Status::invalid_argument(format!("invalid {field}: {err}")))
 }
 
+fn parse_opt_id<T>(raw: &str, field: &str) -> Result<Option<T>, Status>
+where
+    T: FromStr,
+    T::Err: std::fmt::Display,
+{
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    parse_id(trimmed, field).map(Some)
+}
+
 async fn build_work_assignment(
     storage: &dyn StorageBackend,
     run: FlowRun,
@@ -173,6 +186,7 @@ impl WorkerService for WorkerGrpcService {
             worker_id: worker.id.to_string(),
             work_pool_id: pool.id.to_string(),
             heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
+            session_id: worker.session_id.map(|s| s.to_string()).unwrap_or_default(),
         }))
     }
 
@@ -182,6 +196,7 @@ impl WorkerService for WorkerGrpcService {
     ) -> Result<Response<v1::HeartbeatResponse>, Status> {
         let req = request.into_inner();
         let worker_id: WorkerId = parse_id(&req.worker_id, "worker_id")?;
+        let session_id: Option<Uuid> = parse_opt_id(&req.session_id, "session_id")?;
         let now = now_utc();
         let status = if req.status.trim().is_empty() {
             "online".to_string()
@@ -191,7 +206,7 @@ impl WorkerService for WorkerGrpcService {
         let _ = self
             .storage
             .workers()
-            .heartbeat_worker(worker_id, &status, now)
+            .heartbeat_worker_with_session(worker_id, session_id, &status, now)
             .await
             .map_err(map_err_to_status)?;
 
@@ -207,7 +222,8 @@ impl WorkerService for WorkerGrpcService {
     ) -> Result<Response<v1::PollWorkResponse>, Status> {
         let req = request.into_inner();
         let pool_id = parse_id(&req.work_pool_id, "work_pool_id")?;
-        let worker_id = WorkerId::from_str(req.worker_id.trim()).ok();
+        let worker_id: Option<WorkerId> = parse_opt_id(&req.worker_id, "worker_id")?;
+        let session_id: Option<Uuid> = parse_opt_id(&req.session_id, "session_id")?;
         let pool = self
             .storage
             .work_pools()
@@ -225,9 +241,10 @@ impl WorkerService for WorkerGrpcService {
         let runs = self
             .storage
             .flow_runs()
-            .claim_pending_flow_runs_for_worker(
+            .claim_pending_flow_runs_for_worker_session(
                 pool_id,
                 worker_id,
+                session_id,
                 req.limit.clamp(1, MAX_WORK_CLAIM_LIMIT),
                 now_utc(),
             )
@@ -249,14 +266,15 @@ impl WorkerService for WorkerGrpcService {
     ) -> Result<Response<Self::StreamWorkStream>, Status> {
         let req = request.into_inner();
         let pool_id = parse_id(&req.work_pool_id, "work_pool_id")?;
-        let worker_id = WorkerId::from_str(req.worker_id.trim()).ok();
+        let worker_id: Option<WorkerId> = parse_opt_id(&req.worker_id, "worker_id")?;
+        let session_id: Option<Uuid> = parse_opt_id(&req.session_id, "session_id")?;
         let _pool = self
             .storage
             .work_pools()
             .get_work_pool(pool_id)
             .await
             .map_err(map_err_to_status)?;
-        let _batch_limit = req.max_concurrent.clamp(1, MAX_WORK_CLAIM_LIMIT);
+        let max_concurrent = req.max_concurrent.clamp(1, MAX_WORK_CLAIM_LIMIT);
 
         let notify = self.work_hub.notifier(pool_id);
         let work_hub = self.work_hub.clone();
@@ -279,8 +297,8 @@ impl WorkerService for WorkerGrpcService {
                     },
                 };
 
-                // Register notification waiter before checking paused state / claiming so wake-ups
-                // during DB queries are never missed.
+                // Register notification waiter before checking paused state / capacity / claiming
+                // so wake-ups during DB queries are never missed.
                 let notified = notify.notified();
                 let pool = match storage.work_pools().get_work_pool(pool_id).await {
                     Ok(p) => p,
@@ -290,43 +308,89 @@ impl WorkerService for WorkerGrpcService {
                     }
                 };
                 if !pool.paused {
-                    let template_json = serde_json::to_string(&pool.base_job_template)
-                        .unwrap_or_else(|_| "{}".to_string());
-                    match storage
-                        .flow_runs()
-                        .claim_pending_flow_runs_for_worker(pool_id, worker_id, 1, now_utc())
-                        .await
-                    {
-                        Ok(mut runs) if !runs.is_empty() => {
-                            let run = runs.remove(0);
-                            if tx.is_closed() {
-                                let _ = storage
-                                    .flow_runs()
-                                    .apply_flow_run_state(ApplyFlowRunState {
-                                        flow_run_id: run.id,
-                                        expected_version: run.version,
-                                        state: RunState::scheduled(run.scheduled_start_time)
-                                            .with_message(
-                                                "requeued: worker stream closed before delivery",
-                                            ),
-                                        reason: Some(
-                                            "requeued: worker stream closed before delivery"
-                                                .to_string(),
-                                        ),
-                                    })
-                                    .await;
-                                work_hub.notify_pool(pool_id);
+                    let has_capacity = if let Some(wid) = worker_id {
+                        match storage.flow_runs().count_active_runs_for_worker(wid).await {
+                            Ok(active) => active < max_concurrent,
+                            Err(err) => {
+                                permit.send(Err(map_err_to_status(err)));
                                 break;
                             }
-                            let assignment =
-                                build_work_assignment(storage.as_ref(), run, &template_json).await;
-                            permit.send(Ok(assignment));
-                            continue;
                         }
-                        Ok(_) => {}
-                        Err(err) => {
-                            permit.send(Err(map_err_to_status(err)));
-                            break;
+                    } else {
+                        true
+                    };
+
+                    if has_capacity {
+                        let template_json = serde_json::to_string(&pool.base_job_template)
+                            .unwrap_or_else(|_| "{}".to_string());
+                        match storage
+                            .flow_runs()
+                            .claim_pending_flow_runs_for_worker_session(
+                                pool_id,
+                                worker_id,
+                                session_id,
+                                1,
+                                now_utc(),
+                            )
+                            .await
+                        {
+                            Ok(mut runs) if !runs.is_empty() => {
+                                let run = runs.remove(0);
+                                let run_id = run.id;
+                                let run_version = run.version;
+                                let run_scheduled = run.scheduled_start_time;
+                                let run_details = run.state_details.clone();
+                                if tx.is_closed() || shutdown.is_cancelled() {
+                                    let _ = storage
+                                        .flow_runs()
+                                        .apply_flow_run_state(ApplyFlowRunState {
+                                            flow_run_id: run_id,
+                                            expected_version: run_version,
+                                            state: RunState::scheduled(run_scheduled)
+                                                .with_details(run_details)
+                                                .with_message(
+                                                    "requeued: worker stream closed before delivery",
+                                                ),
+                                            reason: Some(
+                                                "requeued: worker stream closed before delivery"
+                                                    .to_string(),
+                                            ),
+                                        })
+                                        .await;
+                                    work_hub.notify_pool(pool_id);
+                                    break;
+                                }
+                                let assignment =
+                                    build_work_assignment(storage.as_ref(), run, &template_json)
+                                        .await;
+                                if tx.is_closed() || shutdown.is_cancelled() {
+                                    let _ = storage
+                                        .flow_runs()
+                                        .apply_flow_run_state(ApplyFlowRunState {
+                                            flow_run_id: run_id,
+                                            expected_version: run_version,
+                                            state: RunState::scheduled(run_scheduled)
+                                                .with_details(run_details)
+                                                .with_message(
+                                                    "requeued: worker stream closed before delivery",
+                                                ),
+                                            reason: Some(
+                                                "requeued: worker stream closed before delivery"
+                                                    .to_string(),
+                                            ),
+                                        })
+                                        .await;
+                                    work_hub.notify_pool(pool_id);
+                                    break;
+                                }
+                                permit.send(Ok(assignment));
+                                continue;
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                permit.send(Err(map_err_to_status(err)));
+                                break;
+                            }
                         }
                     }
                 }
@@ -350,58 +414,50 @@ impl WorkerService for WorkerGrpcService {
     ) -> Result<Response<v1::ReportInfraEventResponse>, Status> {
         let req = request.into_inner();
         let flow_run_id: FlowRunId = parse_id(&req.flow_run_id, "flow_run_id")?;
+        let worker_id: Option<WorkerId> = parse_opt_id(&req.worker_id, "worker_id")?;
+        let session_id: Option<Uuid> = parse_opt_id(&req.session_id, "session_id")?;
 
         match req.event_kind.as_str() {
-            "process_cancelled" => {
-                let run = self
-                    .storage
-                    .flow_runs()
-                    .get_flow_run(flow_run_id)
-                    .await
-                    .map_err(map_err_to_status)?;
-                if !run.state_type.is_terminal() {
-                    let cancelled = RunState::cancelled().with_message(req.message.clone());
-                    let _ = self
+            "process_cancelled" | "process_failed" | "crashed" => {
+                const MAX_CAS_RETRIES: usize = 3;
+                let mut last_err = None;
+                let mut applied_type: Option<StateType> = None;
+
+                for attempt in 0..MAX_CAS_RETRIES {
+                    let run = self
                         .storage
                         .flow_runs()
-                        .apply_flow_run_state(ApplyFlowRunState {
-                            flow_run_id,
-                            expected_version: run.version,
-                            state: cancelled,
-                            reason: Some(req.message.clone()),
-                        })
+                        .get_flow_run(flow_run_id)
                         .await
                         .map_err(map_err_to_status)?;
-                    if let Some(ref metrics) = self.metrics {
-                        metrics.inc_flow_run_state(StateType::Cancelled);
+
+                    if let Some(wid) = worker_id {
+                        let owner_mismatch = run.worker_id != Some(wid)
+                            || (session_id.is_some() && run.worker_session_id != session_id)
+                            || run.state_type == StateType::Scheduled;
+                        if owner_mismatch {
+                            return Err(Status::failed_precondition(
+                                "worker/session no longer owns flow run",
+                            ));
+                        }
                     }
-                    self.emit_event(
-                        "rustflow.flow-run.cancelled".to_string(),
-                        flow_run_id.to_string(),
-                        "flow_run",
-                        json!({
-                            "worker_id": req.worker_id,
-                            "message": req.message,
-                        }),
-                    )
-                    .await;
-                }
-            }
-            "process_failed" | "crashed" => {
-                let run = self
-                    .storage
-                    .flow_runs()
-                    .get_flow_run(flow_run_id)
-                    .await
-                    .map_err(map_err_to_status)?;
-                if !run.state_type.is_terminal() {
-                    let target_type = if run.state_type == StateType::Cancelling {
+
+                    if run.state_type.is_terminal() {
+                        applied_type = None;
+                        last_err = None;
+                        break;
+                    }
+
+                    let target_type = if req.event_kind == "process_cancelled"
+                        || run.state_type == StateType::Cancelling
+                    {
                         StateType::Cancelled
                     } else {
                         StateType::Crashed
                     };
                     let target_state = RunState::new(target_type).with_message(req.message.clone());
-                    let _ = self
+
+                    match self
                         .storage
                         .flow_runs()
                         .apply_flow_run_state(ApplyFlowRunState {
@@ -411,7 +467,26 @@ impl WorkerService for WorkerGrpcService {
                             reason: Some(req.message.clone()),
                         })
                         .await
-                        .map_err(map_err_to_status)?;
+                    {
+                        Ok(_) => {
+                            applied_type = Some(target_type);
+                            last_err = None;
+                            break;
+                        }
+                        Err(err @ rustflow_core::RustflowError::VersionMismatch { .. })
+                            if attempt + 1 < MAX_CAS_RETRIES =>
+                        {
+                            last_err = Some(err);
+                            continue;
+                        }
+                        Err(err) => return Err(map_err_to_status(err)),
+                    }
+                }
+
+                if let Some(err) = last_err {
+                    return Err(map_err_to_status(err));
+                }
+                if let Some(target_type) = applied_type {
                     if let Some(ref metrics) = self.metrics {
                         metrics.inc_flow_run_state(target_type);
                     }
