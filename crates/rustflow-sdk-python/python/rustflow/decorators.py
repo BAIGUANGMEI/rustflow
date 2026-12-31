@@ -83,6 +83,45 @@ def _parse_wait_seconds(scheduled_time: Optional[str], fallback: float) -> float
         return fallback
 
 
+def _scope_local_refs(node: Any, reference: str) -> Any:
+    """Rebase local pointers without mutating the model's cached schema."""
+    if isinstance(node, list):
+        return [_scope_local_refs(child, reference) for child in node]
+    if not isinstance(node, dict):
+        return node
+    result = {key: _scope_local_refs(value, reference) for key, value in node.items()}
+    ref = node.get("$ref")
+    if isinstance(ref, str) and (ref == "#" or ref.startswith("#/")):
+        result["$ref"] = reference + ref[1:]
+    return result
+
+
+def _model_schema(ann: Any, defs: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Give each model its own local definitions, including recursive ones."""
+    name = getattr(ann, "__name__", None)
+    if defs is None or not name:
+        return ann.model_json_schema()
+    key = name
+    index = 1
+    while True:
+        escaped = key.replace("~", "~0").replace("/", "~1")
+        reference = f"#/$defs/{escaped}"
+        # Keep nested $defs in the model itself. Hoisting them would let
+        # another model overwrite them, or a recursive root overwrite itself.
+        try:
+            schema = ann.model_json_schema(ref_template=reference + "/$defs/{model}")
+        except TypeError:
+            # Some model-like classes expose only a no-argument schema method.
+            schema = _scope_local_refs(ann.model_json_schema(), reference)
+        if not isinstance(schema, dict):
+            return {"type": "object"}
+        if key not in defs or defs[key] == schema:
+            defs[key] = schema
+            return {"$ref": reference}
+        index += 1
+        key = f"{name}_{index}"
+
+
 def _annotation_to_schema(ann: Any, defs: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     origin = typing.get_origin(ann)
     if ann is type(None):
@@ -132,18 +171,7 @@ def _annotation_to_schema(ann: Any, defs: Optional[dict[str, Any]] = None) -> di
         return enum_schema
     if hasattr(ann, "model_json_schema") and callable(ann.model_json_schema):
         try:
-            model_schema = ann.model_json_schema()
-            if isinstance(model_schema, dict):
-                sub_defs = model_schema.pop("$defs", None)
-                if defs is not None and isinstance(sub_defs, dict):
-                    for k, v in sub_defs.items():
-                        defs.setdefault(k, v)
-                if defs is not None:
-                    def_name = getattr(ann, "__name__", None)
-                    if def_name:
-                        defs[def_name] = model_schema
-                        return {"$ref": f"#/$defs/{def_name}"}
-                return model_schema
+            return _model_schema(ann, defs)
         except Exception:
             return {"type": "object"}
     if origin is typing.Union or isinstance(ann, types.UnionType):

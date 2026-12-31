@@ -50,3 +50,73 @@ def test_model_uses_its_json_aliases_in_deployment_and_history(rustflow_server):
         parameters={"requests": items}, interval=600,
     )
     assert dep["parameters"] == expected
+
+
+def test_recursive_model_validates_children_instead_of_overwriting_its_definition(rustflow_server):
+    from urllib.error import HTTPError
+
+    pydantic = pytest.importorskip("pydantic", minversion="2")
+
+    class Node(pydantic.BaseModel):
+        value: int
+        children: list["Node"] = []
+
+    @flow(api_url=rustflow_server)
+    def sample(tree: Node):
+        pass
+
+    dep = sample.deploy("trees", work_pool="typed", entrypoint="job.py:sample")
+    url = f"{rustflow_server}/api/v1/deployments/{dep['id']}/run"
+    status, _ = http_json("POST", url, {"parameters": {"tree": {"value": 1, "children": [{"value": 2}]}}})
+    assert status == 201
+    with pytest.raises(HTTPError) as error:
+        http_json("POST", url, {"parameters": {"tree": {"value": 1, "children": [{"value": "bad"}]}}})
+    assert error.value.code == 400
+
+
+def test_distinct_models_with_identical_names_keep_separate_references(rustflow_server):
+    from urllib.error import HTTPError
+
+    pydantic = pytest.importorskip("pydantic", minversion="2")
+    source = pydantic.create_model("Item", serial=(int, ...))
+    target = pydantic.create_model("Item", code=(str, ...))
+
+    @flow(api_url=rustflow_server)
+    def sample(left: source, right: target, again: source):
+        pass
+
+    schema = sample.parameter_schema
+    assert schema["properties"]["left"] == schema["properties"]["again"]
+    assert schema["properties"]["left"] != schema["properties"]["right"]
+    dep = sample.deploy("pair", work_pool="typed", entrypoint="job.py:sample")
+    url = f"{rustflow_server}/api/v1/deployments/{dep['id']}/run"
+    params = {"left": {"serial": 3}, "right": {"code": "A"}, "again": {"serial": 6}}
+    assert http_json("POST", url, {"parameters": params})[0] == 201
+    params["left"] = {"code": "B"}
+    with pytest.raises(HTTPError) as error:
+        http_json("POST", url, {"parameters": params})
+    assert error.value.code == 400
+
+
+def test_custom_schema_without_template_preserves_its_local_refs(rustflow_server):
+    from urllib.error import HTTPError
+
+    class LegacyModel:
+        @staticmethod
+        def model_json_schema():
+            return {
+                "type": "object",
+                "properties": {"count": {"$ref": "#/$defs/Count"}},
+                "$defs": {"Count": {"type": "integer"}},
+            }
+
+    @flow(api_url=rustflow_server)
+    def sample(config: LegacyModel):
+        pass
+
+    dep = sample.deploy("legacy", work_pool="typed", entrypoint="job.py:sample")
+    url = f"{rustflow_server}/api/v1/deployments/{dep['id']}/run"
+    assert http_json("POST", url, {"parameters": {"config": {"count": 12}}})[0] == 201
+    with pytest.raises(HTTPError) as error:
+        http_json("POST", url, {"parameters": {"config": {"count": "bad"}}})
+    assert error.value.code == 400
