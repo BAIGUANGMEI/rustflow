@@ -110,3 +110,46 @@ sys.stderr.buffer.write(b'b' * 65533 + '🚀-err'.encode())"#
     assert!(out == format!("{}{}雪🚀-out", "x".repeat(65_536), "a".repeat(65_534)));
     assert!(err == format!("{}🚀-err", "b".repeat(65_533)));
 }
+
+#[tokio::test]
+#[ignore = "Requires running Docker daemon with python:3.12-slim available"]
+async fn docker_cancel_closes_the_follow_stream_and_removes_the_running_container() {
+    use std::time::Duration;
+    let daemon = bollard::Docker::connect_with_local_defaults().unwrap();
+    let driver = DockerDriver::new(daemon.clone(), None);
+    let job = RenderedJob {
+        command: vec![
+            "python".into(),
+            "-c".into(),
+            "import socket, time; print(socket.gethostname(), flush=True); time.sleep(20)".into(),
+        ],
+        working_dir: None,
+        env: HashMap::new(),
+        image: Some("python:3.12-slim".into()),
+        network_mode: Some("none".into()),
+        namespace: None,
+        service_account: None,
+    };
+    let cancel = CancellationToken::new();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let (report, id) = tokio::join!(
+        driver.execute_with_logs(job, cancel.clone(), Some(tx)),
+        async {
+            let first = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+            cancel.cancel();
+            first.unwrap().unwrap().line
+        }
+    );
+    let report = report.unwrap();
+    assert!(!report.success);
+    assert_eq!(report.exit_code, None);
+    assert!(rx.is_closed());
+    assert!(report.stdout_tail.contains(&id));
+    assert!(matches!(
+        daemon.inspect_container(&id, None).await,
+        Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404,
+            ..
+        })
+    ));
+}

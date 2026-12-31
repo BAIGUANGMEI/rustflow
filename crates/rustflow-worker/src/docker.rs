@@ -1,6 +1,7 @@
 //! Container [`InfraDriver`] executing flow runs inside Docker containers via `bollard`.
 
 use std::fmt;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bollard::Docker;
@@ -16,7 +17,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::driver::{ExecutionReport, InfraDriver, LogLineSender, LogStream, RenderedJob};
-use crate::output::OutputCapture;
+use crate::output::{OutputCapture, with_output};
+
+const LOG_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Executes jobs as ephemeral Docker containers, capturing bounded stdout/stderr tails
 /// and force-removing every container on completion, error, or cancellation.
@@ -65,37 +68,32 @@ impl DockerDriver {
         }
     }
 
-    fn spawn_live_log_stream(
+    async fn read_logs(
         &self,
-        container_id: String,
-        log_tx: Option<LogLineSender>,
-    ) -> tokio::task::JoinHandle<(String, String)> {
-        let docker = self.docker.clone();
-        tokio::spawn(async move {
-            let opts = LogsOptions {
-                stdout: true,
-                stderr: true,
-                follow: true,
-                ..Default::default()
-            };
-            let mut stream = docker.logs(&container_id, Some(opts));
-            let mut stdout = OutputCapture::new(LogStream::Stdout, log_tx.clone());
-            let mut stderr = OutputCapture::new(LogStream::Stderr, log_tx);
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(LogOutput::StdOut { message } | LogOutput::Console { message }) => {
-                        stdout.push(&message)
-                    }
-                    Ok(LogOutput::StdErr { message }) => stderr.push(&message),
-                    Ok(LogOutput::StdIn { .. }) => {}
-                    Err(err) => {
-                        tracing::warn!(%container_id, error = %err, "error streaming docker container logs");
-                        break;
-                    }
+        container_id: &str,
+        stdout: &mut OutputCapture,
+        stderr: &mut OutputCapture,
+    ) {
+        let opts = LogsOptions {
+            stdout: true,
+            stderr: true,
+            follow: true,
+            ..Default::default()
+        };
+        let mut stream = self.docker.logs(container_id, Some(opts));
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(LogOutput::StdOut { message } | LogOutput::Console { message }) => {
+                    stdout.push(&message)
+                }
+                Ok(LogOutput::StdErr { message }) => stderr.push(&message),
+                Ok(LogOutput::StdIn { .. }) => {}
+                Err(err) => {
+                    tracing::warn!(%container_id, error = %err, "error streaming docker container logs");
+                    break;
                 }
             }
-            (stdout.finish(), stderr.finish())
-        })
+        }
     }
 }
 
@@ -184,28 +182,30 @@ impl InfraDriver for DockerDriver {
             )));
         }
 
-        let log_task = self.spawn_live_log_stream(container_id.clone(), log_tx);
-
+        let mut stdout = OutputCapture::new(LogStream::Stdout, log_tx.clone());
+        let mut stderr = OutputCapture::new(LogStream::Stderr, log_tx);
         let mut wait_stream = self
             .docker
             .wait_container(&container_id, None::<WaitContainerOptions>);
-
-        let exit_code_result = tokio::select! {
-            () = cancel.cancelled() => {
-                self.remove_container_best_effort(&container_id).await;
-                log_task.abort();
-                return Ok(ExecutionReport {
-                    exit_code: None,
-                    stdout_tail: String::new(),
-                    stderr_tail: "docker container cancelled".to_string(),
-                    success: false,
-                });
-            }
-            next = wait_stream.next() => next,
+        let outcome = tokio::select! {
+            () = cancel.cancelled() => None,
+            next = with_output(
+                wait_stream.next(),
+                self.read_logs(&container_id, &mut stdout, &mut stderr),
+                LOG_DRAIN_TIMEOUT,
+            ) => Some(next),
         };
-
-        let (stdout_tail, mut stderr_tail) = log_task.await.unwrap_or_default();
+        let stdout_tail = stdout.finish();
+        let mut stderr_tail = stderr.finish();
         self.remove_container_best_effort(&container_id).await;
+        let Some(exit_code_result) = outcome else {
+            return Ok(ExecutionReport {
+                exit_code: None,
+                stdout_tail,
+                stderr_tail: "docker container cancelled".to_string(),
+                success: false,
+            });
+        };
 
         let exit_code = match exit_code_result {
             Some(Ok(resp)) => i32::try_from(resp.status_code).ok(),
