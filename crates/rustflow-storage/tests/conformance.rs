@@ -1537,6 +1537,7 @@ async fn conformance_work_queues_decay_and_deployment_limits(backend: Arc<dyn St
         initial_state: RunState::scheduled(Some(t0 - Duration::seconds(5))),
         parameters: json!({}),
         idempotency_key: None,
+        skip_late_expiration: false,
     };
 
     let r_unqueued = backend
@@ -2093,6 +2094,7 @@ async fn conformance_audit_storage_hardening(backend: Arc<dyn StorageBackend>) {
             initial_state: RunState::scheduled(Some(now - Duration::seconds(2))),
             parameters: json!({}),
             idempotency_key: Some("audit-idem-key-1".to_string()),
+            skip_late_expiration: false,
         })
         .await
         .expect("create r1");
@@ -2109,6 +2111,7 @@ async fn conformance_audit_storage_hardening(backend: Arc<dyn StorageBackend>) {
             initial_state: RunState::scheduled(Some(now - Duration::seconds(1))),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         })
         .await
         .expect("create r2");
@@ -2125,6 +2128,7 @@ async fn conformance_audit_storage_hardening(backend: Arc<dyn StorageBackend>) {
             initial_state: RunState::scheduled(Some(now - Duration::seconds(1))),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         })
         .await
         .expect("create r3");
@@ -2658,6 +2662,7 @@ async fn conformance_resilience_recovery_queries(backend: Arc<dyn StorageBackend
             initial_state: RunState::scheduled(Some(now - Duration::seconds(10))),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         })
         .await
         .expect("create run_a");

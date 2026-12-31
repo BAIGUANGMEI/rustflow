@@ -7,8 +7,8 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use rustflow_core::{
-    ApplyFlowRunState, DeploymentId, FlowRun, FlowRunId, OrphanRunAction, ReaperSettings, Result,
-    RunState, RustflowError, StateType, now_utc,
+    ApplyFlowRunState, DeploymentId, FlowRun, FlowRunId, MAX_SCHEDULE_WINDOW_SECS, OrphanRunAction,
+    ReaperSettings, Result, RunState, RustflowError, StateType, now_utc,
 };
 use rustflow_storage::StorageBackend;
 use serde_json::json;
@@ -49,15 +49,19 @@ impl Default for ReaperConfig {
     }
 }
 
+fn safe_window_duration(secs: i64) -> Duration {
+    Duration::seconds(secs.clamp(0, MAX_SCHEDULE_WINDOW_SECS))
+}
+
 impl From<&ReaperSettings> for ReaperConfig {
     fn from(s: &ReaperSettings) -> Self {
         Self {
             interval: StdDuration::from_secs(s.interval_secs.max(1)),
-            worker_stale_after: Duration::seconds(
+            worker_stale_after: safe_window_duration(
                 i64::try_from(s.worker_stale_after_secs.max(1)).unwrap_or(60),
             ),
-            startup_grace: Duration::seconds(i64::try_from(s.startup_grace_secs).unwrap_or(60)),
-            pending_timeout: Duration::seconds(
+            startup_grace: safe_window_duration(i64::try_from(s.startup_grace_secs).unwrap_or(60)),
+            pending_timeout: safe_window_duration(
                 i64::try_from(s.pending_timeout_secs).unwrap_or(120),
             ),
             orphan_pending_action: s.orphan_pending_action,
@@ -77,6 +81,7 @@ pub struct ReaperTickSummary {
     pub expired_scheduled_runs: u64,
     pub orphan_runs_requeued: u64,
     pub orphan_runs_crashed: u64,
+    pub orphan_runs_cancelled: u64,
 }
 
 /// Periodically reclaims expired TTL leases, detects offline workers, expires late runs,
@@ -137,19 +142,24 @@ impl LeaseReaperService {
         let lease_summary = self.storage.leases().reap_expired_leases(now).await?;
         let expired_scheduled_runs = self.expire_late_scheduled_runs(now).await?;
 
-        let (workers_marked_offline, orphan_runs_requeued, orphan_runs_crashed) =
-            if include_worker_liveness {
-                let worker_cutoff = now - self.config.worker_stale_after;
-                let offline = self
-                    .storage
-                    .workers()
-                    .mark_stale_workers_offline(worker_cutoff)
-                    .await?;
-                let (requeued, crashed) = self.recover_orphan_runs(now).await?;
-                (offline, requeued, crashed)
-            } else {
-                (0, 0, 0)
-            };
+        let (
+            workers_marked_offline,
+            orphan_runs_requeued,
+            orphan_runs_crashed,
+            orphan_runs_cancelled,
+        ) = if include_worker_liveness {
+            let stale_after = safe_window_duration(self.config.worker_stale_after.num_seconds());
+            let worker_cutoff = now.checked_sub_signed(stale_after).unwrap_or(now);
+            let offline = self
+                .storage
+                .workers()
+                .mark_stale_workers_offline(worker_cutoff)
+                .await?;
+            let (requeued, crashed, cancelled) = self.recover_orphan_runs(now).await?;
+            (offline, requeued, crashed, cancelled)
+        } else {
+            (0, 0, 0, 0)
+        };
 
         Ok(ReaperTickSummary {
             reaped_leases: lease_summary.reaped_leases,
@@ -158,14 +168,20 @@ impl LeaseReaperService {
             expired_scheduled_runs,
             orphan_runs_requeued,
             orphan_runs_crashed,
+            orphan_runs_cancelled,
         })
     }
 
     async fn expire_late_scheduled_runs(&self, now: DateTime<Utc>) -> Result<u64> {
+        let default_exp_secs = self
+            .config
+            .default_late_run_expiration
+            .map(|d| d.num_seconds().clamp(0, MAX_SCHEDULE_WINDOW_SECS))
+            .filter(|&s| s > 0);
         let candidates = self
             .storage
             .flow_runs()
-            .list_overdue_scheduled_runs(now, REAPER_BATCH_LIMIT)
+            .list_expirable_scheduled_runs(now, default_exp_secs, REAPER_BATCH_LIMIT)
             .await?;
         if candidates.is_empty() {
             return Ok(0);
@@ -178,6 +194,9 @@ impl LeaseReaperService {
             let Some(scheduled_at) = run.scheduled_start_time else {
                 continue;
             };
+            if run.skip_late_expiration {
+                continue;
+            }
             let expiration = if let Some(dep_id) = run.deployment_id {
                 if let Some(&cached) = dep_exp_cache.get(&dep_id) {
                     cached
@@ -185,7 +204,7 @@ impl LeaseReaperService {
                     let resolved = match self.storage.deployments().get_deployment(dep_id).await {
                         Ok(dep) => match dep.late_run_expiration_secs {
                             Some(s) if s <= 0 => None,
-                            Some(s) => Some(Duration::seconds(s)),
+                            Some(s) => Some(safe_window_duration(s)),
                             None => self.config.default_late_run_expiration,
                         },
                         Err(_) => self.config.default_late_run_expiration,
@@ -200,7 +219,10 @@ impl LeaseReaperService {
             let Some(exp) = expiration else {
                 continue;
             };
-            if exp <= Duration::zero() || scheduled_at + exp > now {
+            let Some(expires_at) = scheduled_at.checked_add_signed(exp) else {
+                continue;
+            };
+            if exp <= Duration::zero() || expires_at > now {
                 continue;
             }
 
@@ -234,7 +256,7 @@ impl LeaseReaperService {
         Ok(expired)
     }
 
-    async fn recover_orphan_runs(&self, now: DateTime<Utc>) -> Result<(u64, u64)> {
+    async fn recover_orphan_runs(&self, now: DateTime<Utc>) -> Result<(u64, u64, u64)> {
         let mut seen: HashSet<FlowRunId> = HashSet::new();
         let mut orphans: Vec<FlowRun> = Vec::new();
 
@@ -250,7 +272,8 @@ impl LeaseReaperService {
         }
 
         if self.config.pending_timeout > Duration::zero() {
-            let pending_cutoff = now - self.config.pending_timeout;
+            let timeout = safe_window_duration(self.config.pending_timeout.num_seconds());
+            let pending_cutoff = now.checked_sub_signed(timeout).unwrap_or(now);
             for run in self
                 .storage
                 .flow_runs()
@@ -265,18 +288,47 @@ impl LeaseReaperService {
 
         let mut requeued = 0u64;
         let mut crashed = 0u64;
+        let mut cancelled = 0u64;
 
         for run in orphans {
+            if run.state_type == StateType::Cancelling {
+                let reason =
+                    "orphaned cancelling run finalized: worker offline or stale".to_string();
+                let target = RunState::cancelled().with_message(&reason);
+                match self
+                    .storage
+                    .flow_runs()
+                    .apply_flow_run_state(ApplyFlowRunState {
+                        flow_run_id: run.id,
+                        expected_version: run.version,
+                        state: target,
+                        reason: Some(reason.clone()),
+                    })
+                    .await
+                {
+                    Ok(updated) => {
+                        cancelled += 1;
+                        if let Some(pool_id) = updated.work_pool_id
+                            && let Some(ref notify) = self.work_notifier
+                        {
+                            notify(pool_id);
+                        }
+                        if let Some(ref hook) = self.state_change_hook {
+                            hook(updated, StateType::Cancelled, reason);
+                        }
+                    }
+                    Err(RustflowError::VersionMismatch { .. }) => {}
+                    Err(err) => return Err(err),
+                }
+                continue;
+            }
+
             let action = if run.state_type == StateType::Pending {
                 self.config.orphan_pending_action
             } else {
                 self.config.orphan_running_action
             };
-            let requeue_count = run
-                .state_details
-                .get("requeue_count")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as u32;
+            let requeue_count = run.orphan_requeue_count;
 
             if action == OrphanRunAction::Requeue && requeue_count < self.config.max_orphan_requeues
             {
@@ -294,18 +346,17 @@ impl LeaseReaperService {
                     map.insert("requeue_count".to_string(), json!(next_count));
                     map.insert("last_recovered_at".to_string(), json!(now.to_rfc3339()));
                 }
-                let mut target = RunState::scheduled(Some(now)).with_message(&reason);
-                target.details = details;
 
                 match self
                     .storage
                     .flow_runs()
-                    .apply_flow_run_state(ApplyFlowRunState {
-                        flow_run_id: run.id,
-                        expected_version: run.version,
-                        state: target,
-                        reason: Some(reason.clone()),
-                    })
+                    .requeue_orphan_flow_run(
+                        run.id,
+                        run.version,
+                        run.scheduled_start_time,
+                        reason.clone(),
+                        details,
+                    )
                     .await
                 {
                     Ok(updated) => {
@@ -371,7 +422,7 @@ impl LeaseReaperService {
             }
         }
 
-        Ok((requeued, crashed))
+        Ok((requeued, crashed, cancelled))
     }
 
     /// Runs the reaper loop until `shutdown` is cancelled.
@@ -395,7 +446,8 @@ impl LeaseReaperService {
                                 || summary.workers_marked_offline > 0
                                 || summary.expired_scheduled_runs > 0
                                 || summary.orphan_runs_requeued > 0
-                                || summary.orphan_runs_crashed > 0 =>
+                                || summary.orphan_runs_crashed > 0
+                                || summary.orphan_runs_cancelled > 0 =>
                         {
                             tracing::info!(?summary, include_worker_liveness, "reaper sweep completed");
                         }
@@ -463,6 +515,7 @@ mod tests {
             initial_state: RunState::scheduled(Some(scheduled)),
             parameters: json!({}),
             idempotency_key: None,
+            skip_late_expiration: false,
         };
         let r_inherit = storage
             .flow_runs()
@@ -557,6 +610,7 @@ mod tests {
                 initial_state: RunState::pending(),
                 parameters: json!({}),
                 idempotency_key: None,
+                skip_late_expiration: false,
             })
             .await
             .unwrap();
@@ -644,6 +698,7 @@ mod tests {
                 initial_state: RunState::scheduled(Some(t0)),
                 parameters: json!({}),
                 idempotency_key: None,
+                skip_late_expiration: false,
             })
             .await
             .unwrap();
@@ -717,6 +772,7 @@ mod tests {
                 initial_state: RunState::scheduled(Some(now)),
                 parameters: json!({}),
                 idempotency_key: None,
+                skip_late_expiration: false,
             })
             .await
             .unwrap();
@@ -790,6 +846,7 @@ mod tests {
                 initial_state: RunState::scheduled(Some(old)),
                 parameters: json!({}),
                 idempotency_key: None,
+                skip_late_expiration: false,
             })
             .await
             .unwrap();
@@ -832,5 +889,299 @@ mod tests {
             .unwrap();
         assert_eq!(s_after.workers_marked_offline, 1);
         assert_eq!(s_after.orphan_runs_crashed, 1);
+    }
+
+    #[tokio::test]
+    async fn orphan_requeue_count_survives_running_and_preserves_scheduled_time() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        storage.migrate().await.unwrap();
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("reaper", "poison-pill"))
+            .await
+            .unwrap();
+        let pool = storage
+            .work_pools()
+            .upsert_work_pool(UpsertWorkPool::new("p-poison", "process"))
+            .await
+            .unwrap();
+        let worker = storage
+            .workers()
+            .register_worker(RegisterWorker::new(pool.id, "w-poison"), now_utc())
+            .await
+            .unwrap();
+
+        let original_sched = now_utc() - Duration::seconds(300);
+        let run = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: None,
+                work_pool_id: Some(pool.id),
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "poison-run".to_string(),
+                initial_state: RunState::scheduled(Some(original_sched)),
+                parameters: json!({}),
+                idempotency_key: None,
+                skip_late_expiration: false,
+            })
+            .await
+            .unwrap();
+
+        let reaper = LeaseReaperService::new(
+            storage.clone(),
+            ReaperConfig {
+                worker_stale_after: Duration::seconds(1),
+                pending_timeout: Duration::zero(),
+                orphan_running_action: OrphanRunAction::Requeue,
+                max_orphan_requeues: 2,
+                ..ReaperConfig::default()
+            },
+        );
+
+        for expected_requeues in 1..=2u32 {
+            let claimed = storage
+                .flow_runs()
+                .claim_pending_flow_runs_for_worker(pool.id, Some(worker.id), 1, now_utc())
+                .await
+                .unwrap();
+            storage
+                .flow_runs()
+                .apply_flow_run_state(ApplyFlowRunState {
+                    flow_run_id: run.id,
+                    expected_version: claimed[0].version,
+                    // Empty state_details simulating SDK Pending -> Running transition.
+                    state: RunState::running(),
+                    reason: None,
+                })
+                .await
+                .unwrap();
+            storage
+                .workers()
+                .heartbeat_worker(worker.id, "offline", now_utc())
+                .await
+                .unwrap();
+
+            let s = reaper.tick(now_utc()).await.unwrap();
+            assert_eq!(s.orphan_runs_requeued, 1);
+            let after = storage.flow_runs().get_flow_run(run.id).await.unwrap();
+            assert_eq!(after.state_type, StateType::Scheduled);
+            assert_eq!(after.orphan_requeue_count, expected_requeues);
+            assert_eq!(after.scheduled_start_time, Some(original_sched));
+
+            storage
+                .workers()
+                .heartbeat_worker(worker.id, "online", now_utc())
+                .await
+                .unwrap();
+        }
+
+        // Third crash after max_orphan_requeues=2 must crash rather than requeue infinitely.
+        let claimed = storage
+            .flow_runs()
+            .claim_pending_flow_runs_for_worker(pool.id, Some(worker.id), 1, now_utc())
+            .await
+            .unwrap();
+        storage
+            .flow_runs()
+            .apply_flow_run_state(ApplyFlowRunState {
+                flow_run_id: run.id,
+                expected_version: claimed[0].version,
+                state: RunState::running(),
+                reason: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .workers()
+            .heartbeat_worker(worker.id, "offline", now_utc())
+            .await
+            .unwrap();
+        let s3 = reaper.tick(now_utc()).await.unwrap();
+        assert_eq!(s3.orphan_runs_requeued, 0);
+        assert_eq!(s3.orphan_runs_crashed, 1);
+        let final_run = storage.flow_runs().get_flow_run(run.id).await.unwrap();
+        assert_eq!(final_run.state_type, StateType::Crashed);
+        assert_eq!(final_run.orphan_requeue_count, 2);
+    }
+
+    #[tokio::test]
+    async fn cancels_orphaned_cancelling_run_directly_without_requeue() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        storage.migrate().await.unwrap();
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("reaper", "cancelling-orphan"))
+            .await
+            .unwrap();
+        let pool = storage
+            .work_pools()
+            .upsert_work_pool(UpsertWorkPool::new("p-cancel", "process"))
+            .await
+            .unwrap();
+        let worker = storage
+            .workers()
+            .register_worker(RegisterWorker::new(pool.id, "w-cancel"), now_utc())
+            .await
+            .unwrap();
+        let run = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: None,
+                work_pool_id: Some(pool.id),
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "orphan-cancelling".to_string(),
+                initial_state: RunState::scheduled(Some(now_utc())),
+                parameters: json!({}),
+                idempotency_key: None,
+                skip_late_expiration: false,
+            })
+            .await
+            .unwrap();
+        let claimed = storage
+            .flow_runs()
+            .claim_pending_flow_runs_for_worker(pool.id, Some(worker.id), 1, now_utc())
+            .await
+            .unwrap();
+        storage
+            .flow_runs()
+            .apply_flow_run_state(ApplyFlowRunState {
+                flow_run_id: run.id,
+                expected_version: claimed[0].version,
+                state: RunState::cancelling(),
+                reason: Some("operator cancel".to_string()),
+            })
+            .await
+            .unwrap();
+        storage
+            .workers()
+            .heartbeat_worker(worker.id, "offline", now_utc())
+            .await
+            .unwrap();
+
+        let reaper = LeaseReaperService::new(storage.clone(), ReaperConfig::default());
+        let s = reaper.tick(now_utc()).await.unwrap();
+        assert_eq!(s.orphan_runs_cancelled, 1);
+        assert_eq!(s.orphan_runs_requeued, 0);
+        assert_eq!(s.orphan_runs_crashed, 0);
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(run.id)
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Cancelled
+        );
+    }
+
+    #[tokio::test]
+    async fn late_expiration_skips_backfill_and_avoids_head_of_line_starvation() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        storage.migrate().await.unwrap();
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("reaper", "exp-hol"))
+            .await
+            .unwrap();
+
+        let mut no_exp_cmd = UpsertDeployment::new(flow.id, "no-exp");
+        no_exp_cmd.late_run_expiration_secs = Some(0);
+        let no_exp = storage
+            .deployments()
+            .upsert_deployment(no_exp_cmd)
+            .await
+            .unwrap();
+
+        let mut exp_cmd = UpsertDeployment::new(flow.id, "short-exp");
+        exp_cmd.late_run_expiration_secs = Some(60);
+        let exp = storage
+            .deployments()
+            .upsert_deployment(exp_cmd)
+            .await
+            .unwrap();
+
+        let now = now_utc();
+        // 220 older non-expiring overdue runs must NOT block expiring `short-exp`.
+        for idx in 0..220i64 {
+            storage
+                .flow_runs()
+                .create_flow_run(CreateFlowRun {
+                    flow_id: flow.id,
+                    deployment_id: Some(no_exp.id),
+                    work_pool_id: None,
+                    work_queue_id: None,
+                    parent_task_run_id: None,
+                    root_flow_run_id: None,
+                    name: format!("old-non-exp-{idx}"),
+                    initial_state: RunState::scheduled(Some(now - Duration::seconds(10_000 - idx))),
+                    parameters: json!({}),
+                    idempotency_key: None,
+                    skip_late_expiration: false,
+                })
+                .await
+                .unwrap();
+        }
+        let expirable = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: Some(exp.id),
+                work_pool_id: None,
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "newer-expirable".to_string(),
+                initial_state: RunState::scheduled(Some(now - Duration::seconds(120))),
+                parameters: json!({}),
+                idempotency_key: None,
+                skip_late_expiration: false,
+            })
+            .await
+            .unwrap();
+        let backfill = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: Some(exp.id),
+                work_pool_id: None,
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "historical-backfill".to_string(),
+                initial_state: RunState::scheduled(Some(now - Duration::seconds(86_400))),
+                parameters: json!({}),
+                idempotency_key: None,
+                skip_late_expiration: true,
+            })
+            .await
+            .unwrap();
+
+        let reaper = LeaseReaperService::new(storage.clone(), ReaperConfig::default());
+        let s = reaper.tick_with_worker_liveness(now, false).await.unwrap();
+        assert_eq!(s.expired_scheduled_runs, 1);
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(expirable.id)
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Cancelled
+        );
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(backfill.id)
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Scheduled
+        );
     }
 }

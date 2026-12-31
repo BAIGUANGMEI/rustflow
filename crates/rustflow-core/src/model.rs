@@ -361,6 +361,8 @@ pub struct Deployment {
     pub catchup_window_secs: Option<i64>,
     #[serde(default)]
     pub late_run_expiration_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_resumed_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub entrypoint: Option<String>,
     #[serde(default)]
@@ -464,6 +466,10 @@ pub struct FlowRun {
     pub work_queue_id: Option<WorkQueueId>,
     #[serde(default)]
     pub worker_id: Option<WorkerId>,
+    #[serde(default)]
+    pub orphan_requeue_count: u32,
+    #[serde(default)]
+    pub skip_late_expiration: bool,
     pub parent_task_run_id: Option<TaskRunId>,
     pub root_flow_run_id: Option<FlowRunId>,
     pub name: String,
@@ -496,6 +502,8 @@ pub struct CreateFlowRun {
     pub initial_state: RunState,
     pub parameters: serde_json::Value,
     pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub skip_late_expiration: bool,
 }
 
 impl CreateFlowRun {
@@ -512,6 +520,7 @@ impl CreateFlowRun {
             initial_state,
             parameters: serde_json::Value::Object(serde_json::Map::new()),
             idempotency_key: None,
+            skip_late_expiration: false,
         }
     }
 }
@@ -756,6 +765,12 @@ pub enum TriggerSpec {
 
 /// Maximum allowed trigger evaluation window (`within_ms`): 365 days.
 pub const MAX_TRIGGER_WITHIN_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+
+/// Maximum allowed scheduler/reaper window in seconds: 10 years.
+pub const MAX_SCHEDULE_WINDOW_SECS: i64 = 365 * 24 * 60 * 60 * 10;
+
+/// Maximum allowed concurrency lease TTL extension in milliseconds: 30 days.
+pub const MAX_LEASE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 
 impl TriggerSpec {
     /// Validates trigger invariants before persisting or evaluating an automation.

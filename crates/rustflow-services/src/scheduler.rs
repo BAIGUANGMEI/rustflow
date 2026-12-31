@@ -7,8 +7,9 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use rustflow_core::{
-    ApplyFlowRunState, CollisionStrategy, CreateFlowRun, Deployment, FlowRunId, MisfirePolicy,
-    Result, RunState, SchedulerSettings, StateType, WorkPoolId, now_utc,
+    ApplyFlowRunState, CollisionStrategy, CreateFlowRun, Deployment, FlowRunId,
+    MAX_SCHEDULE_WINDOW_SECS, MisfirePolicy, Result, RunState, SchedulerSettings, StateType,
+    WorkPoolId, now_utc,
 };
 use rustflow_storage::StorageBackend;
 use tokio_util::sync::CancellationToken;
@@ -45,18 +46,23 @@ impl Default for SchedulerConfig {
     }
 }
 
+fn safe_window_duration(secs: i64) -> Duration {
+    Duration::seconds(secs.clamp(0, MAX_SCHEDULE_WINDOW_SECS))
+}
+
 impl From<&SchedulerSettings> for SchedulerConfig {
     fn from(s: &SchedulerSettings) -> Self {
         Self {
             poll_interval: StdDuration::from_secs(s.poll_interval_secs.max(1)),
-            lookahead: Duration::seconds(i64::try_from(s.lookahead_secs.max(1)).unwrap_or(60)),
+            lookahead: safe_window_duration(i64::try_from(s.lookahead_secs.max(1)).unwrap_or(60)),
             max_runs_per_deployment: s.max_runs_per_deployment.max(1),
-            default_catchup_window: Duration::seconds(
-                i64::try_from(s.default_catchup_window_secs).unwrap_or(i64::MAX / 2),
+            default_catchup_window: safe_window_duration(
+                i64::try_from(s.default_catchup_window_secs).unwrap_or(MAX_SCHEDULE_WINDOW_SECS),
             ),
             default_late_run_expiration: (s.default_late_run_expiration_secs > 0).then(|| {
-                Duration::seconds(
-                    i64::try_from(s.default_late_run_expiration_secs).unwrap_or(i64::MAX / 2),
+                safe_window_duration(
+                    i64::try_from(s.default_late_run_expiration_secs)
+                        .unwrap_or(MAX_SCHEDULE_WINDOW_SECS),
                 )
             }),
         }
@@ -204,6 +210,7 @@ impl SchedulerService {
             initial_state,
             parameters: dep.parameters.clone(),
             idempotency_key: Some(idempotency_key),
+            skip_late_expiration: false,
         };
 
         let run = self.storage.flow_runs().create_flow_run(cmd).await?;
@@ -282,24 +289,30 @@ impl SchedulerService {
             }
             let effective_catchup_window = match dep.catchup_window_secs {
                 Some(s) if s <= 0 => Duration::zero(),
-                Some(s) => Duration::seconds(s),
-                None => self.config.default_catchup_window,
+                Some(s) => safe_window_duration(s),
+                None => safe_window_duration(self.config.default_catchup_window.num_seconds()),
             };
             if effective_catchup_window <= Duration::zero() {
                 continue;
             }
             let effective_expiration = match dep.late_run_expiration_secs {
                 Some(s) if s <= 0 => None,
-                Some(s) => Some(Duration::seconds(s)),
-                None => self.config.default_late_run_expiration,
+                Some(s) => Some(safe_window_duration(s)),
+                None => self
+                    .config
+                    .default_late_run_expiration
+                    .map(|d| safe_window_duration(d.num_seconds())),
             };
 
-            let mut catchup_from =
-                (now - effective_catchup_window).max(dep.created_at + Duration::microseconds(1));
+            let anchor_floor = dep.created_at + Duration::microseconds(1);
+            let mut catchup_from = now
+                .checked_sub_signed(effective_catchup_window)
+                .map_or(anchor_floor, |t| t.max(anchor_floor));
             if let Some(exp) = effective_expiration
                 && exp > Duration::zero()
+                && let Some(exp_floor) = now.checked_sub_signed(exp)
             {
-                catchup_from = catchup_from.max(now - exp + Duration::microseconds(1));
+                catchup_from = catchup_from.max(exp_floor + Duration::microseconds(1));
             }
             let catchup_until = now - Duration::microseconds(1);
             if catchup_from > catchup_until {
@@ -447,6 +460,7 @@ mod tests {
                 initial_state: RunState::running(),
                 parameters: json!({}),
                 idempotency_key: None,
+                skip_late_expiration: false,
             })
             .await
             .unwrap();
@@ -528,6 +542,7 @@ mod tests {
                     initial_state: RunState::completed(),
                     parameters: json!({}),
                     idempotency_key: None,
+                    skip_late_expiration: false,
                 })
                 .await
                 .unwrap();
@@ -545,6 +560,7 @@ mod tests {
                 initial_state: RunState::running(),
                 parameters: json!({}),
                 idempotency_key: None,
+                skip_late_expiration: false,
             })
             .await
             .unwrap();

@@ -203,6 +203,26 @@ pub trait FlowRunRepo: Send + Sync {
         before: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<FlowRun>>;
+
+    /// Lists `Scheduled` flow runs whose effective late-run expiration window has elapsed at `now`
+    /// (excluding backfill/exempt runs and avoiding head-of-line blocking by non-expiring runs).
+    async fn list_expirable_scheduled_runs(
+        &self,
+        now: DateTime<Utc>,
+        default_expiration_secs: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<FlowRun>>;
+
+    /// Atomically requeues an orphaned run back to `Scheduled`, incrementing persistent
+    /// `orphan_requeue_count`, preserving `scheduled_start_time`, and clearing worker ownership.
+    async fn requeue_orphan_flow_run(
+        &self,
+        flow_run_id: FlowRunId,
+        expected_version: i64,
+        scheduled_start_time: Option<DateTime<Utc>>,
+        reason: String,
+        details: serde_json::Value,
+    ) -> Result<FlowRun>;
 }
 
 /// Task run persistence and atomic CAS transitions.

@@ -57,6 +57,7 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
         misfire_policy,
         catchup_window_secs: row.get("catchup_window_secs"),
         late_run_expiration_secs: row.get("late_run_expiration_secs"),
+        schedule_resumed_at: row.get::<Option<DateTime<Utc>>, _>("schedule_resumed_at"),
         entrypoint: row.get("entrypoint"),
         working_dir: row.get("working_dir"),
         pull_steps,
@@ -67,7 +68,7 @@ fn row_to_deployment(row: &PgRow) -> Result<Deployment> {
     })
 }
 
-const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules, parameters, parameter_schema, concurrency_limit, collision_strategy, misfire_policy, catchup_window_secs, late_run_expiration_secs, entrypoint, working_dir, pull_steps, paused, version, created_at, updated_at";
+const DEPLOYMENT_COLUMNS: &str = "id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules, parameters, parameter_schema, concurrency_limit, collision_strategy, misfire_policy, catchup_window_secs, late_run_expiration_secs, schedule_resumed_at, entrypoint, working_dir, pull_steps, paused, version, created_at, updated_at";
 
 #[async_trait]
 impl DeploymentRepo for PostgresStorage {
@@ -77,15 +78,23 @@ impl DeploymentRepo for PostgresStorage {
                 "deployment concurrency_limit must be >= 1".to_string(),
             ));
         }
-        if cmd.catchup_window_secs.is_some_and(|n| n < 0) {
-            return Err(RustflowError::InvalidInput(
-                "deployment catchup_window_secs must be >= 0".to_string(),
-            ));
+        if cmd
+            .catchup_window_secs
+            .is_some_and(|n| !(0..=rustflow_core::MAX_SCHEDULE_WINDOW_SECS).contains(&n))
+        {
+            return Err(RustflowError::InvalidInput(format!(
+                "deployment catchup_window_secs must be within 0..={}",
+                rustflow_core::MAX_SCHEDULE_WINDOW_SECS
+            )));
         }
-        if cmd.late_run_expiration_secs.is_some_and(|n| n < 0) {
-            return Err(RustflowError::InvalidInput(
-                "deployment late_run_expiration_secs must be >= 0".to_string(),
-            ));
+        if cmd
+            .late_run_expiration_secs
+            .is_some_and(|n| !(0..=rustflow_core::MAX_SCHEDULE_WINDOW_SECS).contains(&n))
+        {
+            return Err(RustflowError::InvalidInput(format!(
+                "deployment late_run_expiration_secs must be within 0..={}",
+                rustflow_core::MAX_SCHEDULE_WINDOW_SECS
+            )));
         }
 
         let mut work_pool_id = cmd.work_pool_id;
@@ -131,10 +140,10 @@ impl DeploymentRepo for PostgresStorage {
             INSERT INTO deployments (
                 id, flow_id, work_pool_id, work_queue_id, name, schedule, schedules,
                 parameters, parameter_schema, concurrency_limit, collision_strategy,
-                misfire_policy, catchup_window_secs, late_run_expiration_secs,
+                misfire_policy, catchup_window_secs, late_run_expiration_secs, schedule_resumed_at,
                 entrypoint, working_dir, pull_steps, paused, version, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 1, $19, $19)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $19, $15, $16, $17, $18, 1, $19, $19)
             ON CONFLICT (flow_id, name) DO UPDATE SET
                 work_pool_id = EXCLUDED.work_pool_id,
                 work_queue_id = EXCLUDED.work_queue_id,
@@ -147,6 +156,12 @@ impl DeploymentRepo for PostgresStorage {
                 misfire_policy = EXCLUDED.misfire_policy,
                 catchup_window_secs = EXCLUDED.catchup_window_secs,
                 late_run_expiration_secs = EXCLUDED.late_run_expiration_secs,
+                schedule_resumed_at = CASE
+                    WHEN deployments.paused = TRUE AND EXCLUDED.paused = FALSE THEN EXCLUDED.updated_at
+                    WHEN deployments.schedule IS DISTINCT FROM EXCLUDED.schedule
+                      OR deployments.schedules IS DISTINCT FROM EXCLUDED.schedules THEN EXCLUDED.updated_at
+                    ELSE deployments.schedule_resumed_at
+                END,
                 entrypoint = EXCLUDED.entrypoint,
                 working_dir = EXCLUDED.working_dir,
                 pull_steps = EXCLUDED.pull_steps,

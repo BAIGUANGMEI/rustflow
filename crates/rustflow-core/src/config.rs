@@ -452,15 +452,26 @@ impl RustflowConfig {
             ));
         }
 
+        let max_win = crate::model::MAX_SCHEDULE_WINDOW_SECS as u64;
         if self.scheduler.poll_interval_secs == 0 {
             return Err(RustflowError::Config(
                 "scheduler.poll_interval_secs must be >= 1".to_string(),
             ));
         }
-        if self.scheduler.lookahead_secs == 0 {
-            return Err(RustflowError::Config(
-                "scheduler.lookahead_secs must be >= 1".to_string(),
-            ));
+        if self.scheduler.lookahead_secs == 0 || self.scheduler.lookahead_secs > max_win {
+            return Err(RustflowError::Config(format!(
+                "scheduler.lookahead_secs must be within 1..={max_win}"
+            )));
+        }
+        if self.scheduler.default_catchup_window_secs > max_win {
+            return Err(RustflowError::Config(format!(
+                "scheduler.default_catchup_window_secs must be <= {max_win}"
+            )));
+        }
+        if self.scheduler.default_late_run_expiration_secs > max_win {
+            return Err(RustflowError::Config(format!(
+                "scheduler.default_late_run_expiration_secs must be <= {max_win}"
+            )));
         }
         if self.scheduler.max_runs_per_deployment == 0 {
             return Err(RustflowError::Config(
@@ -472,10 +483,22 @@ impl RustflowConfig {
                 "reaper.interval_secs must be >= 1".to_string(),
             ));
         }
-        if self.reaper.worker_stale_after_secs == 0 {
-            return Err(RustflowError::Config(
-                "reaper.worker_stale_after_secs must be >= 1".to_string(),
-            ));
+        if self.reaper.worker_stale_after_secs == 0
+            || self.reaper.worker_stale_after_secs > max_win
+        {
+            return Err(RustflowError::Config(format!(
+                "reaper.worker_stale_after_secs must be within 1..={max_win}"
+            )));
+        }
+        if self.reaper.startup_grace_secs > max_win {
+            return Err(RustflowError::Config(format!(
+                "reaper.startup_grace_secs must be <= {max_win}"
+            )));
+        }
+        if self.reaper.pending_timeout_secs > max_win {
+            return Err(RustflowError::Config(format!(
+                "reaper.pending_timeout_secs must be <= {max_win}"
+            )));
         }
 
         Ok(())

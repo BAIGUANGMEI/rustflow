@@ -458,6 +458,7 @@ impl ActionExecutor for DefaultActionExecutor {
                     initial_state,
                     parameters: merged_params,
                     idempotency_key: None,
+                    skip_late_expiration: false,
                 };
                 let run = self.storage.flow_runs().create_flow_run(cmd).await?;
                 if run.state_type == StateType::Scheduled
@@ -489,19 +490,28 @@ impl ActionExecutor for DefaultActionExecutor {
                 if current.state_type.is_terminal() {
                     return Ok(());
                 }
+                let is_active_execution = matches!(
+                    current.state_type,
+                    rustflow_core::StateType::Pending | rustflow_core::StateType::Running
+                );
                 if current.state_type != rustflow_core::StateType::Cancelling {
+                    let next_state = if is_active_execution {
+                        RunState::cancelling().with_message(cancel_reason.clone())
+                    } else {
+                        RunState::cancelled().with_message(cancel_reason.clone())
+                    };
                     let _ = self
                         .storage
                         .flow_runs()
                         .apply_flow_run_state(ApplyFlowRunState {
                             flow_run_id: target_id,
                             expected_version: current.version,
-                            state: RunState::cancelling().with_message(cancel_reason.clone()),
+                            state: next_state,
                             reason: Some(cancel_reason.clone()),
                         })
                         .await?;
                 }
-                if let Some(ref handler) = self.cancel_handler {
+                if is_active_execution && let Some(ref handler) = self.cancel_handler {
                     handler(target_id, cancel_reason);
                 }
                 Ok(())
@@ -730,6 +740,7 @@ mod tests {
                 initial_state: RunState::running(),
                 parameters: json!({ "env": "prod" }),
                 idempotency_key: None,
+                skip_late_expiration: false,
             })
             .await
             .unwrap();
