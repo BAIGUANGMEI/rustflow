@@ -73,7 +73,7 @@ async fn flush_batch_with_retry(client: &RustflowClient, batch: Vec<LogEntry>) -
 /// Manages a background task that batches and streams log entries to the server.
 #[derive(Debug)]
 pub struct LogBatcher {
-    tx: Option<mpsc::Sender<LogEntry>>,
+    tx: mpsc::Sender<LogEntry>,
     shutdown: CancellationToken,
     handle: JoinHandle<Result<u64>>,
 }
@@ -85,57 +85,52 @@ impl LogBatcher {
         let cfg = client.config();
         let batch_size = cfg.log_batch_size.max(1);
         let flush_interval = cfg.log_flush_interval.max(MIN_FLUSH_INTERVAL);
-        let capacity = cfg.log_channel_capacity.max(batch_size);
+        let capacity = cfg
+            .log_channel_capacity
+            .max(batch_size)
+            .min(tokio::sync::Semaphore::MAX_PERMITS);
 
         let (tx, mut rx) = mpsc::channel::<LogEntry>(capacity);
         let shutdown = CancellationToken::new();
         let task_shutdown = shutdown.clone();
         let handle = tokio::spawn(async move {
-            let mut buffer = Vec::with_capacity(batch_size);
+            let mut buffer = Vec::new();
+            let mut draining = false;
             let mut total_accepted = 0u64;
             let mut ticker = tokio::time::interval(flush_interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
+                let remaining = batch_size - buffer.len();
                 tokio::select! {
-                    () = task_shutdown.cancelled() => {
-                        while let Ok(entry) = rx.try_recv() {
-                            buffer.push(entry);
-                        }
-                        if !buffer.is_empty() {
+                    biased;
+                    () = task_shutdown.cancelled(), if !draining => {
+                        // Close admission first. Late sender clones cannot keep
+                        // us alive or add new work while queued logs drain.
+                        rx.close();
+                        draining = true;
+                        continue;
+                    }
+                    _ = ticker.tick(), if !draining => {}
+                    received = rx.recv_many(&mut buffer, remaining) => {
+                        if received == 0 {
                             total_accepted += flush_batch_with_retry(&client, buffer).await;
+                            return Ok(total_accepted);
                         }
-                        return Ok(total_accepted);
-                    }
-                    maybe_entry = rx.recv() => {
-                        match maybe_entry {
-                            Some(entry) => {
-                                buffer.push(entry);
-                                if buffer.len() >= batch_size {
-                                    let batch = std::mem::take(&mut buffer);
-                                    total_accepted += flush_batch_with_retry(&client, batch).await;
-                                }
-                            }
-                            None => {
-                                if !buffer.is_empty() {
-                                    total_accepted += flush_batch_with_retry(&client, buffer).await;
-                                }
-                                return Ok(total_accepted);
-                            }
+                        if buffer.len() < batch_size {
+                            continue;
                         }
                     }
-                    _ = ticker.tick() => {
-                        if !buffer.is_empty() {
-                            let batch = std::mem::take(&mut buffer);
-                            total_accepted += flush_batch_with_retry(&client, batch).await;
-                        }
-                    }
+                }
+                if !buffer.is_empty() {
+                    let batch = std::mem::take(&mut buffer);
+                    total_accepted += flush_batch_with_retry(&client, batch).await;
                 }
             }
         });
 
         Self {
-            tx: Some(tx),
+            tx,
             shutdown,
             handle,
         }
@@ -145,18 +140,25 @@ impl LogBatcher {
     #[must_use]
     pub fn sender(&self) -> LogSender {
         LogSender {
-            tx: self.tx.as_ref().expect("log batcher still open").clone(),
+            tx: self.tx.clone(),
         }
     }
 
     /// Closes the channel, drains queued entries even if stray sender clones exist,
     /// flushes them, and returns the accepted count.
     pub async fn flush_and_close(mut self) -> Result<u64> {
-        self.tx.take();
         self.shutdown.cancel();
-        self.handle
+        (&mut self.handle)
             .await
             .map_err(|err| RustflowError::Internal(format!("log batcher task panicked: {err}")))?
+    }
+}
+
+impl Drop for LogBatcher {
+    fn drop(&mut self) {
+        // The task finishes its bounded batches even when the owner exits
+        // without awaiting flush_and_close (e.g. an abandoned SDK session).
+        self.shutdown.cancel();
     }
 }
 
@@ -165,6 +167,18 @@ mod tests {
     use super::*;
     use crate::config::ClientConfig;
     use tonic::transport::Endpoint;
+
+    #[tokio::test]
+    async fn dropping_the_batcher_closes_the_receiver_even_if_a_sender_outlives_it() {
+        let cfg = ClientConfig::new("http://127.0.0.1:1");
+        let channel = Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
+        let batcher = LogBatcher::spawn(RustflowClient::from_channel(cfg, channel));
+        let lingering = batcher.sender();
+        drop(batcher);
+        tokio::time::timeout(Duration::from_secs(1), lingering.tx.closed())
+            .await
+            .expect("orphaned log worker kept the channel open");
+    }
 
     #[tokio::test]
     async fn zero_interval_and_lingering_sender_do_not_panic_or_deadlock() {
