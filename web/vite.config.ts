@@ -26,6 +26,12 @@ export default defineConfig({
       output: {
         entryFileNames: 'assets/app.js',
         chunkFileNames: 'assets/chunk-[name]-[hash:12].js',
+        manualChunks(id) {
+          // Keep the framework cacheable across UI-only updates.
+          if (/\/node_modules\/(react|react-dom|scheduler|@tanstack)\//.test(id)) return 'runtime';
+          // Avoid a separate HTTP request per shared icon.
+          if (id.includes('/node_modules/lucide-react/')) return 'icons';
+        },
         assetFileNames: (info) =>
           info.names?.some((n) => n.endsWith('.css'))
             ? 'assets/app.css'

@@ -697,3 +697,31 @@ async fn embedded_assets_negotiate_and_revalidate_without_changing_api_responses
     }
     srv.stop().await;
 }
+
+#[tokio::test]
+async fn embedded_chunks_are_available_offline_under_their_immutable_urls() {
+    let srv = M10TestServer::start(Vec::new()).await;
+    let chunks = include_str!("../src/ui/chunks.txt");
+    assert!(!chunks.is_empty());
+    for name in chunks.lines() {
+        let url = format!("/assets/{name}");
+        let (status, headers, body) = srv.request(Method::GET, &url, None, HeaderMap::new()).await;
+        assert_eq!(status, StatusCode::OK, "{url}");
+        assert_eq!(
+            headers[header::CONTENT_TYPE],
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            headers[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        assert!(!body.is_empty());
+        let mut request = HeaderMap::new();
+        request.insert(header::IF_NONE_MATCH, headers[header::ETAG].clone());
+        assert_eq!(
+            srv.request(Method::GET, &url, None, request).await.0,
+            StatusCode::NOT_MODIFIED
+        );
+    }
+    srv.stop().await;
+}
