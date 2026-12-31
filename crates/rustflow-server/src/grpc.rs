@@ -52,6 +52,28 @@ impl OrchestrationGrpcService {
         self
     }
 
+    async fn flush_logs(&self, buffer: &mut Vec<LogEntry>) -> Result<u64, Status> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let mut inserted = self
+            .coordinator
+            .storage()
+            .logs()
+            .insert_logs_returning_ids(buffer)
+            .await
+            .map_err(map_err_to_status)?;
+        let accepted = inserted.len() as u64;
+        // Preserve input order even when the database returns IDs out of
+        // order. Removing the ID also suppresses repeats within this batch.
+        for entry in buffer.drain(..) {
+            if inserted.remove(&entry.id) {
+                self.log_hub.publish(entry);
+            }
+        }
+        Ok(accepted)
+    }
+
     #[must_use]
     pub fn with_shutdown(mut self, shutdown: CancellationToken) -> Self {
         self.shutdown = shutdown;
@@ -588,20 +610,9 @@ impl OrchestrationService for OrchestrationGrpcService {
                 Ok(Some(msg)) => msg,
                 Ok(None) => break,
                 Err(err) => {
-                    if !buffer.is_empty()
-                        && let Ok(count) = self
-                            .coordinator
-                            .storage()
-                            .logs()
-                            .insert_logs_batch(&buffer)
-                            .await
-                    {
-                        accepted += count;
-                        for item in buffer.drain(..) {
-                            self.log_hub.publish(item);
-                        }
+                    if let Err(flush_err) = self.flush_logs(&mut buffer).await {
+                        tracing::warn!(error = %flush_err, "failed to flush interrupted log stream");
                     }
-                    let _ = accepted;
                     return Err(err);
                 }
             };
@@ -626,32 +637,11 @@ impl OrchestrationService for OrchestrationGrpcService {
             buffer.push(entry);
 
             if buffer.len() >= LOG_BATCH_SIZE {
-                accepted += self
-                    .coordinator
-                    .storage()
-                    .logs()
-                    .insert_logs_batch(&buffer)
-                    .await
-                    .map_err(map_err_to_status)?;
-                for item in buffer.drain(..) {
-                    self.log_hub.publish(item);
-                }
+                accepted += self.flush_logs(&mut buffer).await?;
             }
         }
 
-        if !buffer.is_empty() {
-            accepted += self
-                .coordinator
-                .storage()
-                .logs()
-                .insert_logs_batch(&buffer)
-                .await
-                .map_err(map_err_to_status)?;
-            for item in buffer.drain(..) {
-                self.log_hub.publish(item);
-            }
-        }
-
+        accepted += self.flush_logs(&mut buffer).await?;
         Ok(Response::new(v1::StreamLogsResponse { accepted }))
     }
 

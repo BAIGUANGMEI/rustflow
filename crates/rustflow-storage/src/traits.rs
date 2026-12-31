@@ -1,5 +1,7 @@
 //! Dyn-compatible domain repository traits implemented by both SQLite and PostgreSQL backends.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
@@ -460,8 +462,25 @@ pub trait TaskRunRepo: Send + Sync {
 /// Structured execution log persistence.
 #[async_trait]
 pub trait LogRepo: Send + Sync {
-    /// Persists a batch of log entries inside a single transaction.
+    /// Atomically persists a batch and returns the number of new records.
+    /// Built-in repositories keep the first entry for each log ID on replay.
     async fn insert_logs_batch(&self, entries: &[LogEntry]) -> Result<u64>;
+
+    /// Reports only IDs that were newly committed, so retries do not repeat
+    /// live notifications. Backends supporting partial deduplication must
+    /// override this all-or-nothing fallback.
+    async fn insert_logs_returning_ids(&self, entries: &[LogEntry]) -> Result<HashSet<Uuid>> {
+        let count = self.insert_logs_batch(entries).await?;
+        if count == 0 {
+            return Ok(HashSet::new());
+        }
+        if count != entries.len() as u64 {
+            return Err(rustflow_core::RustflowError::Database(
+                "partial log insert requires insert_logs_returning_ids".to_string(),
+            ));
+        }
+        Ok(entries.iter().map(|entry| entry.id).collect())
+    }
 
     /// Lists log entries belonging to a flow run in chronological order.
     async fn list_logs_by_flow_run(

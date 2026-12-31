@@ -169,6 +169,8 @@ message ReleaseConcurrencyLeaseResponse {
 }
 
 message LogEntryMessage {
+  // Reuse this UUID when retrying a record. The first committed entry wins.
+  // An empty ID requests a new server-generated UUID on every delivery.
   string id = 1;
   optional string flow_run_id = 2;
   optional string task_run_id = 3;
@@ -179,6 +181,7 @@ message LogEntryMessage {
 }
 
 message StreamLogsResponse {
+  // Newly committed records. Replayed IDs do not count again.
   uint64 accepted = 1;
 }
 

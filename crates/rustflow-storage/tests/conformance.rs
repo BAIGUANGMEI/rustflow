@@ -1585,6 +1585,29 @@ async fn conformance_logs_batch_and_task_cache_lookup(backend: Arc<dyn StorageBa
         .expect("list logs page");
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].message, "second");
+
+    let logs = backend.logs();
+    assert_eq!(logs.insert_logs_batch(&entries).await.unwrap(), 0);
+    let mut duplicate = entries[0].clone();
+    duplicate.message = "do not replace the original".into();
+    let new_entry = LogEntry {
+        id: Uuid::now_v7(),
+        message: "after reconnect".into(),
+        timestamp: base_ts + Duration::milliseconds(30),
+        ..entries[0].clone()
+    };
+    let inserted = logs
+        .insert_logs_returning_ids(&[duplicate, new_entry.clone(), new_entry.clone()])
+        .await
+        .unwrap();
+    assert_eq!(inserted, HashSet::from([new_entry.id]));
+    let rows = logs
+        .list_logs_by_flow_run(flow_run.id, Pagination::new(10, 0))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[1].message, "second");
+    assert_eq!(rows[3].message, "after reconnect");
 }
 
 async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageBackend>) {

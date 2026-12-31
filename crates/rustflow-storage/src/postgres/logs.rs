@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rustflow_core::{
@@ -30,18 +32,23 @@ fn row_to_log(row: &PgRow) -> LogEntry {
 #[async_trait]
 impl LogRepo for PostgresStorage {
     async fn insert_logs_batch(&self, entries: &[LogEntry]) -> Result<u64> {
+        Ok(self.insert_logs_returning_ids(entries).await?.len() as u64)
+    }
+
+    async fn insert_logs_returning_ids(&self, entries: &[LogEntry]) -> Result<HashSet<Uuid>> {
         if entries.is_empty() {
-            return Ok(0);
+            return Ok(HashSet::new());
         }
 
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
-        let mut inserted = 0u64;
+        let mut inserted = HashSet::with_capacity(entries.len());
 
         for entry in entries {
-            sqlx::query(
+            let result = sqlx::query(
                 r#"
                 INSERT INTO logs (id, flow_run_id, task_run_id, level, message, logger_name, timestamp)
                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                ON CONFLICT (id) DO NOTHING
                 "#,
             )
             .bind(entry.id)
@@ -54,7 +61,9 @@ impl LogRepo for PostgresStorage {
             .execute(&mut *tx)
             .await
             .map_err(map_pg_err)?;
-            inserted += 1;
+            if result.rows_affected() == 1 {
+                inserted.insert(entry.id);
+            }
         }
 
         tx.commit().await.map_err(map_pg_err)?;

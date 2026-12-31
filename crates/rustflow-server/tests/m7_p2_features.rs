@@ -750,3 +750,74 @@ async fn stream_work_picks_up_updated_template_and_builtin_block_type_protected(
 
     srv.stop().await;
 }
+
+#[tokio::test]
+async fn log_stream_replay_preserves_new_entries_and_publishes_each_id_once() {
+    use rustflow_core::{LogFilter, Pagination};
+    let mut observer = None;
+    let server = M7TestServer::start(|state| {
+        observer = Some(state.log_hub.subscribe());
+        state
+    })
+    .await;
+    let mut observer = observer.unwrap();
+    let mut client = OrchestrationServiceClient::connect(server.url())
+        .await
+        .unwrap();
+    let entry = |message: &str| v1::LogEntryMessage {
+        id: uuid::Uuid::now_v7().to_string(),
+        message: message.into(),
+        level: "INFO".into(),
+        logger_name: "replay".into(),
+        timestamp: Some(datetime_to_proto(now_utc())),
+        ..Default::default()
+    };
+    let first = entry("already committed");
+    let second = entry("new after reconnect");
+    let send = |mut client: OrchestrationServiceClient<_>, batch: Vec<_>| async move {
+        client
+            .stream_logs(tokio_stream::iter(batch))
+            .await
+            .unwrap()
+            .into_inner()
+            .accepted
+    };
+    assert_eq!(send(client.clone(), vec![first.clone()]).await, 1);
+    let mut replay = vec![first.clone(); 127];
+    replay.push(second.clone());
+    replay.push(second.clone());
+    replay.push(entry("after batch boundary"));
+    assert_eq!(send(client.clone(), replay).await, 2);
+    assert_eq!(send(client.clone(), vec![first, second]).await, 0);
+    for expected in [
+        "already committed",
+        "new after reconnect",
+        "after batch boundary",
+    ] {
+        assert_eq!(observer.try_recv().unwrap().message, expected);
+    }
+    assert!(observer.try_recv().is_err());
+    let logs = server
+        .storage
+        .logs()
+        .query_logs(&LogFilter::default(), Pagination::new(10, 0))
+        .await
+        .unwrap();
+    assert_eq!(logs.len(), 3);
+
+    // Clients that omit IDs still create distinct entries.
+    let anonymous = v1::LogEntryMessage {
+        id: String::new(),
+        ..entry("same text")
+    };
+    let response = client
+        .stream_logs(tokio_stream::iter([anonymous.clone(), anonymous]))
+        .await
+        .unwrap();
+    assert_eq!(response.into_inner().accepted, 2);
+    let a = observer.try_recv().unwrap();
+    let b = observer.try_recv().unwrap();
+    assert_ne!(a.id, b.id);
+    drop(observer);
+    server.stop().await;
+}
