@@ -65,7 +65,8 @@ def main() -> None:
             endpoint + "/api/v1/" + path, data=data, headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
-            return json.load(resp)[field]
+            result = json.load(resp)
+            return result if field is None else result[field]
 
     settings = dict(work_pool="shared", entrypoint="release_flow.py:served")
     if version >= (0, 2, 3):
@@ -160,6 +161,21 @@ def main() -> None:
                 raise
         else:
             raise SystemExit("an invalid run was scheduled")
+
+    if version >= (0, 3, 1):
+        # The preview must not cap totals or include job templates.
+        for i in range(5):
+            request("work-pools", {"name": f"test-{i}", "pool_type": "process"}, "work_pool")
+        pools = request("work-pools", field="work_pools")
+        overview = request("overview", field=None)
+        if (overview["work_pool_count"] != len(pools)
+                or [p["id"] for p in overview["work_pools"]] != [p["id"] for p in pools[:5]]
+                or any("base_job_template" in p for p in overview["work_pools"])):
+            raise SystemExit("overview lost pools or included job templates")
+        page = request("work-pools?summary=true&limit=2&offset=5", field="work_pools")
+        expected = [{k: p[k] for k in ("id", "name", "pool_type", "paused")} for p in pools[5:7]]
+        if len(page) != 2 or page != expected:
+            raise SystemExit("work pool summary pagination differs from the full list")
 
     if version >= (0, 3, 0):
         from io import BytesIO
