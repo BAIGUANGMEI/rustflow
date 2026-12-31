@@ -129,8 +129,13 @@ impl LogRepo for PostgresStorage {
         if let Some(ref lvl) = filter.level
             && !lvl.trim().is_empty()
         {
-            binds.push(BindVal::Text(lvl.trim().to_ascii_lowercase()));
-            clauses.push(format!("LOWER(level) = ${}", binds.len()));
+            let level = lvl.trim().to_ascii_lowercase();
+            if matches!(level.as_str(), "warn" | "warning") {
+                clauses.push("LOWER(level) IN ('warn', 'warning')".into());
+            } else {
+                binds.push(BindVal::Text(level));
+                clauses.push(format!("LOWER(level) = ${}", binds.len()));
+            }
         }
         if let Some(ref search) = filter.search
             && !search.trim().is_empty()

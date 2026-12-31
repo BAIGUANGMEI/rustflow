@@ -251,7 +251,7 @@ async fn artifacts_dag_edges_and_live_sse_logs_end_to_end() {
             id: String::new(),
             flow_run_id: Some(run.id.clone()),
             task_run_id: Some(t2.id.clone()),
-            level: "WARN".to_string(),
+            level: "WARNING".to_string(),
             message: "live warning payload".to_string(),
             logger_name: "m7.load".to_string(),
             timestamp: Some(datetime_to_proto(now_utc())),
@@ -277,7 +277,7 @@ async fn artifacts_dag_edges_and_live_sse_logs_end_to_end() {
     let (logs_st, logs_body) = srv
         .http_req(
             Method::GET,
-            &format!("/api/v1/logs?task_run_id={}&q=warning", t2.id),
+            &format!("/api/v1/logs?task_run_id={}&q=warning&level=warn", t2.id),
             None,
             None,
             None,

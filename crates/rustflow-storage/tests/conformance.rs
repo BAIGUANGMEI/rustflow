@@ -3215,6 +3215,36 @@ async fn conformance_artifacts_dag_logs_blocks_governance(backend: Arc<dyn Stora
         .expect("query literal percent");
     assert_eq!(pct_logs.len(), 1);
 
+    let mut warnings = ["WARN", "Warning"].map(|level| LogEntry {
+        id: Uuid::now_v7(),
+        flow_run_id: Some(run.id),
+        task_run_id: Some(t1.id),
+        level: level.to_string(),
+        message: format!("check {level}"),
+        logger_name: "etl.extract".into(),
+        timestamp: base + Duration::seconds(2),
+    });
+    backend.logs().insert_logs_batch(&warnings).await.unwrap();
+    warnings.sort_by_key(|log| log.id);
+    for level in ["warn", " WARNING "] {
+        let matches = backend
+            .logs()
+            .query_logs(
+                &LogFilter {
+                    flow_run_id: Some(run.id),
+                    level: Some(level.into()),
+                    search: Some("CHECK".into()),
+                    since: Some(base + Duration::seconds(2)),
+                    until: Some(base + Duration::seconds(2)),
+                    ..Default::default()
+                },
+                Pagination::new(10, 0),
+            )
+            .await
+            .unwrap();
+        assert_eq!(matches, warnings, "log level {level}");
+    }
+
     // 4. Blocks & custom block types
     let bt = backend
         .blocks()
