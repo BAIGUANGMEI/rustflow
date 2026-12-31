@@ -193,3 +193,33 @@ python -m rustflow execute \
 ```
 
 Supported `pull_steps` helpers: `git_clone_step` (env-injected `GIT_CONFIG_*` token auth with redaction), `s3_pull_step` (`S3Bucket`/`AwsCredentials` block integration), `http_archive_step` (with Zip Slip, symlink, and workspace-escape guards), and `set_working_directory_step`.
+
+
+### Limit downloads from HTTP or S3
+
+Pass `pull_steps=[archive]` or `pull_steps=[assets]` when registering a worker deployment. Install `boto3` in the worker's Python environment for S3. Enter the exact saved block name in the workbench. For example, use `reader` for an AWS credentials block named `reader`. Slashes that are part of the name stay intact.
+
+```python
+from rustflow import http_archive_step, s3_pull_step
+
+archive = http_archive_step(
+    "https://example.org/jobs.zip",
+    credentials_block="archive-token",
+    max_bytes=8 * 1024 * 1024,
+    max_files=120,
+)
+assets = s3_pull_step(
+    s3_bucket_block="team/input",
+    credentials_block="reader",
+    prefix="releases/v1/",
+    max_bytes=16 * 1024 * 1024,
+    max_files=200,
+)
+```
+
+- `max_bytes` limits downloaded bytes per step. The default and maximum are 100 MiB (104,857,600 bytes). All objects under one S3 prefix share this budget.
+- `max_files` limits archive entries, including directories, or downloaded S3 files across all pages. The default and maximum are 10,000. Both limits accept positive integers. Omit a limit or use `None` for the default.
+- ZIP and TAR archives have a separate 512 MiB extraction limit. Downloads larger than 4 MiB use temporary storage. Allow space for the archive and output files. Each completed file replaces its previous version individually. A later failure can leave earlier files in place when calling `execute_pull_steps()` directly.
+- `allow_private_network=True` applies only to direct local execution. A deployment cannot grant itself private HTTP access. If needed, an operator can set `RUSTFLOW_ALLOW_PRIVATE_PULL=1` in the trusted job template's `env`. Keep signed URLs out of saved configuration when a credentials block is available.
+
+Upgrade all servers first, then the SDK in each registration and worker environment. Restart workers and register the deployment again. Earlier servers discarded custom limits and earlier runners may ignore them. For steps with explicit limits, the SDK reads the public `GET /openapi.json` before registration and checks the saved fields. Make that route available through your reverse proxy.

@@ -191,3 +191,33 @@ python -m rustflow execute \
 ```
 
 内置 `pull_steps` 辅助函数：`git_clone_step`（`GIT_CONFIG_*` 环境变量注入凭证并自动脱敏）、`s3_pull_step`（对接 `S3Bucket` / `AwsCredentials` Block）、`http_archive_step`（含 Zip Slip、符号链接与目录越界防护）及 `set_working_directory_step`。
+
+
+### 限制 HTTP 与 S3 下载
+
+注册由 Worker 执行的部署时，可传入 `pull_steps=[archive]` 或 `pull_steps=[assets]`。使用 S3 时，请在 Worker 的 Python 环境安装 `boto3`。工作台中的 Block 引用填写已保存的名称。例如，名为 `reader` 的 AWS 凭证只需填写 `reader`。若名称本身带有斜杠，请保留斜杠。
+
+```python
+from rustflow import http_archive_step, s3_pull_step
+
+archive = http_archive_step(
+    "https://example.org/jobs.zip",
+    credentials_block="archive-token",
+    max_bytes=8 * 1024 * 1024,
+    max_files=120,
+)
+assets = s3_pull_step(
+    s3_bucket_block="team/input",
+    credentials_block="reader",
+    prefix="releases/v1/",
+    max_bytes=16 * 1024 * 1024,
+    max_files=200,
+)
+```
+
+- `max_bytes` 限制每步的下载字节数，默认值和上限均为 100 MiB（104,857,600 字节）。一个 S3 前缀下的所有对象共享额度。
+- `max_files` 限制压缩包条目数（含目录）或跨页累计的 S3 文件数，默认值和上限均为 10,000。两个限制均接受正整数，省略或传入 `None` 时使用默认值。
+- ZIP、TAR 另有 512 MiB 的解压上限。下载量超过 4 MiB 时会使用临时文件，请为压缩包和解压内容留足磁盘空间。每个文件写入成功后单独替换。直接调用 `execute_pull_steps()` 时，后续步骤失败不会回滚此前已写入的文件。
+- `allow_private_network=True` 仅适用于本地直接执行。部署不能自行开启 HTTP 私网访问。确有需要时，由管理员在可信作业模板的 `env` 中配置 `RUSTFLOW_ALLOW_PRIVATE_PULL=1`。支持凭证 Block 时，请避免在部署配置中保存签名链接。
+
+先升级全部服务端，再升级注册环境及各 Worker 环境中的 SDK。重启 Worker 后重新注册部署。旧服务端会丢弃自定义限制，旧执行器也可能忽略这些字段。显式指定限制后，SDK 在注册前读取公开的 `GET /openapi.json`，写入后再核对返回字段。反向代理需要开放该路径。

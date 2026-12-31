@@ -81,6 +81,19 @@ gRPC 客户端可省略 `UpsertFlow.labels_json` 或将其设为空字符串。�
 
 此规则在每小时的第 05、20、35、50 分钟的第 7 秒触发。预览最多接受 32 条规则，返回数量范围为 1–25，预览时长为 1–8,760 小时，默认 720 小时。结果为空表示该时间范围内没有触发计划。`GET /api/v1/deployments/upcoming` 会在所有已启用且含调度规则的部署中选出最近的 `limit` 条记录。同一部署的重合时间只保留一次，不同部署可以同时触发。
 
+#### 部署拉取步骤
+
+`pull_steps` 是有序数组。`git_clone` 需要非空的 `repository`，`set_working_directory` 需要非空的 `directory`，`http_archive` 需要 HTTP(S) `url`，`s3_pull` 需要填写 `bucket` 或 `s3_bucket_block`。Block 引用使用文档的准确名称，类型由步骤决定。
+
+HTTP 压缩包和 S3 步骤接受可选整数 `max_bytes`（1 至 104857600）和 `max_files`（1 至 10000）。省略或传入 `null` 时采用上限。压缩包目录也计入条目数，S3 前缀下载跨页累计。每个压缩包另有 512 MiB 解压上限。旧服务端会丢弃上述两个字段，使用前请升级全部服务端及执行环境。
+
+```json
+[
+  {"kind": "http_archive", "url": "https://example.org/jobs.zip", "max_bytes": 8388608, "max_files": 120},
+  {"kind": "set_working_directory", "directory": "jobs"}
+]
+```
+
 ### WorkPool、WorkQueue、Worker 与并发限额
 
 工作池和队列的 GET 接口支持 `name` 精确查找，结果仍为数组。队列名称会去掉首尾空白。POST 默认按名称创建或更新。部署客户端可以传入 `if_not_exists: true`，仅在记录不存在时创建。已存在或并发创建的配置将原样返回，包括暂停状态、作业模板、优先级和并发限制。旧服务端会忽略该字段，请先升级所有服务端。

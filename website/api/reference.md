@@ -81,6 +81,19 @@ When editing an existing deployment, pass its `created_at` as `default_anchor` (
 
 This rule fires at minutes 05, 20, 35 and 50, at seven seconds past the minute. The preview accepts up to 32 rules, a count of 1–25 and a horizon of 1–8,760 hours (default 720). An empty result means no occurrences in that window. `GET /api/v1/deployments/upcoming` considers all active scheduled deployments before applying `limit`. Matching times are merged within a deployment. Different deployments can share a time.
 
+#### Deployment pull steps
+
+`pull_steps` is an ordered array. Use `git_clone` with a nonblank `repository`, `set_working_directory` with a nonblank `directory`, `http_archive` with an HTTP(S) `url`, or `s3_pull` with a `bucket` or `s3_bucket_block` name. Block references use the exact document name. The step determines the block type.
+
+HTTP archives and S3 steps accept optional integer `max_bytes` (1–104857600) and `max_files` (1–10000). Omit a field or send `null` for its maximum. File counts include archive directories. S3 prefix downloads share limits across pages. The separate extraction limit is 512 MiB per archive. Older servers discard both fields, so upgrade all servers and runner environments before using them.
+
+```json
+[
+  {"kind": "http_archive", "url": "https://example.org/jobs.zip", "max_bytes": 8388608, "max_files": 120},
+  {"kind": "set_working_directory", "directory": "jobs"}
+]
+```
+
 ### Work Pools, Work Queues, Workers & Concurrency
 
 Use `name` for an exact pool or queue lookup. GET still returns an array. Queue names are trimmed. POST creates or updates by name by default. Deployment clients can send `if_not_exists: true` to create only missing records. Existing or concurrently created records are returned with their pause state, template, priority and concurrency settings intact. Upgrade all servers first because older servers ignore this flag.

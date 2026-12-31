@@ -89,6 +89,19 @@ curl -X POST "http://127.0.0.1:4200/api/v1/flow-runs/<RUN_ID>/cancel" \
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` (evaluates all `schedules` deduplicated; validates merged parameters) | `201 { "flow_runs": FlowRun[], "count": number }` |
 | `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], default_anchor?: string, count?: 5, horizon_hours?: 720 }` (`count` 1–25) | `200 { "occurrences": string[] }` (`400` on invalid cron/rrule) |
 
+#### Deployment pull steps
+
+`pull_steps` is an ordered array. Use `git_clone` with a nonblank `repository`, `set_working_directory` with a nonblank `directory`, `http_archive` with an HTTP(S) `url`, or `s3_pull` with a `bucket` or `s3_bucket_block` name. Block references use the exact document name. The step determines the block type.
+
+HTTP archives and S3 steps accept optional integer `max_bytes` (1–104857600) and `max_files` (1–10000). Omit a field or send `null` for its maximum. File counts include archive directories. S3 prefix downloads share limits across pages. The separate extraction limit is 512 MiB per archive. Older servers discard both fields, so upgrade all servers and runner environments before using them.
+
+```json
+[
+  {"kind": "http_archive", "url": "https://example.org/jobs.zip", "max_bytes": 8388608, "max_files": 120},
+  {"kind": "set_working_directory", "directory": "jobs"}
+]
+```
+
 ### Variables & Secrets
 
 | Method & Path | Parameters / Body | Response |
