@@ -32,6 +32,7 @@ message FlowMessage {
 message UpsertFlowRequest {
   string namespace = 1;
   string name = 2;
+  // Omit to preserve existing labels. A JSON object replaces them, including {}.
   string labels_json = 3;
 }
 

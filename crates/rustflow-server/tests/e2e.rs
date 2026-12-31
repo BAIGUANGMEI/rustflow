@@ -123,6 +123,53 @@ impl TestServer {
 }
 
 #[tokio::test]
+async fn e2e_registration_distinguishes_omitted_labels_from_explicit_replacement() {
+    use v1::orchestration_service_client::OrchestrationServiceClient;
+
+    let server = TestServer::start().await;
+    let mut grpc = OrchestrationServiceClient::connect(server.grpc_endpoint())
+        .await
+        .unwrap();
+    let path = "/api/v1/flows";
+    let labels = json!({"team": "qa", "nested": {"daily": true}});
+    let http_register = |body| server.http_json(Method::POST, path, Some(body));
+    let request = |labels_json: &str| v1::UpsertFlowRequest {
+        namespace: "default".into(),
+        name: "etl".into(),
+        labels_json: labels_json.into(),
+    };
+    let (status, original) = http_register(json!({"name":"etl", "labels":labels})).await;
+    assert_eq!(status, StatusCode::OK);
+    for body in [json!({"name":"etl"}), json!({"name":"etl", "labels":null})] {
+        let (status, found) = http_register(body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(found, original);
+    }
+    for raw in ["", "  "] {
+        let found = grpc.upsert_flow(request(raw)).await.unwrap().into_inner();
+        assert_eq!(found.id, original["flow"]["id"]);
+        assert_eq!(
+            serde_json::from_str::<Value>(&found.labels_json).unwrap(),
+            labels
+        );
+    }
+
+    let cleared = grpc.upsert_flow(request("{}")).await.unwrap().into_inner();
+    assert_eq!(cleared.labels_json, "{}");
+    let (_, found) = http_register(json!({"name":"etl"})).await;
+    assert_eq!(found["flow"]["labels"], json!({}));
+    grpc.upsert_flow(request(&labels.to_string()))
+        .await
+        .unwrap();
+    let (status, cleared) = http_register(json!({"name":"etl", "labels":{}})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["flow"]["labels"], json!({}));
+    assert_eq!(cleared["flow"]["id"], original["flow"]["id"]);
+
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn e2e_retry_budget_survives_transitions_without_an_attempt_override() {
     use rustflow_core::{CreateFlowRun, CreateTaskRun, StateType, UpsertFlow};
 

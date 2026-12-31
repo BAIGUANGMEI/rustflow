@@ -131,8 +131,7 @@ struct UpsertFlowRequest {
     #[serde(default = "default_namespace")]
     namespace: String,
     name: String,
-    #[serde(default = "default_empty_obj")]
-    labels: serde_json::Value,
+    labels: Option<serde_json::Value>,
 }
 
 fn default_namespace() -> String {
@@ -479,34 +478,26 @@ async fn upsert_flow(
     State(state): State<HttpState>,
     Json(req): Json<UpsertFlowRequest>,
 ) -> Response {
-    let namespace = req.namespace.trim().to_string();
-    let name = req.name.trim().to_string();
+    let namespace = req.namespace.trim();
+    let name = req.name.trim();
     if namespace.is_empty() || name.is_empty() {
         return error_response(RustflowError::InvalidInput(
             "flow namespace and name must not be empty".to_string(),
         ));
     }
-    if !req.labels.is_null() && !req.labels.is_object() {
-        return error_response(RustflowError::InvalidInput(
+    let flows = state.coordinator.storage().flows();
+    let result = match req.labels {
+        None => flows.get_or_create_flow(namespace, name).await,
+        Some(labels) if labels.is_object() => {
+            flows
+                .upsert_flow(UpsertFlow::new(namespace, name).with_labels(labels))
+                .await
+        }
+        Some(_) => Err(RustflowError::InvalidInput(
             "flow labels must be a JSON object".to_string(),
-        ));
-    }
-    let labels = if req.labels.is_null() {
-        default_empty_obj()
-    } else {
-        req.labels
+        )),
     };
-    match state
-        .coordinator
-        .storage()
-        .flows()
-        .upsert_flow(UpsertFlow {
-            namespace,
-            name,
-            labels,
-        })
-        .await
-    {
+    match result {
         Ok(flow) => (StatusCode::OK, Json(json!({ "flow": flow }))).into_response(),
         Err(err) => error_response(err),
     }

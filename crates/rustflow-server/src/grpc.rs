@@ -200,18 +200,16 @@ impl OrchestrationService for OrchestrationGrpcService {
         request: Request<v1::UpsertFlowRequest>,
     ) -> Result<Response<v1::FlowMessage>, Status> {
         let req = request.into_inner();
-        let labels = parse_json_object(&req.labels_json, "labels_json")?;
-        let flow = self
-            .coordinator
-            .storage()
-            .flows()
-            .upsert_flow(UpsertFlow {
-                namespace: req.namespace,
-                name: req.name,
-                labels,
-            })
-            .await
-            .map_err(map_err_to_status)?;
+        let flows = self.coordinator.storage().flows();
+        let flow = if req.labels_json.trim().is_empty() {
+            flows.get_or_create_flow(&req.namespace, &req.name).await
+        } else {
+            let labels = parse_json_object(&req.labels_json, "labels_json")?;
+            flows
+                .upsert_flow(UpsertFlow::new(req.namespace, req.name).with_labels(labels))
+                .await
+        }
+        .map_err(map_err_to_status)?;
         Ok(Response::new(flow_to_proto(flow)))
     }
 
