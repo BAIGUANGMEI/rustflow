@@ -99,6 +99,30 @@ async fn kill_process_tree(child: &mut tokio::process::Child) {
     let _ = child.wait().await;
 }
 
+// Tokio backs anonymous Windows stdout/stderr with blocking reads. Dropping
+// the reader future alone leaves a thread waiting for every inherited writer
+// to close. Use overlapped reads and an ordinary synchronous child handle.
+#[cfg(windows)]
+async fn output_pipe() -> std::io::Result<(
+    tokio::net::windows::named_pipe::NamedPipeServer,
+    std::fs::File,
+)> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let name = format!(
+        r"\\.\pipe\rustflow-output-{}",
+        uuid::Uuid::now_v7().simple()
+    );
+    let reader = ServerOptions::new()
+        .access_outbound(false)
+        .first_pipe_instance(true)
+        .max_instances(1)
+        .reject_remote_clients(true)
+        .create(&name)?;
+    let writer = std::fs::OpenOptions::new().write(true).open(&name)?;
+    reader.connect().await?;
+    Ok((reader, writer))
+}
+
 /// Executes jobs as local child processes using `tokio::process::Command`.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct ProcessDriver;
@@ -138,11 +162,7 @@ impl InfraDriver for ProcessDriver {
         };
 
         let mut cmd = Command::new(program);
-        cmd.args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .env_clear();
+        cmd.args(args).kill_on_drop(true).env_clear();
         for (k, v) in std::env::vars_os() {
             if is_allowed_baseline_env(&k) {
                 cmd.env(k, v);
@@ -156,12 +176,27 @@ impl InfraDriver for ProcessDriver {
             cmd.current_dir(dir);
         }
 
+        #[cfg(windows)]
+        let (stdout, stderr) = {
+            let ((out, child_out), (err, child_err)) =
+                tokio::try_join!(output_pipe(), output_pipe()).map_err(|err| {
+                    RustflowError::Internal(format!("failed to open worker output pipes: {err}"))
+                })?;
+            cmd.stdout(child_out).stderr(child_err);
+            (out, err)
+        };
+        #[cfg(not(windows))]
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|err| {
             RustflowError::Internal(format!("failed to spawn process `{program}`: {err}"))
         })?;
 
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
+        drop(cmd); // Close our copies of the Windows write handles.
+        #[cfg(not(windows))]
+        let (stdout, stderr) = (
+            child.stdout.take().expect("piped stdout"),
+            child.stderr.take().expect("piped stderr"),
+        );
         let mut out = OutputCapture::new(LogStream::Stdout, log_tx.clone());
         let mut err = OutputCapture::new(LogStream::Stderr, log_tx);
         let wait = async {
@@ -227,6 +262,35 @@ mod tests {
         assert_eq!(report.exit_code, None);
         assert!(!report.success);
         assert!(report.stderr_tail.contains("cancelled"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_runtime_can_stop_while_an_inherited_writer_is_open() {
+        // Hold the writer outside the runtime. If there is a blocking reader,
+        // shutdown cannot finish until this test drops the handle.
+        let (send, recv) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let (reader, writer) = output_pipe().await.unwrap();
+                send.send(Some(writer)).unwrap();
+                let mut out = OutputCapture::new(LogStream::Stdout, None);
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(20), out.read(reader))
+                        .await
+                        .is_err()
+                );
+            });
+            drop(rt);
+            let _ = send.send(None);
+        });
+        let _writer = recv.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+        assert!(recv.recv_timeout(Duration::from_secs(2)).unwrap().is_none());
+        thread.join().unwrap();
     }
 
     #[tokio::test]
