@@ -14,6 +14,7 @@ use kube::Client;
 use kube::api::{Api, DeleteParams, ListParams, LogParams, PostParams};
 use rustflow_core::{Result, RustflowError};
 use tokio::io::AsyncReadExt;
+use tokio::time::{sleep, timeout};
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -22,6 +23,9 @@ use crate::driver::{ExecutionReport, InfraDriver, LogStream, RenderedJob};
 use crate::output::OutputCapture;
 
 const LOG_WINDOW_BYTES: i64 = 64 * 1024;
+const JOB_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const LOG_TIMEOUT: Duration = Duration::from_secs(5);
+const DELETE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn sanitize_label_value(raw: &str) -> String {
     let cleaned: String = raw
@@ -264,8 +268,17 @@ impl KubernetesDriver {
 
     async fn delete_job_best_effort(&self, namespace: &str, job_name: &str) {
         let jobs: Api<Job> = Api::namespaced(self.client.clone(), namespace);
-        if let Err(err) = jobs.delete(job_name, &DeleteParams::background()).await {
-            tracing::warn!(%job_name, %namespace, error = %err, "failed to delete kubernetes job");
+        match timeout(
+            DELETE_TIMEOUT,
+            jobs.delete(job_name, &DeleteParams::background()),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(%job_name, %namespace, error = %err, "failed to delete kubernetes job")
+            }
+            Err(_) => tracing::warn!(%job_name, %namespace, "timed out deleting kubernetes job"),
         }
     }
 }
@@ -307,17 +320,41 @@ impl InfraDriver for KubernetesDriver {
             .unwrap_or_else(|| self.config.default_namespace.clone());
 
         let jobs: Api<Job> = Api::namespaced(self.client.clone(), &namespace);
-        jobs.create(&PostParams::default(), &manifest)
-            .await
-            .map_err(|err| {
-                RustflowError::Internal(format!("kubernetes create job failed: {err}"))
-            })?;
+        // Let a submitted create finish before trying to delete the job. Racing
+        // a delete against the POST could leave a running job after a 404.
+        match timeout(
+            JOB_REQUEST_TIMEOUT,
+            jobs.create(&PostParams::default(), &manifest),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                return Err(RustflowError::Internal(format!(
+                    "kubernetes create job failed: {err}"
+                )));
+            }
+            Err(_) => {
+                self.delete_job_best_effort(&namespace, &job_name).await;
+                return Err(RustflowError::Internal(format!(
+                    "timed out creating kubernetes job {namespace}/{job_name}"
+                )));
+            }
+        }
 
         let poll_interval = self.config.poll_interval.max(Duration::from_millis(100));
         let mut consecutive_errors = 0u32;
         const MAX_STATUS_POLL_RETRIES: u32 = 3;
         let outcome = loop {
-            tokio::select! {
+            let poll = async {
+                sleep(poll_interval).await;
+                match timeout(JOB_REQUEST_TIMEOUT, jobs.get_status(&job_name)).await {
+                    Ok(result) => result.map_err(|err| err.to_string()),
+                    Err(_) => Err("request timed out".to_string()),
+                }
+            };
+            let result = tokio::select! {
+                biased;
                 () = cancel.cancelled() => {
                     self.delete_job_best_effort(&namespace, &job_name).await;
                     return Ok(ExecutionReport {
@@ -327,35 +364,30 @@ impl InfraDriver for KubernetesDriver {
                         success: false,
                     });
                 }
-                () = tokio::time::sleep(poll_interval) => {
-                    let current = match jobs.get_status(&job_name).await {
-                        Ok(c) => {
-                            consecutive_errors = 0;
-                            c
-                        }
-                        Err(err) => {
-                            consecutive_errors += 1;
-                            if consecutive_errors < MAX_STATUS_POLL_RETRIES {
-                                tracing::warn!(
-                                    %job_name,
-                                    %namespace,
-                                    attempt = consecutive_errors,
-                                    error = %err,
-                                    "transient kubernetes get_status failure; retrying"
-                                );
-                                continue;
-                            }
-                            self.delete_job_best_effort(&namespace, &job_name).await;
-                            return Err(RustflowError::Internal(format!(
-                                "kubernetes get job status failed after {consecutive_errors} attempts: {err}"
-                            )));
-                        }
-                    };
-                    if let Some(ref status) = current.status
-                        && let Some(done) = evaluate_job_status(status)
-                    {
+                result = poll => result,
+            };
+            match result {
+                Ok(current) => {
+                    consecutive_errors = 0;
+                    if let Some(done) = current.status.as_ref().and_then(evaluate_job_status) {
                         break done;
                     }
+                }
+                Err(err) => {
+                    consecutive_errors += 1;
+                    if consecutive_errors >= MAX_STATUS_POLL_RETRIES {
+                        self.delete_job_best_effort(&namespace, &job_name).await;
+                        return Err(RustflowError::Internal(format!(
+                            "kubernetes get job status failed after {consecutive_errors} attempts: {err}"
+                        )));
+                    }
+                    tracing::warn!(
+                        %job_name,
+                        %namespace,
+                        attempt = consecutive_errors,
+                        error = %err,
+                        "transient kubernetes get_status failure; retrying"
+                    );
                 }
             }
         };
@@ -368,8 +400,15 @@ impl InfraDriver for KubernetesDriver {
             LogStream::Stderr
         };
         let mut output = OutputCapture::new(stream, log_tx);
-        self.fetch_job_logs(&namespace, &job_name, &mut output)
-            .await;
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {}
+            result = timeout(LOG_TIMEOUT, self.fetch_job_logs(&namespace, &job_name, &mut output)) => {
+                if result.is_err() {
+                    tracing::warn!(%job_name, %namespace, "timed out fetching kubernetes pod logs");
+                }
+            }
+        }
         let logs = output.finish();
         if self.config.cleanup_on_finish {
             self.delete_job_best_effort(&namespace, &job_name).await;

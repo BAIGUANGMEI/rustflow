@@ -128,3 +128,135 @@ async fn forwards_the_log_window_but_bounds_the_report_tail() {
         assert_eq!(lines[2], "final message");
     }
 }
+
+async fn completed() -> Json<Value> {
+    Json(json!({"kind":"Job","apiVersion":"batch/v1","metadata":{},"status":{"succeeded":1}}))
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_interrupts_a_stalled_status_poll_and_deletes_the_job() {
+    let deleted = Arc::new(AtomicBool::new(false));
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let api = api(deleted.clone()).route(
+        STATUS,
+        get(move || async move {
+            trigger.cancel();
+            std::future::pending::<&'static str>().await
+        }),
+    );
+    let report = tokio::time::timeout(Duration::from_secs(1), driver(api).execute(job(), cancel))
+        .await
+        .expect("a pending status request blocked cancellation")
+        .unwrap();
+    assert!(deleted.load(Ordering::SeqCst));
+    assert_eq!(report.exit_code, None);
+    assert!(report.stderr_tail.contains("cancelled"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_final_logs_preserve_the_result_and_diagnostics_so_far() {
+    for cancelled in [true, false] {
+        let deleted = Arc::new(AtomicBool::new(false));
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        let api = api(deleted.clone()).route(STATUS, get(completed)).route(
+            LOGS,
+            get(move || async move {
+                use futures_util::stream::{self, StreamExt};
+                let prefix = stream::iter([Ok::<_, std::io::Error>("partial line")]);
+                let stall = stream::once(async move {
+                    if cancelled {
+                        trigger.cancel();
+                    }
+                    std::future::pending::<Result<&'static str, std::io::Error>>().await
+                });
+                axum::body::Body::from_stream(prefix.chain(stall))
+            }),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let limit = Duration::from_secs(if cancelled { 1 } else { 6 });
+        let report = tokio::time::timeout(
+            limit,
+            driver(api).execute_with_logs(job(), cancel, Some(tx)),
+        )
+        .await
+        .expect("a pending log request blocked completion")
+        .unwrap();
+        assert!(deleted.load(Ordering::SeqCst));
+        assert!(report.success);
+        assert_eq!(report.exit_code, Some(0));
+        assert_eq!(report.stdout_tail, "partial line");
+        assert_eq!(rx.try_recv().unwrap().line, "partial line");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_timeouts_are_counted_as_transient_failures_before_cleanup() {
+    use std::sync::atomic::AtomicUsize;
+    let deleted = Arc::new(AtomicBool::new(false));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let api = api(deleted.clone()).route(
+        STATUS,
+        get(move || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<&'static str>().await
+        }),
+    );
+    let err = tokio::time::timeout(
+        Duration::from_secs(100),
+        driver(api).execute(job(), CancellationToken::new()),
+    )
+    .await
+    .expect("a pending status request blocked cleanup")
+    .unwrap_err();
+    assert!(err.to_string().contains("3 attempts"));
+    assert!(deleted.load(Ordering::SeqCst));
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_create_and_cleanup_are_bounded() {
+    let deleted = Arc::new(AtomicBool::new(false));
+    let called = deleted.clone();
+    let api = Router::new()
+        .route(JOBS, post(std::future::pending::<&'static str>))
+        .route(
+            DELETE,
+            delete(move || async move {
+                called.store(true, Ordering::SeqCst);
+                std::future::pending::<&'static str>().await
+            }),
+        );
+    let err = tokio::time::timeout(
+        Duration::from_secs(41),
+        driver(api).execute(job(), CancellationToken::new()),
+    )
+    .await
+    .expect("stalled create or deletion was not bounded")
+    .unwrap_err();
+    assert!(err.to_string().contains("timed out creating"));
+    assert!(deleted.load(Ordering::SeqCst));
+}
+
+#[tokio::test(start_paused = true)]
+async fn successful_status_poll_resets_transient_error_budget() {
+    use std::sync::atomic::AtomicUsize;
+    let deleted = Arc::new(AtomicBool::new(false));
+    let count = Arc::new(AtomicUsize::new(0));
+    let api = api(deleted.clone()).route(STATUS, get(move || async move {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            2 => Ok(Json(json!({"kind":"Job","apiVersion":"batch/v1","metadata":{},"status":{"active":1}}))),
+            5 => Ok(completed().await),
+            _ => Err(axum::http::StatusCode::SERVICE_UNAVAILABLE),
+        }
+    })).route(LOGS, get(|| async { "done" }));
+    let report = driver(api)
+        .execute(job(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(report.success);
+    assert_eq!(report.stdout_tail, "done");
+    assert!(deleted.load(Ordering::SeqCst));
+}
