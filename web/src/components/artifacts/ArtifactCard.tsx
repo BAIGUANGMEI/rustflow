@@ -1,11 +1,13 @@
-import { useMemo } from 'react';
+import { lazy } from 'react';
 import { ExternalLink, FileCode, FileText, Link2, Table2, Trash2, TrendingUp } from 'lucide-react';
 import type { Artifact, ArtifactKind } from '../../types/api';
-import { renderSafeMarkdown } from '../../lib/markdown';
+import { Deferred } from '../ui/Deferred';
 import { formatIsoShort, shortId } from '../../lib/format';
 import { useI18n } from '../../i18n';
 import { useWorkbench } from '../../context/WorkbenchContext';
 import { CodeBlock } from '../ui/Primitives';
+
+const MarkdownContent = lazy(() => import('./MarkdownContent'));
 
 const KIND_META: Record<ArtifactKind, { icon: typeof FileText; color: string; bg: string }> = {
   markdown: { icon: FileText, color: 'var(--info)', bg: 'var(--info-soft)' },
@@ -17,23 +19,11 @@ const KIND_META: Record<ArtifactKind, { icon: typeof FileText; color: string; bg
 
 function ArtifactBody({ artifact }: { artifact: Artifact }) {
   const d = artifact.data;
-  const safeMd = useMemo(() => {
-    if (artifact.kind !== 'markdown') return '';
-    const raw =
-      typeof d === 'string'
-        ? d
-        : d && typeof d === 'object' && 'markdown' in d
-          ? String((d as Record<string, unknown>).markdown ?? '')
-          : JSON.stringify(d, null, 2);
-    return renderSafeMarkdown(raw);
-  }, [artifact.kind, d]);
-
   if (artifact.kind === 'markdown') {
     return (
-      <div
-        className="rf-markdown overflow-x-auto"
-        dangerouslySetInnerHTML={{ __html: safeMd }}
-      />
+      <Deferred>
+        <MarkdownContent data={d} />
+      </Deferred>
     );
   }
 

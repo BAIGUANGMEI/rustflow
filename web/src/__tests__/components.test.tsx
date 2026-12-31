@@ -383,7 +383,7 @@ describe('WebUI interactive components', () => {
     fetchSpy.mockRestore();
   });
 
-  it('ArtifactCard renders markdown, table, progress, link, and json kinds cleanly', () => {
+  it('ArtifactCard renders markdown, table, progress, link, and json kinds cleanly', async () => {
     const fetchSpy = mockJsonFetch({});
     const base = {
       flow_run_id: 'fr-123',
@@ -406,7 +406,7 @@ describe('WebUI interactive components', () => {
         ))}
       </div>
     );
-    expect(screen.getByText('Hello')).toBeInTheDocument();
+    expect(await screen.findByText('Hello')).toBeInTheDocument();
     expect(screen.getByText('v1')).toBeInTheDocument();
     expect(screen.getByText('72.5%')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Report/ })).toHaveAttribute('href', 'https://example.com');

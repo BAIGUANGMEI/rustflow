@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Ban,
@@ -37,10 +37,14 @@ import {
   Select,
   StateBadge,
 } from './ui/Primitives';
-import { TaskDagCanvas } from './dag/TaskDagCanvas';
+import { Deferred } from './ui/Deferred';
 import { TaskGanttChart } from './dag/TaskGanttChart';
 import { LogConsole } from './logs/LogConsole';
 import { ArtifactCard } from './artifacts/ArtifactCard';
+
+const TaskDagCanvas = lazy(() =>
+  import('./dag/TaskDagCanvas').then((m) => ({ default: m.TaskDagCanvas }))
+);
 
 type DrawerTab = 'tasks' | 'logs' | 'artifacts' | 'transitions' | 'details';
 
@@ -397,16 +401,18 @@ export function RunDrawer() {
                 />
               </div>
 
-              {tasksMode === 'dag' ? (
-                <TaskDagCanvas taskRuns={taskRuns} onOpenTaskLogs={handleOpenTaskLogs} />
+              {taskRuns.length === 0 ? (
+                <EmptyState message={t('drawer.noTasks')} />
+              ) : tasksMode === 'dag' ? (
+                <Deferred>
+                  <TaskDagCanvas taskRuns={taskRuns} onOpenTaskLogs={handleOpenTaskLogs} />
+                </Deferred>
               ) : tasksMode === 'gantt' ? (
                 <TaskGanttChart
                   flowRun={flowRun}
                   taskRuns={taskRuns}
                   onOpenTaskLogs={handleOpenTaskLogs}
                 />
-              ) : taskRuns.length === 0 ? (
-                <EmptyState message={t('drawer.noTasks')} />
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
                   <table className="rf-table">
