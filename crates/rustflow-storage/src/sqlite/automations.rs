@@ -11,6 +11,35 @@ use super::SqliteStorage;
 use super::codec::{decode_json, decode_ts, decode_uuid, encode_ts, encode_uuid, map_sqlx_err};
 use crate::traits::AutomationRepo;
 
+async fn claim_event(
+    conn: &mut sqlx::SqliteConnection,
+    automation_id: AutomationId,
+    event_id: &str,
+    now: DateTime<Utc>,
+    retention_secs: i64,
+) -> Result<bool> {
+    let cutoff = crate::query::dedup_cutoff(now, retention_secs)?;
+    let id = encode_uuid(automation_id.into_uuid());
+    // Prune before insertion so an expired ID is accepted even after an idle period.
+    sqlx::query("DELETE FROM automation_event_dedup WHERE automation_id = ?1 AND seen_at < ?2")
+        .bind(&id)
+        .bind(encode_ts(cutoff))
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_err)?;
+    let result = sqlx::query(
+        "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at)
+         VALUES (?1, ?2, ?3) ON CONFLICT (automation_id, event_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(event_id)
+    .bind(encode_ts(now))
+    .execute(conn)
+    .await
+    .map_err(map_sqlx_err)?;
+    Ok(result.rows_affected() > 0)
+}
+
 fn row_to_automation(row: &SqliteRow) -> Result<Automation> {
     Ok(Automation {
         id: AutomationId::from_uuid(decode_uuid(&row.get::<String, _>("id"), "automations.id")?),
@@ -311,26 +340,10 @@ impl AutomationRepo for SqliteStorage {
         let auto_id_str = encode_uuid(automation_id.into_uuid());
         let now_us = encode_ts(now);
         let end_us = encode_ts(window_end);
-        let cutoff_us = encode_ts(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
-
-        let dedup_res = sqlx::query(
-            "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at) VALUES (?1, ?2, ?3) ON CONFLICT (automation_id, event_id) DO NOTHING",
-        )
-        .bind(&auto_id_str)
-        .bind(event_id)
-        .bind(now_us)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_sqlx_err)?;
-        if dedup_res.rows_affected() == 0 {
+        if !claim_event(&mut tx, automation_id, event_id, now, dedup_retention_secs).await? {
             tx.commit().await.map_err(map_sqlx_err)?;
             return Ok(false);
         }
-
-        let _ = sqlx::query("DELETE FROM automation_event_dedup WHERE seen_at < ?1")
-            .bind(cutoff_us)
-            .execute(&mut *tx)
-            .await;
 
         let init_triggered = if threshold <= 1 { Some(now_us) } else { None };
         let row = sqlx::query(
@@ -389,26 +402,10 @@ impl AutomationRepo for SqliteStorage {
         dedup_retention_secs: i64,
     ) -> Result<bool> {
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
-        let auto_id_str = encode_uuid(automation_id.into_uuid());
-        let now_us = encode_ts(now);
-        let cutoff_us = encode_ts(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
-        let res = sqlx::query(
-            "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at) VALUES (?1, ?2, ?3) ON CONFLICT (automation_id, event_id) DO NOTHING",
-        )
-        .bind(&auto_id_str)
-        .bind(event_id)
-        .bind(now_us)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_sqlx_err)?;
-        if res.rows_affected() > 0 {
-            let _ = sqlx::query("DELETE FROM automation_event_dedup WHERE seen_at < ?1")
-                .bind(cutoff_us)
-                .execute(&mut *tx)
-                .await;
-        }
+        let claimed =
+            claim_event(&mut tx, automation_id, event_id, now, dedup_retention_secs).await?;
         tx.commit().await.map_err(map_sqlx_err)?;
-        Ok(res.rows_affected() > 0)
+        Ok(claimed)
     }
 
     async fn delete_automation(&self, id: AutomationId) -> Result<bool> {

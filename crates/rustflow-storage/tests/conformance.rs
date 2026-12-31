@@ -3436,6 +3436,53 @@ async fn conformance_atomic_reactive_trigger_and_event_dedup(backend: Arc<dyn St
             .await
             .unwrap()
     );
+    // A rule with a shorter retention period must not expire other rules' IDs.
+    let later = now + Duration::seconds(61);
+    let repo = backend.automations();
+    assert!(
+        repo.claim_automation_event_once(auto1.id, "short", later, 60)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .claim_automation_event_once(auto3.id, "pro-1", later, 3600)
+            .await
+            .unwrap()
+    );
+
+    // An idle automation can receive its first duplicate after retention expired,
+    // without any intervening event to trigger a cleanup pass.
+    let expired = later + Duration::seconds(3601);
+    assert!(
+        repo.claim_automation_event_once(auto3.id, "pro-1", expired, 3600)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .claim_automation_event_once(auto3.id, "pro-1", expired, 3600)
+            .await
+            .unwrap()
+    );
+    assert!(
+        repo.record_reactive_event_and_maybe_trigger(
+            auto1.id,
+            "reactive:global",
+            "short",
+            expired,
+            expired + Duration::minutes(1),
+            1,
+            60,
+        )
+        .await
+        .unwrap()
+    );
+    assert!(matches!(
+        repo.claim_automation_event_once(auto1.id, "bad-window", now, i64::MAX)
+            .await,
+        Err(RustflowError::InvalidInput(_))
+    ));
 }
 
 #[tokio::test]

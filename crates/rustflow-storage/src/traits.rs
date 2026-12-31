@@ -529,8 +529,8 @@ pub trait AutomationRepo: Send + Sync {
         dedup_retention_secs: i64,
     ) -> Result<bool>;
 
-    /// Atomically records `(automation_id, event_id)` inside the dedup table (pruning stale rows
-    /// older than `dedup_retention_secs`). Returns `Ok(true)` iff this event was not seen before.
+    /// Atomically records `(automation_id, event_id)`, pruning only this rule's stale rows.
+    /// Returns `Ok(true)` when the event was not seen within the retention period (minimum 60s).
     async fn claim_automation_event_once(
         &self,
         automation_id: AutomationId,

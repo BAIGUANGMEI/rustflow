@@ -2,6 +2,21 @@
 
 use sea_query::Iden;
 
+/// Old event IDs expire independently for each automation. Validate the
+/// duration and the resulting timestamp before issuing a cleanup query.
+pub(crate) fn dedup_cutoff(
+    now: chrono::DateTime<chrono::Utc>,
+    retention_secs: i64,
+) -> rustflow_core::Result<chrono::DateTime<chrono::Utc>> {
+    chrono::Duration::try_seconds(retention_secs.max(60))
+        .and_then(|window| now.checked_sub_signed(window))
+        .ok_or_else(|| {
+            rustflow_core::RustflowError::InvalidInput(
+                "automation dedup retention out of range".to_string(),
+            )
+        })
+}
+
 /// `flow_runs` table columns used by dynamic filters across SQLite and PostgreSQL.
 #[derive(Copy, Clone, Debug, Iden)]
 pub enum FlowRunsCol {

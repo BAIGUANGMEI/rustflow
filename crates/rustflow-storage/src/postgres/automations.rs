@@ -12,6 +12,35 @@ use super::{PostgresStorage, map_pg_err};
 use crate::query::escape_like_prefix;
 use crate::traits::AutomationRepo;
 
+async fn claim_event(
+    conn: &mut sqlx::PgConnection,
+    automation_id: AutomationId,
+    event_id: &str,
+    now: DateTime<Utc>,
+    retention_secs: i64,
+) -> Result<bool> {
+    let cutoff = crate::query::dedup_cutoff(now, retention_secs)?;
+    let id = automation_id.into_uuid();
+    // Prune before insertion so an expired ID is accepted even after an idle period.
+    sqlx::query("DELETE FROM automation_event_dedup WHERE automation_id = $1 AND seen_at < $2")
+        .bind(id)
+        .bind(truncate_micros(cutoff))
+        .execute(&mut *conn)
+        .await
+        .map_err(map_pg_err)?;
+    let result = sqlx::query(
+        "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at)
+         VALUES ($1, $2, $3) ON CONFLICT (automation_id, event_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(event_id)
+    .bind(truncate_micros(now))
+    .execute(conn)
+    .await
+    .map_err(map_pg_err)?;
+    Ok(result.rows_affected() > 0)
+}
+
 fn row_to_automation(row: &PgRow) -> Result<Automation> {
     Ok(Automation {
         id: AutomationId::from_uuid(row.get::<Uuid, _>("id")),
@@ -301,27 +330,10 @@ impl AutomationRepo for PostgresStorage {
         let auto_uuid = automation_id.into_uuid();
         let now_ts = truncate_micros(now);
         let end_ts = truncate_micros(window_end);
-        let cutoff_ts =
-            truncate_micros(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
-
-        let dedup_res = sqlx::query(
-            "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at) VALUES ($1, $2, $3) ON CONFLICT (automation_id, event_id) DO NOTHING",
-        )
-        .bind(auto_uuid)
-        .bind(event_id)
-        .bind(now_ts)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_pg_err)?;
-        if dedup_res.rows_affected() == 0 {
+        if !claim_event(&mut tx, automation_id, event_id, now, dedup_retention_secs).await? {
             tx.commit().await.map_err(map_pg_err)?;
             return Ok(false);
         }
-
-        let _ = sqlx::query("DELETE FROM automation_event_dedup WHERE seen_at < $1")
-            .bind(cutoff_ts)
-            .execute(&mut *tx)
-            .await;
 
         let init_triggered = if threshold <= 1 { Some(now_ts) } else { None };
         let row = sqlx::query(
@@ -380,27 +392,10 @@ impl AutomationRepo for PostgresStorage {
         dedup_retention_secs: i64,
     ) -> Result<bool> {
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
-        let auto_uuid = automation_id.into_uuid();
-        let now_ts = truncate_micros(now);
-        let cutoff_ts =
-            truncate_micros(now - chrono::Duration::seconds(dedup_retention_secs.max(60)));
-        let res = sqlx::query(
-            "INSERT INTO automation_event_dedup (automation_id, event_id, seen_at) VALUES ($1, $2, $3) ON CONFLICT (automation_id, event_id) DO NOTHING",
-        )
-        .bind(auto_uuid)
-        .bind(event_id)
-        .bind(now_ts)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_pg_err)?;
-        if res.rows_affected() > 0 {
-            let _ = sqlx::query("DELETE FROM automation_event_dedup WHERE seen_at < $1")
-                .bind(cutoff_ts)
-                .execute(&mut *tx)
-                .await;
-        }
+        let claimed =
+            claim_event(&mut tx, automation_id, event_id, now, dedup_retention_secs).await?;
         tx.commit().await.map_err(map_pg_err)?;
-        Ok(res.rows_affected() > 0)
+        Ok(claimed)
     }
 
     async fn delete_automation(&self, id: AutomationId) -> Result<bool> {
