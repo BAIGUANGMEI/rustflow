@@ -957,6 +957,16 @@ def flow(
             max_runs: Optional[int] = None,
         ) -> int:
             """Registers this flow (no bootstrap run) and atomically claims/executes runs via WorkerService."""
+            # Reject invalid settings before registering a deployment or starting its
+            # heartbeat. A failed u32 conversion must not turn into a poll retry loop.
+            if type(max_concurrent) is not int or not 1 <= max_concurrent <= 2**32 - 1:
+                raise RustflowError("max_concurrent must be a positive 32-bit unsigned integer")
+            if max_runs is not None and (type(max_runs) is not int or max_runs < 0):
+                raise RustflowError("max_runs must be a non-negative integer")
+            if type(poll_interval) not in (int, float) or not 0 < poll_interval <= threading.TIMEOUT_MAX:
+                raise RustflowError("poll_interval must be a positive finite timeout in seconds")
+            if worker_name is not None and (not isinstance(worker_name, str) or not worker_name.strip()):
+                raise RustflowError("worker_name must be a non-empty name")
             endpoint = (
                 serve_api_url
                 or api_url
@@ -1021,7 +1031,7 @@ def flow(
                 workspace=ws,
             )
             hb_interval = max(0.5, worker.heartbeat_interval_ms / 1000.0)
-            concurrency = max(1, max_concurrent)
+            concurrency = max_concurrent
             submitted = 0
             in_flight: list[Future[None]] = []
             state_lock = threading.Lock()

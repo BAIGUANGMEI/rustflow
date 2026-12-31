@@ -59,3 +59,22 @@ def test_whole_second_intervals_preserve_their_value(interval):
     assert schedule == {"kind": "interval", "seconds": 60, "anchor_time": None}
     assert type(schedule["seconds"]) is int
     assert schedules == [schedule]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_concurrent", True), ("max_concurrent", 0), ("max_concurrent", 1.5),
+        ("max_concurrent", 2**32), ("max_runs", False), ("max_runs", -1), ("max_runs", 1.5),
+        ("poll_interval", 0), ("poll_interval", -0.1), ("poll_interval", float("nan")),
+        ("poll_interval", float("inf")), ("poll_interval", "1"), ("worker_name", "   "),
+    ],
+)
+def test_invalid_serve_limits_fail_before_registration(monkeypatch, field, value):
+    @flow
+    def sample():
+        pass
+
+    monkeypatch.setattr(decorators, "_http_json", lambda *a, **kw: pytest.fail("unexpected HTTP"))
+    with pytest.raises(RustflowError, match=field):
+        sample.serve("invalid", entrypoint="job.py:sample", **{field: value})
