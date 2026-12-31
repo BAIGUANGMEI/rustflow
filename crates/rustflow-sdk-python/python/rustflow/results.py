@@ -10,7 +10,7 @@ import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 from urllib.request import url2pathname
 
 from .exceptions import RustflowError
@@ -20,6 +20,16 @@ def _safe_key(raw: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("_") or "result"
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
     return f"{cleaned[:64]}-{digest}"
+
+
+def _decode_result(payload: bytes, uri: str) -> Any:
+    try:
+        envelope = json.loads(payload)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise RustflowError(f"Invalid JSON result at {uri}") from exc
+    if not isinstance(envelope, dict) or envelope.get("format") != "json" or "value" not in envelope:
+        raise RustflowError(f"Invalid result envelope at {uri}")
+    return envelope["value"]
 
 
 class ResultStore(ABC):
@@ -66,17 +76,24 @@ class LocalResultStore(ResultStore):
         return path.as_uri()
 
     def get(self, uri: str) -> Any:
-        parsed = urlparse(uri)
-        if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
-            raise RustflowError(f"LocalResultStore cannot read URI: {uri}")
-        # url2pathname already percent-decodes; calling unquote() first would double-decode `%25`.
-        local_path = Path(url2pathname(parsed.path)).resolve()
+        try:
+            parsed = urlparse(uri)
+            if (parsed.scheme != "file" or parsed.netloc not in ("", "localhost")
+                    or parsed.query or parsed.fragment):
+                raise ValueError("expected a local file URI")
+            # url2pathname already percent-decodes. Decode exactly once, even for literal %25.
+            local_path = Path(url2pathname(parsed.path)).resolve()
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise RustflowError(f"LocalResultStore cannot read URI: {uri}") from exc
         try:
             local_path.relative_to(self.root_dir)
         except ValueError as exc:
             raise RustflowError(f"LocalResultStore path escapes root_dir: {uri}") from exc
-        envelope = json.loads(local_path.read_text(encoding="utf-8"))
-        return envelope.get("value")
+        try:
+            payload = local_path.read_bytes()
+        except OSError as exc:
+            raise RustflowError(f"Failed to read result at {uri}") from exc
+        return _decode_result(payload, uri)
 
 
 class S3ResultStore(ResultStore):
@@ -106,8 +123,22 @@ class S3ResultStore(ResultStore):
             self._client = boto3.client("s3")
         return self._client
 
+    def _object_key(self, uri: str) -> Optional[str]:
+        try:
+            parsed = urlparse(uri)
+            if parsed.scheme != "s3" or parsed.netloc != self.bucket or parsed.query or parsed.fragment:
+                return None
+            raw = parsed.path.removeprefix("/")
+            # Older stores emitted literal prefixes, including percent escapes.
+            key = raw if raw.startswith(self.prefix) and "%" in self.prefix else unquote(raw, errors="strict")
+        except ValueError:
+            return None
+        if not key.startswith(self.prefix) or key == self.prefix or ".." in key.split("/"):
+            return None
+        return key
+
     def supports(self, uri: str) -> bool:
-        return uri.startswith(f"s3://{self.bucket}/")
+        return self._object_key(uri) is not None
 
     def put(self, key: str, value: Any) -> str:
         object_key = f"{self.prefix}{_safe_key(key)}.json"
@@ -118,17 +149,24 @@ class S3ResultStore(ResultStore):
             Body=payload,
             ContentType="application/json",
         )
-        return f"s3://{self.bucket}/{object_key}"
+        return f"s3://{self.bucket}/{quote(object_key, safe='/')}"
 
     def get(self, uri: str) -> Any:
-        parsed = urlparse(uri)
-        if parsed.scheme != "s3" or parsed.netloc != self.bucket:
+        object_key = self._object_key(uri)
+        if object_key is None:
             raise RustflowError(f"S3ResultStore cannot read URI: {uri}")
-        object_key = parsed.path.lstrip("/")
-        resp = self._get_client().get_object(Bucket=self.bucket, Key=object_key)
-        raw = resp["Body"].read()
-        envelope = json.loads(raw.decode("utf-8"))
-        return envelope.get("value")
+        try:
+            client = self._get_client()
+            body = client.get_object(Bucket=self.bucket, Key=object_key)["Body"]
+            try:
+                payload = body.read()
+            finally:
+                body.close()
+        except RustflowError:
+            raise
+        except Exception as exc:
+            raise RustflowError(f"Failed to read result at {uri}") from exc
+        return _decode_result(payload, uri)
 
 
 def default_result_store() -> Optional[ResultStore]:
