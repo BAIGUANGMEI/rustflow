@@ -33,6 +33,6 @@ pub use model::{
     UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool, UpsertWorkQueue, UpsertWorkspace,
     Variable, WorkPool, WorkQueue, Worker, Workspace,
 };
-pub use schema::{merge_parameters, validate_parameters};
+pub use schema::{merge_parameters, validate_parameters, validate_run_parameters};
 pub use state::{RunKind, RunState, StateTransition, StateType, TransitionDecision};
 pub use time::{now_utc, truncate_micros};

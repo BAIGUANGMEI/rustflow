@@ -9,7 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use rustflow_core::{
     ApplyFlowRunState, CreateFlowRun, Deployment, DeploymentId, FlowRun, FlowRunId,
     MAX_SCHEDULE_WINDOW_SECS, MisfirePolicy, Result, RunState, SchedulerSettings, StateType,
-    WorkPoolId, now_utc, validate_parameters,
+    WorkPoolId, now_utc, validate_run_parameters,
 };
 use rustflow_storage::{
     DeploymentRunPlan, FlowRunCreation, ScheduledTrigger, StorageBackend, SupersededRun,
@@ -431,7 +431,7 @@ impl SchedulerService {
         }
         // Older deployments can predate validation at activation. Check once
         // before lookahead, catch-up, or applying any collision side effects.
-        validate_parameters(&dep.parameter_schema, &dep.parameters)?;
+        validate_run_parameters(&dep.parameter_schema, &dep.parameters)?;
         let mut runs_created = 0usize;
         let mut evaluated_due_ids: HashSet<FlowRunId> = HashSet::new();
 
@@ -698,6 +698,13 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("mode"), "{err}");
+        dep.parameter_schema = json!({});
+        dep.parameters = json!([]);
+        let err = scheduler
+            .tick_deployment(&dep, now, until, &mut pools)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("JSON object"), "{err}");
         let runs = storage
             .flow_runs()
             .list_flow_runs(&Default::default(), Pagination::new(20, 0))

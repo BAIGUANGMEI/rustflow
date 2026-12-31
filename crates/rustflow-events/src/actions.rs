@@ -17,7 +17,7 @@ use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use rustflow_core::{
     ActionSpec, ApplyFlowRunState, AutomationId, CreateFlowRun, Event, FlowRunId, Result, RunState,
-    RustflowError, StateType, WorkPoolId, merge_parameters, validate_parameters,
+    RustflowError, StateType, WorkPoolId, merge_parameters, validate_run_parameters,
 };
 use rustflow_storage::{StorageBackend, plan_deployment_run};
 use rustls::pki_types::ServerName;
@@ -423,7 +423,7 @@ impl ActionExecutor for DefaultActionExecutor {
                             .is_some_and(serde_json::Map::is_empty))
                     .then_some(parameters),
                 );
-                validate_parameters(&dep.parameter_schema, &merged_params)?;
+                validate_run_parameters(&dep.parameter_schema, &merged_params)?;
 
                 let plan = plan_deployment_run(self.storage.flow_runs(), &dep, None).await?;
                 let prefix = name_prefix.as_deref().unwrap_or(&ctx.automation_name);
@@ -874,6 +874,29 @@ mod tests {
             },
         ));
         let ctx = sample_context();
+
+        let invalid = exec
+            .execute(
+                &ActionSpec::TriggerDeployment {
+                    deployment_id: dep.id,
+                    parameters: json!([]),
+                    name_prefix: None,
+                },
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(invalid.to_string().contains("JSON object"));
+        assert_eq!(cancels.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(pending.id)
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Pending
+        );
 
         exec.execute(
             &ActionSpec::TriggerDeployment {

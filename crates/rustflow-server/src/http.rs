@@ -20,7 +20,7 @@ use rustflow_core::{
     FlowId, FlowRunFilter, FlowRunId, MisfirePolicy, Pagination, PullStep, RunKind, RunState,
     RustflowError, Schedule, StateType, TriggerSpec, UpsertAutomation, UpsertConcurrencyLimit,
     UpsertDeployment, UpsertFlow, UpsertVariable, UpsertWorkPool, UpsertWorkQueue, Variable,
-    WorkPoolId, WorkQueueId, merge_parameters, now_utc, validate_parameters,
+    WorkPoolId, WorkQueueId, merge_parameters, now_utc, validate_run_parameters,
 };
 use rustflow_events::EventIngestor;
 use rustflow_messaging::EventBroker;
@@ -1173,7 +1173,7 @@ async fn trigger_deployment(
         &dep.parameters,
         req.as_ref().and_then(|r| r.parameters.as_ref()),
     );
-    if let Err(err) = validate_parameters(&dep.parameter_schema, &parameters) {
+    if let Err(err) = validate_run_parameters(&dep.parameter_schema, &parameters) {
         return error_response(err);
     }
 
@@ -1284,7 +1284,7 @@ async fn backfill_deployment(
     }
 
     let params = merge_parameters(&dep.parameters, req.parameters.as_ref());
-    if let Err(err) = validate_parameters(&dep.parameter_schema, &params) {
+    if let Err(err) = validate_run_parameters(&dep.parameter_schema, &params) {
         return error_response(err);
     }
 

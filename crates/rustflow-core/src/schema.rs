@@ -32,6 +32,17 @@ struct ValidationCtx<'a> {
     active_refs: HashSet<(String, String)>,
 }
 
+/// Flow arguments are a named object even when the deployment specifies no
+/// schema. The general schema validator also serves non-flow callers.
+pub fn validate_run_parameters(schema: &Value, parameters: &Value) -> Result<()> {
+    if !parameters.is_object() {
+        return Err(RustflowError::InvalidInput(
+            "flow run parameters must be a JSON object".to_string(),
+        ));
+    }
+    validate_parameters(schema, parameters)
+}
+
 /// Validates `instance` against a JSON Schema document (`parameter_schema`).
 ///
 /// An empty object `{}` or `null` schema permits any value.

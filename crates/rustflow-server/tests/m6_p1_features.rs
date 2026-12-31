@@ -712,6 +712,65 @@ async fn cancel_old_fixture() -> (
 }
 
 #[tokio::test]
+async fn non_object_parameters_cannot_replace_a_running_deployment() {
+    let (srv, dep, old, db) = cancel_old_fixture().await;
+    let ts = now_utc();
+    for bad in [json!([]), json!("x"), json!(1), json!(false)] {
+        for (suffix, body) in [
+            ("run", json!({"parameters": bad})),
+            (
+                "backfill",
+                json!({"parameters": bad, "start_time": ts, "end_time": ts}),
+            ),
+        ] {
+            let (status, response) = srv
+                .http_json(
+                    Method::POST,
+                    &format!("/api/v1/deployments/{}/{suffix}", dep.id),
+                    Some(body),
+                )
+                .await;
+            let state = srv
+                .storage
+                .flow_runs()
+                .get_flow_run(old.id)
+                .await
+                .unwrap()
+                .state_type;
+            assert_eq!(state, StateType::Running, "{suffix} returned {status}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{suffix}: {response}");
+            assert!(response["error"].as_str().unwrap().contains("parameters"));
+        }
+        let (status, _) = srv
+            .http_json(
+                Method::POST,
+                "/api/v1/deployments",
+                Some(json!({
+                    "flow_id":dep.flow_id, "name":dep.name, "parameters":bad, "paused":true
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        srv.storage
+            .deployments()
+            .get_deployment(dep.id)
+            .await
+            .unwrap(),
+        dep
+    );
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM flow_runs WHERE deployment_id = ?1")
+        .bind(dep.id.to_string())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+    db.close().await;
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn manual_cancel_old_never_targets_a_newer_attempt() {
     let (srv, dep, old, db) = cancel_old_fixture().await;
     // Emulate a retry being queued between collision planning and cancellation.

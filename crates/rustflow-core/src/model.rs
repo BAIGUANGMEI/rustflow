@@ -469,10 +469,12 @@ impl UpsertDeployment {
         }
         // Only scheduled runs must be executable without caller-supplied overrides.
         // Paused deployments can be saved as drafts until their next activation.
-        if !self.paused && (self.schedule.is_some() || !self.schedules.is_empty()) {
-            crate::validate_parameters(&self.parameter_schema, &self.parameters)?;
-        }
-        Ok(())
+        let schema = if !self.paused && (self.schedule.is_some() || !self.schedules.is_empty()) {
+            &self.parameter_schema
+        } else {
+            &serde_json::Value::Null
+        };
+        crate::validate_run_parameters(schema, &self.parameters)
     }
 
     /// Returns normalized schedules list, preferring `schedules` and falling back to `schedule`.
