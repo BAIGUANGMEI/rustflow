@@ -932,7 +932,7 @@ def flow(
             def _run_assignment(item: dict[str, Any]) -> None:
                 run_id = item["flow_run_id"]
                 item_dep_id = item.get("deployment_id")
-                if item_dep_id and item_dep_id != dep_id:
+                if item_dep_id != dep_id:
                     try:
                         worker.report_infra_event(
                             run_id,
@@ -992,7 +992,12 @@ def flow(
 
                             if available > 0:
                                 try:
-                                    raw_assignments = worker.poll_work(limit=available)
+                                    raw_assignments = worker.poll_work(
+                                        limit=available, deployment_id=dep_id, max_concurrent=concurrency,
+                                    )
+                                except NotImplementedError as exc:
+                                    # An older server cannot safely serve a single deployment.
+                                    raise RustflowError(str(exc)) from exc
                                 except Exception as exc:
                                     if _is_superseded_error(exc):
                                         print("rustflow serve: worker session superseded on poll_work; exiting", file=sys.stderr)

@@ -119,7 +119,9 @@ loaded = PostgresConnector.load("analytics-dw", api_url="http://127.0.0.1:4200")
 - **`LocalResultStore` / `S3ResultStore`**：持久化任务结果并在命中缓存时自动反序列化回填，避免直接返回裸 `CachedResult(data_ref)`。
 - **Variables 与加密密钥**：`get_variable`、`set_variable`、`delete_variable` 对接控制面变量 API（配置 `server.secret_key` 时自动启用 AES-256-GCM 静态加密）。
 - **`build_parameter_schema(fn)`**：支持 `str`、`int`、`float`、`bool`、`list`、`dict`、`Optional`、`Literal`、`Enum` 与 Pydantic `BaseModel`，自动生成部署 JSON Schema 并在服务端强制校验。
-- **`flow.serve(...)`**：注册并托管部署（支持多 `schedules`、`concurrency_limit`、`collision_strategy`、`misfire_policy`、`catchup_window_secs`、`late_run_expiration_secs`、`entrypoint`、`working_dir` 与 `pull_steps`），底层采用原子 `PollWork` 与 `ThreadPoolExecutor` 并发执行。
+- **`flow.serve(...)`**：注册并托管部署（支持多 `schedules`、`concurrency_limit`、`collision_strategy`、`misfire_policy`、`catchup_window_secs`、`late_run_expiration_secs`、`entrypoint`、`working_dir` 与 `pull_steps`），使用 `PollDeploymentWork` 仅领取当前部署的任务，并由 `ThreadPoolExecutor` 并发执行。
+
+请先升级服务端，再升级 Python Worker。多个部署共用工作池时，每个 `flow.serve()` 实例会把其他部署的任务留在队列中。如果服务端不支持 `PollDeploymentWork`，SDK 会在领取任务前退出。普通工作池 Worker 仍可领取池内任意部署的任务。
 
 ## 部署闭环、`pull_steps` 与 Worker 实时日志流（M8–M9）
 

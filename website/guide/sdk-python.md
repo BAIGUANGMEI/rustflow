@@ -121,7 +121,9 @@ loaded = PostgresConnector.load("analytics-dw", api_url="http://127.0.0.1:4200")
 - **`LocalResultStore` / `S3ResultStore`**: persist task outputs and automatically hydrate cached hits instead of returning raw `CachedResult(data_ref)` pointers.
 - **Variables & Secrets**: `get_variable(key)`, `set_variable(key, value, is_secret=...)`, and `delete_variable(key)` call the control-plane Variables API (encrypted with AES-256-GCM at rest when `server.secret_key` is set).
 - **`build_parameter_schema(fn)`**: introspects Python type annotations (`str`, `int`, `float`, `bool`, `list`, `dict`, `Optional`, `Literal`, `Enum`, and Pydantic `BaseModel`) into JSON Schema stored on deployments and enforced server-side.
-- **`flow.serve(...)`**: registers a deployment (including `schedules`, `concurrency_limit`, `collision_strategy`, `misfire_policy`, `catchup_window_secs`, `late_run_expiration_secs`, `entrypoint`, `working_dir`, and `pull_steps`) and runs an atomic concurrent `PollWork` loop with `ThreadPoolExecutor`.
+- **`flow.serve(...)`**: registers a deployment (including `schedules`, `concurrency_limit`, `collision_strategy`, `misfire_policy`, `catchup_window_secs`, `late_run_expiration_secs`, `entrypoint`, `working_dir`, and `pull_steps`) and uses `PollDeploymentWork` to claim runs for this deployment only. The worker executes them concurrently with `ThreadPoolExecutor`.
+
+Upgrade the server before upgrading Python workers. On a shared pool, each `flow.serve()` instance leaves runs for other deployments in the queue. If the server lacks `PollDeploymentWork`, the SDK stops before claiming any work. Ordinary pool workers can still serve every deployment in the pool.
 
 ## Deployment Closed Loop, `pull_steps` & Live Worker Streaming (M8–M9)
 

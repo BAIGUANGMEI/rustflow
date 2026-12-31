@@ -5,7 +5,7 @@
 use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use rustflow_core::{FlowRunId, LeaseId, RunState, StateType, TaskRunId, TransitionDecision};
 use rustflow_proto::v1;
@@ -608,18 +608,48 @@ impl NativeWorkerClient {
         .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (limit=1))]
-    fn poll_work(&self, py: Python<'_>, limit: u32) -> PyResult<Vec<String>> {
+    #[pyo3(signature = (limit=1, *, deployment_id=None, max_concurrent=None))]
+    fn poll_work(
+        &self,
+        py: Python<'_>,
+        limit: u32,
+        deployment_id: Option<String>,
+        max_concurrent: Option<u32>,
+    ) -> PyResult<Vec<String>> {
         let rt = runtime()?;
         let client = self.client.clone();
         let worker_id = self.worker_id.clone();
         let session_id = self.session_id.clone();
         let work_pool_id = self.work_pool_id.clone();
-        let assignments = py
-            .detach(move || {
-                rt.block_on(client.poll_work(worker_id, session_id, work_pool_id, limit))
-            })
-            .map_err(to_py_err)?;
+        let assignments = match (deployment_id, max_concurrent) {
+            (Some(deployment_id), Some(max_concurrent)) => py
+                .detach(move || {
+                    rt.block_on(client.poll_deployment_work(v1::PollDeploymentWorkRequest {
+                        worker_id,
+                        session_id,
+                        work_pool_id,
+                        limit,
+                        deployment_id,
+                        max_concurrent,
+                    }))
+                })
+                .map_err(|err| match err {
+                    rustflow_core::RustflowError::Config(message) => {
+                        PyNotImplementedError::new_err(message)
+                    }
+                    other => to_py_err(other),
+                })?,
+            (None, None) => py
+                .detach(move || {
+                    rt.block_on(client.poll_work(worker_id, session_id, work_pool_id, limit))
+                })
+                .map_err(to_py_err)?,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "deployment_id and max_concurrent must be supplied together",
+                ));
+            }
+        };
 
         let mut out = Vec::with_capacity(assignments.len());
         for a in assignments {

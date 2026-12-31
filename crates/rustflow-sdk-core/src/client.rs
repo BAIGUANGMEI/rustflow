@@ -466,6 +466,28 @@ impl RustflowClient {
         Ok(resp.into_inner().assignments)
     }
 
+    /// Poll for a single deployment. Never retry this as an unfiltered pool
+    /// claim: the caller can execute only its own deployment.
+    pub async fn poll_deployment_work(
+        &self,
+        req: v1::PollDeploymentWorkRequest,
+    ) -> Result<Vec<v1::WorkAssignment>> {
+        let mut client = self.worker_service_client();
+        let resp = client
+            .poll_deployment_work(self.auth_request(req))
+            .await
+            .map_err(|status| {
+                if status.code() == Code::Unimplemented {
+                    RustflowError::Config(
+                        "server does not support PollDeploymentWork; upgrade the Rustflow server before using flow.serve()".into(),
+                    )
+                } else {
+                    map_status(status)
+                }
+            })?;
+        Ok(resp.into_inner().assignments)
+    }
+
     pub async fn report_infra_event(
         &self,
         worker_id: impl Into<String>,

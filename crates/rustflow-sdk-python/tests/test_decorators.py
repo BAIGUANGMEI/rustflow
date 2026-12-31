@@ -115,3 +115,41 @@ def test_serve_workspace_overrides_the_decorator_for_attached_runs(rustflow_serv
     _, detail = http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run['flow_run']['id']}")
     assert detail["flow_run"]["state_type"] == "completed"
     assert observed == ["local", "runtime"]
+
+
+def test_serve_claims_only_its_own_deployment_in_a_shared_pool(rustflow_server):
+    from threading import Event, Timer
+    from rustflow_test_support import http_json
+
+    observed = []
+
+    @flow(name="shared", api_url=rustflow_server)
+    def sample(value: int):
+        observed.append(value)
+
+    settings = dict(work_pool="shared-pool", entrypoint="flows.py:sample")
+    run_ids = []
+    for index, name in enumerate(("other", "target")):
+        dep = sample.deploy(name, **settings)
+        _, run = http_json(
+            "POST", f"{rustflow_server}/api/v1/deployments/{dep['id']}/run",
+            {"parameters": {"value": index}},
+        )
+        run_ids.append(run["flow_run"]["id"])
+
+    stop = Event()
+    timeout = Timer(6, stop.set)
+    timeout.start()
+    try:
+        assert sample.serve(
+            "target", max_runs=1, poll_interval=0.05, stop_event=stop, **settings,
+        ) == 1
+    finally:
+        timeout.cancel()
+
+    states = []
+    for run_id in run_ids:
+        _, detail = http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{run_id}")
+        states.append(detail["flow_run"]["state_type"])
+    assert states == ["scheduled", "completed"]
+    assert observed == [1]
