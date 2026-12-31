@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "shared/schema.ts"
+      - "crates/rustflow-core/tests/fixtures/parameters.json"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 

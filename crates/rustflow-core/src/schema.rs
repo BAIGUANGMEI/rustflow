@@ -394,6 +394,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn shared_parameter_validation_cases() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/parameters.json")).unwrap();
+        for case in cases {
+            let result = validate_parameters(&case["schema"], &case["params"]);
+            assert_eq!(
+                result.is_ok(),
+                case["valid"].as_bool().unwrap(),
+                "{}: {result:?}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
     fn empty_and_null_schema_allow_anything() {
         assert!(validate_parameters(&json!({}), &json!({"a": 1})).is_ok());
         assert!(validate_parameters(&Value::Null, &json!("hello")).is_ok());

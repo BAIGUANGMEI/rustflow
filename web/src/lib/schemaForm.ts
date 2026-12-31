@@ -1,3 +1,5 @@
+import { MAX_VALIDATION_DEPTH, MAX_VALIDATION_STEPS, resolveLocalRef, validateParameters } from '../../../shared/schema';
+
 export interface ResolvedSchemaProp {
   type: 'string' | 'integer' | 'number' | 'boolean' | 'object' | 'array' | 'any';
   nullable: boolean;
@@ -10,27 +12,11 @@ export interface ResolvedSchemaProp {
   maxLength?: number;
 }
 
-function lookupJsonPointer(ref: string, rootSchema?: Record<string, unknown> | null): unknown {
-  if (ref === '#') return rootSchema;
-  if (!rootSchema || !ref.startsWith('#/')) return undefined;
-  const parts = ref
-    .slice(2)
-    .split('/')
-    .map((p) => p.replace(/~1/g, '/').replace(/~0/g, '~'));
-  let cur: unknown = rootSchema;
-  for (const part of parts) {
-    if (!cur || typeof cur !== 'object' || !Object.hasOwn(cur, part)) return undefined;
-    if (Array.isArray(cur) && !/^(0|[1-9]\d*)$/.test(part)) return undefined;
-    cur = (cur as Record<string, unknown>)[part];
-  }
-  return cur;
-}
-
 export function resolveSchemaProp(
   rawSpec: unknown,
   rootSchema?: Record<string, unknown> | null,
 ): ResolvedSchemaProp {
-  return resolveProp(rawSpec, rootSchema, new Set(), { remaining: 10_000 }, 0);
+  return resolveProp(rawSpec, rootSchema, new Set(), { remaining: MAX_VALIDATION_STEPS }, 0);
 }
 
 function resolveProp(
@@ -40,7 +26,7 @@ function resolveProp(
   budget: { remaining: number },
   depth: number
 ): ResolvedSchemaProp {
-  if (!rawSpec || typeof rawSpec !== 'object' || depth > 32 || budget.remaining-- <= 0) {
+  if (!rawSpec || typeof rawSpec !== 'object' || depth > MAX_VALIDATION_DEPTH || budget.remaining-- <= 0) {
     return { type: 'any', nullable: false, enumValues: null, defaultValue: undefined };
   }
   const obj = rawSpec as Record<string, unknown>;
@@ -48,8 +34,8 @@ function resolveProp(
   if (typeof obj.$ref === 'string') {
     const ref = obj.$ref;
     if (!visited.has(ref)) {
-      const target = lookupJsonPointer(ref, rootSchema);
-      if (target && typeof target === 'object') {
+      const target = rootSchema && resolveLocalRef(rootSchema, ref);
+      if (target) {
         const nextVisited = new Set(visited);
         nextVisited.add(ref);
         const { $ref: _ignored, ...siblings } = obj;
@@ -148,7 +134,7 @@ export function seedParamsFromSchema(
   if (!schema || typeof schema !== 'object') return {};
   const props = schema.properties;
   if (!props || typeof props !== 'object') return {};
-  const seeded: Record<string, unknown> = {};
+  const seeded: Record<string, unknown> = Object.create(null);
   for (const [key, rawSpec] of Object.entries(props as Record<string, unknown>)) {
     const info = resolveSchemaProp(rawSpec, schema);
     if (info.defaultValue !== undefined) {
@@ -162,74 +148,7 @@ export function validateParamsAgainstSchema(
   schema: Record<string, unknown> | null | undefined,
   params: Record<string, unknown>
 ): string[] {
-  if (!schema || typeof schema !== 'object') return [];
-  const props = schema.properties as Record<string, unknown> | undefined;
-  const required = Array.isArray(schema.required) ? (schema.required as string[]) : [];
-  const errors: string[] = [];
-
-  for (const key of required) {
-    const val = params[key];
-    if (val === undefined) {
-      errors.push(`${key}: is required`);
-    } else if (val === null) {
-      const info = resolveSchemaProp(props?.[key], schema);
-      if (!info.nullable) errors.push(`${key}: must not be null`);
-    }
-  }
-
-  if (!props || typeof props !== 'object') return errors;
-
-  for (const [key, rawSpec] of Object.entries(props)) {
-    if (!(key in params) || params[key] === undefined) continue;
-    const val = params[key];
-    const info = resolveSchemaProp(rawSpec, schema);
-    if (val === null) {
-      if (!info.nullable) errors.push(`${key}: must not be null`);
-      continue;
-    }
-
-    if (info.enumValues && !info.enumValues.some((e) => JSON.stringify(e) === JSON.stringify(val))) {
-      errors.push(`${key}: must be one of ${info.enumValues.map((e) => JSON.stringify(e)).join(', ')}`);
-      continue;
-    }
-
-    if (info.type === 'any') {
-      continue;
-    }
-
-    if (info.type === 'string') {
-      if (typeof val !== 'string') {
-        errors.push(`${key}: expected string`);
-      } else {
-        if (info.minLength !== undefined && val.length < info.minLength) {
-          errors.push(`${key}: length must be >= ${info.minLength}`);
-        }
-        if (info.maxLength !== undefined && val.length > info.maxLength) {
-          errors.push(`${key}: length must be <= ${info.maxLength}`);
-        }
-      }
-    } else if (info.type === 'integer') {
-      if (typeof val !== 'number' || !Number.isInteger(val)) {
-        errors.push(`${key}: expected integer`);
-      } else {
-        if (info.minimum !== undefined && val < info.minimum) errors.push(`${key}: must be >= ${info.minimum}`);
-        if (info.maximum !== undefined && val > info.maximum) errors.push(`${key}: must be <= ${info.maximum}`);
-      }
-    } else if (info.type === 'number') {
-      if (typeof val !== 'number' || !Number.isFinite(val)) {
-        errors.push(`${key}: expected number`);
-      } else {
-        if (info.minimum !== undefined && val < info.minimum) errors.push(`${key}: must be >= ${info.minimum}`);
-        if (info.maximum !== undefined && val > info.maximum) errors.push(`${key}: must be <= ${info.maximum}`);
-      }
-    } else if (info.type === 'boolean') {
-      if (typeof val !== 'boolean') errors.push(`${key}: expected boolean`);
-    } else if (info.type === 'array') {
-      if (!Array.isArray(val)) errors.push(`${key}: expected array`);
-    } else if (info.type === 'object') {
-      if (typeof val !== 'object' || Array.isArray(val)) errors.push(`${key}: expected object`);
-    }
-  }
-
-  return errors;
+  return validateParameters(schema, params).errors.map((message) =>
+    message.replace(/^\$\./, '').replace(/: missing required property$/, ': is required')
+  );
 }

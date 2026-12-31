@@ -1,0 +1,152 @@
+[
+  {
+    "name": "nullable required supplied",
+    "schema": {"type":"object","required":["label"],"properties":{"label":{"anyOf":[{"type":"string"},{"type":"null"}]}}},
+    "params": {"label":null},
+    "valid": true
+  },
+  {
+    "name": "nullable required missing",
+    "schema": {"type":"object","required":["label"],"properties":{"label":{"type":["string","null"]}}},
+    "params": {},
+    "valid": false
+  },
+  {
+    "name": "unconstrained null",
+    "schema": {"type":"object","properties":{"label":{}}},
+    "params": {"label":null},
+    "valid": true
+  },
+  {
+    "name": "unconstrained required supplied",
+    "schema": {"type":"object","required":["data"]},
+    "params": {"data":null},
+    "valid": true
+  },
+  {
+    "name": "required own property",
+    "schema": {"type":"object","required":["constructor"]},
+    "params": {},
+    "valid": false
+  },
+  {
+    "name": "unicode scalar count",
+    "schema": {"type":"object","properties":{"icon":{"type":"string","maxLength":1}}},
+    "params": {"icon":"🌱"},
+    "valid": true
+  },
+  {
+    "name": "typed extra property",
+    "schema": {"type":"object","additionalProperties":{"type":"integer"}},
+    "params": {"other":"text"},
+    "valid": false
+  },
+  {
+    "name": "extra property without defined keys",
+    "schema": {"type":"object","additionalProperties":false},
+    "params": {"x":2},
+    "valid": false
+  },
+  {
+    "name": "nested object",
+    "schema": {"type":"object","properties":{"shape":{"type":"object","required":["x"]}}},
+    "params": {"shape":{}},
+    "valid": false
+  },
+  {
+    "name": "array item type",
+    "schema": {"type":"object","properties":{"counts":{"type":"array","items":{"type":"integer"}}}},
+    "params": {"counts":[2,"3"]},
+    "valid": false
+  },
+  {
+    "name": "array lower bound",
+    "schema": {"type":"object","properties":{"counts":{"minItems":2}}},
+    "params": {"counts":[1]},
+    "valid": false
+  },
+  {
+    "name": "array upper bound",
+    "schema": {"type":"object","properties":{"counts":{"maxItems":2}}},
+    "params": {"counts":[1,2,3]},
+    "valid": false
+  },
+  {
+    "name": "duplicate object regardless of key order",
+    "schema": {"type":"object","properties":{"items":{"uniqueItems":true}}},
+    "params": {"items":[{"a":1,"b":2},{"b":2,"a":1}]},
+    "valid": false
+  },
+  {
+    "name": "distinct values with similar text",
+    "schema": {"type":"object","properties":{"items":{"uniqueItems":true}}},
+    "params": {"items":[1,"1",false,null,{"x":1}]},
+    "valid": true
+  },
+  {
+    "name": "constant mismatch",
+    "schema": {"type":"object","properties":{"v":{"const":"urgent"}}},
+    "params": {"v":"normal"},
+    "valid": false
+  },
+  {
+    "name": "invalid union",
+    "schema": {"type":"object","properties":{"v":{"anyOf":[{"type":"number"},{"type":"string"}]}}},
+    "params": {"v":false},
+    "valid": false
+  },
+  {
+    "name": "two oneOf matches",
+    "schema": {"type":"object","properties":{"v":{"oneOf":[{"type":"integer"},{"type":"number"}]}}},
+    "params": {"v":4},
+    "valid": false
+  },
+  {
+    "name": "exclusive minimum",
+    "schema": {"type":"object","properties":{"v":{"exclusiveMinimum":3}}},
+    "params": {"v":3},
+    "valid": false
+  },
+  {
+    "name": "exclusive maximum",
+    "schema": {"type":"object","properties":{"v":{"exclusiveMaximum":3}}},
+    "params": {"v":3},
+    "valid": false
+  },
+  {
+    "name": "numeric multiple",
+    "schema": {"type":"object","properties":{"v":{"multipleOf":0.1}}},
+    "params": {"v":0.3},
+    "valid": true
+  },
+  {
+    "name": "invalid multiple",
+    "schema": {"type":"object","properties":{"v":{"multipleOf":0.1}}},
+    "params": {"v":0.31},
+    "valid": false
+  },
+  {
+    "name": "recursive validation",
+    "schema": {"type":"object","properties":{"v":{"type":"string"},"nested":{"$ref":"#"}}},
+    "params": {"v":"ok","nested":{"v":0}},
+    "valid": false
+  },
+  {
+    "name": "local array pointer",
+    "schema": {"type":"object","$defs":{"types":[{"type":"string"}]},"properties":{"v":{"$ref":"#/$defs/types/0"}}},
+    "params": {"v":"ok"},
+    "valid": true
+  },
+  {
+    "name": "escaped local pointer",
+    "schema": {"type":"object","$defs":{"a/b~c":{"type":"boolean"}},"properties":{"v":{"$ref":"#/$defs/a~1b~0c"}}},
+    "params": {"v":true},
+    "valid": true
+  },
+  {
+    "name": "missing reference",
+    "schema": {"type":"object","properties":{"v":{"$ref":"#/$defs/Missing"}}},
+    "params": {"v":2},
+    "valid": false
+  }
+]

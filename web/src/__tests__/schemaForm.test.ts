@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import cases from '../../../crates/rustflow-core/tests/fixtures/parameters.json';
 import {
   resolveSchemaProp,
   seedParamsFromSchema,
@@ -6,6 +7,10 @@ import {
 } from '../lib/schemaForm';
 
 describe('schemaForm', () => {
+  it.each(cases)('matches the server for $name', ({ schema, params, valid }) => {
+    expect(validateParamsAgainstSchema(schema, params).length === 0).toBe(valid);
+  });
+
   it('resolves a chain of references once per link and keeps sibling defaults', () => {
     let lookups = 0;
     const defs: Record<string, unknown> = {};

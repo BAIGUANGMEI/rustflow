@@ -1,7 +1,24 @@
 import { describe, expect, it } from 'vitest'
+import cases from '../../crates/rustflow-core/tests/fixtures/parameters.json'
 import { mergeParameters, validateParameters } from '../.vitepress/theme/demo/schemaValidator'
 
 describe('schemaValidator', () => {
+  it.each(cases)('matches the server for $name', ({ schema, params, valid }) => {
+    expect(validateParameters(schema, params).valid).toBe(valid)
+  })
+
+  it('shares the server validation budget across alternatives and array elements', () => {
+    const choices = Array.from({ length: 9998 }, () => ({ type: 'integer' }))
+    const schema = { anyOf: [...choices, { type: 'boolean' }] }
+    expect(validateParameters(schema, true).valid).toBe(true)
+    schema.anyOf.unshift({ type: 'string' })
+    const exhausted = validateParameters(schema, true)
+    expect(exhausted.valid).toBe(false)
+    expect(exhausted.errors).toEqual(['$: schema validation complexity limit exceeded'])
+    const many = validateParameters({ items: {} }, Array(10100).fill(null))
+    expect(many.errors).toEqual(['$[9999]: schema validation complexity limit exceeded'])
+  })
+
   it('merges plain objects shallowly and handles non-object overrides', () => {
     expect(mergeParameters({ a: 1, b: 'old' }, { b: 'new', c: true })).toEqual({
       a: 1,
@@ -93,7 +110,8 @@ describe('schemaValidator', () => {
 
     // Self-referential root cycle must terminate cleanly.
     const selfRef = { $ref: '#' }
-    expect(validateParameters(selfRef, {}).valid).toBe(false)
+    expect(validateParameters(selfRef, {}).valid).toBe(true)
+    expect(validateParameters(schema, { head: { value: 1, next: { value: 'wrong' } } }).valid).toBe(false)
     const cycleDef = { $defs: { A: { $ref: '#/$defs/A' } }, $ref: '#/$defs/A' }
     expect(validateParameters(cycleDef, {}).valid).toBe(true)
   })
