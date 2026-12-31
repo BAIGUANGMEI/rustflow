@@ -54,7 +54,7 @@ pub fn validate_parameters(schema: &Value, instance: &Value) -> Result<()> {
         remaining_steps: MAX_VALIDATION_STEPS,
         active_refs: HashSet::new(),
     };
-    validate_node(&mut ctx, schema, instance, "$", 0, &mut errors);
+    validate_node(&mut ctx, schema, instance, "$", 0, &mut errors)?;
 
     if errors.is_empty() {
         Ok(())
@@ -73,30 +73,31 @@ fn validate_node(
     path: &str,
     depth: usize,
     errors: &mut Vec<String>,
-) {
-    if depth > MAX_VALIDATION_DEPTH {
-        errors.push(format!("{path}: schema validation max depth exceeded"));
-        return;
-    }
+) -> Result<()> {
+    // Propagate exhaustion out of every branch. A failed branch may normally
+    // be ignored by anyOf, but the traversal budget belongs to the whole input.
     if ctx.remaining_steps == 0 {
-        errors.push(format!(
-            "{path}: schema validation complexity limit exceeded"
-        ));
-        return;
+        return Err(RustflowError::InvalidInput(format!(
+            "parameter validation failed: {path}: schema validation complexity limit exceeded"
+        )));
     }
     ctx.remaining_steps -= 1;
+    if depth > MAX_VALIDATION_DEPTH {
+        errors.push(format!("{path}: schema validation max depth exceeded"));
+        return Ok(());
+    }
     let Some(obj) = schema.as_object() else {
-        return;
+        return Ok(());
     };
 
     if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
         let ref_key = (ref_str.to_string(), path.to_string());
         if ctx.active_refs.contains(&ref_key) {
-            return;
+            return Ok(());
         }
         if let Some(target) = resolve_local_ref(ctx.root, ref_str) {
             ctx.active_refs.insert(ref_key.clone());
-            validate_node(ctx, target, instance, path, depth + 1, errors);
+            validate_node(ctx, target, instance, path, depth + 1, errors)?;
             ctx.active_refs.remove(&ref_key);
         } else {
             errors.push(format!("{path}: unresolved schema $ref `{ref_str}`"));
@@ -126,36 +127,34 @@ fn validate_node(
             json_type_name(instance)
         ));
         // Skip type-specific checks when the base type already mismatches.
-        return;
+        return Ok(());
     }
 
     match instance {
         Value::String(s) => validate_string(obj, s, path, errors),
         Value::Number(n) => validate_number(obj, n, path, errors),
-        Value::Array(items) => validate_array(ctx, obj, items, path, depth, errors),
-        Value::Object(map) => validate_object(ctx, obj, map, path, depth, errors),
+        Value::Array(items) => validate_array(ctx, obj, items, path, depth, errors)?,
+        Value::Object(map) => validate_object(ctx, obj, map, path, depth, errors)?,
         _ => {}
     }
 
     if let Some(all_of) = obj.get("allOf").and_then(Value::as_array) {
         for sub in all_of {
-            validate_node(ctx, sub, instance, path, depth + 1, errors);
+            validate_node(ctx, sub, instance, path, depth + 1, errors)?;
         }
     }
 
     if let Some(any_of) = obj.get("anyOf").and_then(Value::as_array)
         && !any_of.is_empty()
     {
-        let matched = any_of.iter().any(|sub| {
+        let mut matched = false;
+        for sub in any_of {
             let mut sub_errors = Vec::new();
-            validate_node(ctx, sub, instance, path, depth + 1, &mut sub_errors);
-            sub_errors.is_empty()
-        });
-        if ctx.remaining_steps == 0 {
-            errors.push(format!(
-                "{path}: schema validation complexity limit exceeded"
-            ));
-            return;
+            validate_node(ctx, sub, instance, path, depth + 1, &mut sub_errors)?;
+            if sub_errors.is_empty() {
+                matched = true;
+                break;
+            }
         }
         if !matched {
             errors.push(format!("{path}: value does not match any schema in anyOf"));
@@ -165,19 +164,13 @@ fn validate_node(
     if let Some(one_of) = obj.get("oneOf").and_then(Value::as_array)
         && !one_of.is_empty()
     {
-        let match_count = one_of
-            .iter()
-            .filter(|sub| {
-                let mut sub_errors = Vec::new();
-                validate_node(ctx, sub, instance, path, depth + 1, &mut sub_errors);
-                sub_errors.is_empty()
-            })
-            .count();
-        if ctx.remaining_steps == 0 {
-            errors.push(format!(
-                "{path}: schema validation complexity limit exceeded"
-            ));
-            return;
+        let mut match_count = 0;
+        for sub in one_of {
+            let mut sub_errors = Vec::new();
+            validate_node(ctx, sub, instance, path, depth + 1, &mut sub_errors)?;
+            if sub_errors.is_empty() {
+                match_count += 1;
+            }
         }
         if match_count != 1 {
             errors.push(format!(
@@ -185,6 +178,7 @@ fn validate_node(
             ));
         }
     }
+    Ok(())
 }
 
 fn validate_string(obj: &Map<String, Value>, s: &str, path: &str, errors: &mut Vec<String>) {
@@ -255,7 +249,7 @@ fn validate_array(
     path: &str,
     depth: usize,
     errors: &mut Vec<String>,
-) {
+) -> Result<()> {
     let len = items.len() as u64;
     if let Some(min_items) = obj.get("minItems").and_then(Value::as_u64)
         && len < min_items
@@ -285,9 +279,10 @@ fn validate_array(
     if let Some(item_schema) = obj.get("items") {
         for (idx, item) in items.iter().enumerate() {
             let child_path = format!("{path}[{idx}]");
-            validate_node(ctx, item_schema, item, &child_path, depth + 1, errors);
+            validate_node(ctx, item_schema, item, &child_path, depth + 1, errors)?;
         }
     }
+    Ok(())
 }
 
 fn validate_object(
@@ -297,7 +292,7 @@ fn validate_object(
     path: &str,
     depth: usize,
     errors: &mut Vec<String>,
-) {
+) -> Result<()> {
     if let Some(required) = obj.get("required").and_then(Value::as_array) {
         for req_key in required.iter().filter_map(Value::as_str) {
             if !map.contains_key(req_key) {
@@ -311,7 +306,7 @@ fn validate_object(
         for (k, prop_schema) in props_map {
             if let Some(val) = map.get(k) {
                 let child_path = format!("{path}.{k}");
-                validate_node(ctx, prop_schema, val, &child_path, depth + 1, errors);
+                validate_node(ctx, prop_schema, val, &child_path, depth + 1, errors)?;
             }
         }
     }
@@ -328,12 +323,13 @@ fn validate_object(
                 Value::Bool(true) => {}
                 sub_schema @ Value::Object(_) => {
                     let child_path = format!("{path}.{k}");
-                    validate_node(ctx, sub_schema, val, &child_path, depth + 1, errors);
+                    validate_node(ctx, sub_schema, val, &child_path, depth + 1, errors)?;
                 }
                 _ => {}
             }
         }
     }
+    Ok(())
 }
 
 fn resolve_local_ref<'a>(root: &'a Value, ref_str: &str) -> Option<&'a Value> {
@@ -537,6 +533,32 @@ mod tests {
             "$ref": "#/$defs/Loop"
         });
         assert!(validate_parameters(&direct_cycle, &json!({})).is_ok());
+    }
+
+    #[test]
+    fn branch_validation_accepts_exact_budget_and_stops_on_first_overrun() {
+        for keyword in ["anyOf", "oneOf"] {
+            let mut branches = vec![json!({"type": "string"}); MAX_VALIDATION_STEPS - 2];
+            branches.push(json!({"type": "integer"}));
+            let schema = json!({(keyword): branches});
+            assert!(validate_parameters(&schema, &json!(7)).is_ok(), "{keyword}");
+            branches.insert(0, json!({"type": "null"}));
+            let too_many = json!({(keyword): branches});
+            let err = validate_parameters(&too_many, &json!(7)).unwrap_err();
+            assert!(
+                err.to_string().contains("complexity limit exceeded"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn large_array_reports_one_validation_limit_error() {
+        let values = Value::Array(vec![Value::Null; MAX_VALIDATION_STEPS + 100]);
+        let err = validate_parameters(&json!({"items": {}}), &values)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err.matches("complexity limit exceeded").count(), 1);
     }
 
     #[test]
