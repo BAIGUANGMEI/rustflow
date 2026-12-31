@@ -212,27 +212,33 @@ def parameter_json_default(value: Any) -> Any:
     return str(value)
 
 
-def _coerce_value(value: Any, annotation: Any) -> Any:
-    if value is None or annotation is inspect.Parameter.empty:
+def _coerce_value(value: Any, annotation: Any, path: str = "value") -> Any:
+    if annotation is inspect.Parameter.empty or annotation is Any:
         return value
     origin = typing.get_origin(annotation)
     args = typing.get_args(annotation)
     if origin is typing.Union or isinstance(annotation, types.UnionType):
+        if value is None and type(None) in args:
+            return None
         non_none = [a for a in args if a is not type(None)]
         if len(non_none) == 1:
-            return _coerce_value(value, non_none[0])
+            return _coerce_value(value, non_none[0], path)
         return value
+    if origin is list and args and isinstance(value, list):
+        return [_coerce_value(item, args[0], f"{path}[{i}]") for i, item in enumerate(value)]
+    if origin is dict and len(args) == 2 and isinstance(value, dict):
+        return {key: _coerce_value(item, args[1], f"{path}.*") for key, item in value.items()}
     if inspect.isclass(annotation):
-        if issubclass(annotation, enum.Enum) and not isinstance(value, annotation):
-            try:
-                return annotation(value)
-            except Exception:
-                return value
-        if hasattr(annotation, "model_validate") and isinstance(value, dict):
-            try:
+        try:
+            if issubclass(annotation, enum.Enum):
+                return value if isinstance(value, annotation) else annotation(value)
+            if callable(getattr(annotation, "model_validate", None)):
                 return annotation.model_validate(value)
-            except Exception:
-                return value
+        except Exception:
+            # Enum and model validation errors can contain the complete input.
+            raise RustflowError(
+                f"invalid parameter {path!r} for {annotation.__name__}"
+            ) from None
     return value
 
 
@@ -283,7 +289,7 @@ def coerce_flow_parameters(fn: Any, raw_params: Any) -> FlowCall:
         if not isinstance(values, (list, tuple)):
             raise RustflowError(f"parameter {var_args.name!r} must be an array")
         ann = hints.get(var_args.name, var_args.annotation)
-        tail = [_coerce_value(value, ann) for value in values]
+        tail = [_coerce_value(value, ann, f"{var_args.name}[{i}]") for i, value in enumerate(values)]
 
     args = []
     kwargs = {}
@@ -297,7 +303,7 @@ def coerce_flow_parameters(fn: Any, raw_params: Any) -> FlowCall:
             bool(tail) and param.kind == param.POSITIONAL_OR_KEYWORD
         )
         if name in raw_params:
-            value = _coerce_value(raw_params[name], hints.get(name, param.annotation))
+            value = _coerce_value(raw_params[name], hints.get(name, param.annotation), name)
         elif as_positional:
             if param.default is param.empty:
                 raise RustflowError(f"missing required positional parameter {name!r}")

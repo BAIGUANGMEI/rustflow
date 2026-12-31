@@ -143,6 +143,11 @@ def _annotation_to_schema(ann: Any, defs: Optional[dict[str, Any]] = None) -> di
                 schema["items"] = item_schema
         return schema
     if ann is dict or origin is dict:
+        args = typing.get_args(ann)
+        if len(args) == 2:
+            values = _annotation_to_schema(args[1], defs)
+            if values:
+                return {"type": "object", "additionalProperties": values}
         return {"type": "object"}
     if origin is typing.Literal:
         values = list(typing.get_args(ann))

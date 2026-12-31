@@ -120,3 +120,60 @@ def test_custom_schema_without_template_preserves_its_local_refs(rustflow_server
     with pytest.raises(HTTPError) as error:
         http_json("POST", url, {"parameters": {"config": {"count": "bad"}}})
     assert error.value.code == 400
+
+
+def test_served_flow_receives_nested_typed_values(rustflow_server):
+    from threading import Event, Timer
+    from urllib.error import HTTPError
+
+    pydantic = pytest.importorskip("pydantic", minversion="2")
+
+    class Job(pydantic.BaseModel):
+        priority: Priority
+
+    seen = []
+
+    @flow(api_url=rustflow_server)
+    def sample(jobs: dict[str, list[Job]], choices: list[Priority | None]):
+        seen.append((jobs["queue"][0].priority, choices))
+
+    options = dict(work_pool="typed", entrypoint="job.py:sample")
+    dep = sample.deploy("nested", **options)
+    url = f"{rustflow_server}/api/v1/deployments/{dep['id']}/run"
+    params = {"jobs": {"queue": [{"priority": "urgent"}]}, "choices": ["standard", None]}
+    _, result = http_json("POST", url, {"parameters": params})
+    stop = Event()
+    timer = Timer(6, stop.set)
+    timer.start()
+    try:
+        assert sample.serve(
+            "nested", max_runs=1, poll_interval=0.05, stop_event=stop, **options
+        ) == 1
+    finally:
+        timer.cancel()
+    assert seen == [(Priority.URGENT, [Priority.STANDARD, None])]
+    _, run = http_json("GET", f"{rustflow_server}/api/v1/flow-runs/{result['flow_run']['id']}")
+    assert run["flow_run"]["state_type"] == "completed"
+    params["jobs"]["queue"][0]["priority"] = "invalid"
+    with pytest.raises(HTTPError) as error:
+        http_json("POST", url, {"parameters": params})
+    assert error.value.code == 400
+
+
+@pytest.mark.parametrize("bad_field", ["level", "config"])
+def test_conversion_errors_do_not_reach_user_code_or_expose_values(tmp_path, bad_field):
+    from rustflow import RustflowError, execute_entrypoint
+
+    pytest.importorskip("pydantic", minversion="2")
+    (tmp_path / "job.py").write_text(
+        "from enum import Enum\nfrom pydantic import BaseModel\n"
+        "class Level(Enum):\n    HIGH = 'high'\n"
+        "class Config(BaseModel):\n    value: int\n"
+        "def run(level: Level, config: Config): raise AssertionError('unexpected execution')",
+        encoding="utf-8",
+    )
+    params = {"level": "high", "config": {"value": 5}}
+    params[bad_field] = "sensitive" if bad_field == "level" else {"value": "sensitive"}
+    with pytest.raises(RustflowError, match=bad_field) as error:
+        execute_entrypoint("job.py:run", params, working_dir=str(tmp_path))
+    assert "sensitive" not in str(error.value)
