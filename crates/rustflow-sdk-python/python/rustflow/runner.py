@@ -15,7 +15,7 @@ import tempfile
 import threading
 import types
 import typing
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -105,23 +105,43 @@ def parse_entrypoint(entrypoint: str) -> tuple[str, str]:
     return target, attr
 
 
+# cwd and the import search path are shared by all threads. Nested calls in
+# the same thread are allowed, each restoring its caller's environment.
+_entrypoint_lock = threading.RLock()
+
+
+@contextmanager
+def _execution_directory(working_dir: str | Path | None) -> Iterator[Path]:
+    previous_dir = Path.cwd()
+    base = Path(working_dir).resolve() if working_dir is not None else previous_dir
+    if not base.is_dir():
+        raise RustflowError(f"invalid working directory: {base}")
+    previous_paths = sys.path[:]
+    try:
+        if working_dir is not None:
+            os.chdir(base)
+        yield base
+    finally:
+        sys.path[:] = previous_paths
+        os.chdir(previous_dir)
+
+
 def load_flow_from_entrypoint(entrypoint: str, working_dir: Optional[str] = None) -> Any:
     """Loads a `@flow` callable from a file path or dotted Python module entrypoint."""
     target, attr = parse_entrypoint(entrypoint)
     base_dir = Path(working_dir).resolve() if working_dir else Path.cwd().resolve()
 
-    if str(base_dir) not in sys.path:
-        sys.path.insert(0, str(base_dir))
+    sys.path.insert(0, str(base_dir))
 
     is_file = target.endswith(".py") or "/" in target or "\\" in target
     if is_file:
         path = Path(target)
         if not path.is_absolute():
             path = (base_dir / path).resolve()
-        if not path.exists():
+        if not path.is_file():
             raise RustflowError(f"entrypoint file not found: {path}")
         parent = str(path.parent)
-        if parent not in sys.path:
+        if parent != str(base_dir):
             sys.path.insert(0, parent)
         module_name = f"_rustflow_ep_{abs(hash(str(path)))}"
         spec = importlib.util.spec_from_file_location(module_name, path)
@@ -247,8 +267,19 @@ def execute_entrypoint(
     elif not isinstance(steps, list):
         raise RustflowError("pull steps must be a JSON array")
 
-    def _run_in_dir(resolved_wd: Optional[str]) -> Any:
-        target_flow = load_flow_from_entrypoint(entrypoint, working_dir=resolved_wd)
+    with _entrypoint_lock, ExitStack() as resources:
+        directory: str | Path | None = working_dir
+        if steps:
+            tmp_root = resources.enter_context(tempfile.TemporaryDirectory(prefix="rustflow-pull-"))
+            directory = execute_pull_steps(
+                steps,
+                base_dir=Path(tmp_root),
+                api_url=resolved_url,
+                api_key=resolved_key,
+                workspace=resolved_ws,
+            )
+        base = resources.enter_context(_execution_directory(directory))
+        target_flow = load_flow_from_entrypoint(entrypoint, working_dir=str(base))
         kwargs = coerce_flow_parameters(target_flow, params)
 
         params_json = json.dumps(params, default=str)
@@ -265,21 +296,3 @@ def execute_entrypoint(
         finally:
             if override_tok is not None:
                 _attach_flow_override.reset(override_tok)
-
-    if steps:
-        with tempfile.TemporaryDirectory(prefix="rustflow-pull-") as tmp_root:
-            pulled_dir = execute_pull_steps(
-                steps,
-                base_dir=Path(tmp_root),
-                api_url=resolved_url,
-                api_key=resolved_key,
-                workspace=resolved_ws,
-            )
-            prev_cwd = os.getcwd()
-            os.chdir(pulled_dir)
-            try:
-                return _run_in_dir(str(pulled_dir))
-            finally:
-                os.chdir(prev_cwd)
-
-    return _run_in_dir(working_dir)
