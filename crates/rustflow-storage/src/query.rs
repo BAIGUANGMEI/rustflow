@@ -13,6 +13,7 @@ pub enum FlowRunsCol {
     WorkPoolId,
     WorkQueueId,
     WorkerId,
+    WorkerSessionId,
     OrphanRequeueCount,
     SkipLateExpiration,
     ParentTaskRunId,

@@ -88,15 +88,36 @@ impl LeaseRepo for PostgresStorage {
         let id = ConcurrencyLimitId::new().into_uuid();
 
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
-        let existing = sqlx::query(
-            "SELECT id, active_slots, slot_decay_per_second, decay_slots, last_decay_at, updated_at FROM concurrency_limits WHERE tag = $1 FOR UPDATE",
+        // Ensure a row exists without raising unique_violation (23505) under concurrent first upserts.
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO concurrency_limits (id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at)
+            VALUES ($1, $2, $3, 0, $4, 0.0, NULL, $5, $6, $6)
+            ON CONFLICT (tag) DO NOTHING
+            RETURNING id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at
+            "#,
         )
+        .bind(id)
         .bind(&cmd.tag)
+        .bind(cmd.max_slots)
+        .bind(cmd.slot_decay_per_second)
+        .bind(cmd.active)
+        .bind(now)
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_pg_err)?;
 
-        let row = if let Some(existing) = existing {
+        let row = if let Some(inserted_row) = inserted {
+            inserted_row
+        } else {
+            let existing = sqlx::query(
+                "SELECT id, active_slots, slot_decay_per_second, decay_slots, last_decay_at, updated_at FROM concurrency_limits WHERE tag = $1 FOR UPDATE",
+            )
+            .bind(&cmd.tag)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_pg_err)?;
+
             let existing_id: Uuid = existing.get("id");
             let old_active: i64 = existing.get("active_slots");
             let old_rate: f64 = existing.get("slot_decay_per_second");
@@ -152,23 +173,6 @@ impl LeaseRepo for PostgresStorage {
             .bind(cmd.active)
             .bind(now)
             .bind(existing_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_pg_err)?
-        } else {
-            sqlx::query(
-                r#"
-                INSERT INTO concurrency_limits (id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at)
-                VALUES ($1, $2, $3, 0, $4, 0.0, NULL, $5, $6, $6)
-                RETURNING id, tag, max_slots, active_slots, slot_decay_per_second, decay_slots, last_decay_at, active, created_at, updated_at
-                "#,
-            )
-            .bind(id)
-            .bind(&cmd.tag)
-            .bind(cmd.max_slots)
-            .bind(cmd.slot_decay_per_second)
-            .bind(cmd.active)
-            .bind(now)
             .fetch_one(&mut *tx)
             .await
             .map_err(map_pg_err)?

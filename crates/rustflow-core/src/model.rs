@@ -255,6 +255,8 @@ pub struct Worker {
     pub name: String,
     pub status: String,
     pub metadata: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<Uuid>,
     pub last_heartbeat_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -466,6 +468,8 @@ pub struct FlowRun {
     pub work_queue_id: Option<WorkQueueId>,
     #[serde(default)]
     pub worker_id: Option<WorkerId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_session_id: Option<Uuid>,
     #[serde(default)]
     pub orphan_requeue_count: u32,
     #[serde(default)]

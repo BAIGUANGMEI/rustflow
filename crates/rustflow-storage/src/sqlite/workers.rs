@@ -12,6 +12,11 @@ use super::codec::{
 use crate::traits::WorkerRepo;
 
 fn row_to_worker(row: &SqliteRow) -> Result<Worker> {
+    let session_id = row
+        .get::<Option<String>, _>("session_id")
+        .as_deref()
+        .map(|s| decode_uuid(s, "workers.session_id"))
+        .transpose()?;
     Ok(Worker {
         id: WorkerId::from_uuid(decode_uuid(&row.get::<String, _>("id"), "workers.id")?),
         work_pool_id: WorkPoolId::from_uuid(decode_uuid(
@@ -24,6 +29,7 @@ fn row_to_worker(row: &SqliteRow) -> Result<Worker> {
             &row.get::<String, _>("metadata_json"),
             "workers.metadata_json",
         )?,
+        session_id,
         last_heartbeat_at: decode_ts(row.get("last_heartbeat_at"), "workers.last_heartbeat_at")?,
         created_at: decode_ts(row.get("created_at"), "workers.created_at")?,
         updated_at: decode_ts(row.get("updated_at"), "workers.updated_at")?,
@@ -48,7 +54,7 @@ impl WorkerRepo for SqliteStorage {
                 session_id = excluded.session_id,
                 last_heartbeat_at = excluded.last_heartbeat_at,
                 updated_at = excluded.updated_at
-            RETURNING id, work_pool_id, name, status, metadata_json, last_heartbeat_at, created_at, updated_at
+            RETURNING id, work_pool_id, name, status, metadata_json, session_id, last_heartbeat_at, created_at, updated_at
             "#,
         )
         .bind(id_str)
@@ -64,42 +70,78 @@ impl WorkerRepo for SqliteStorage {
         row_to_worker(&row)
     }
 
-    async fn heartbeat_worker(
+    async fn heartbeat_worker_with_session(
         &self,
         worker_id: WorkerId,
+        session_id: Option<Uuid>,
         status: &str,
         now: DateTime<Utc>,
     ) -> Result<Worker> {
         let now_us = encode_ts(now);
-        let row = sqlx::query(
-            r#"
-            UPDATE workers
-            SET status = ?1,
-                last_heartbeat_at = ?2,
-                updated_at = ?2
-            WHERE id = ?3
-            RETURNING id, work_pool_id, name, status, metadata_json, last_heartbeat_at, created_at, updated_at
-            "#,
-        )
-        .bind(status)
-        .bind(now_us)
-        .bind(encode_uuid(worker_id.into_uuid()))
-        .fetch_optional(self.write_pool())
-        .await
-        .map_err(map_sqlx_err)?;
+        let wid_str = encode_uuid(worker_id.into_uuid());
+        let row = if let Some(sid) = session_id {
+            sqlx::query(
+                r#"
+                UPDATE workers
+                SET status = ?1,
+                    last_heartbeat_at = ?2,
+                    updated_at = ?2
+                WHERE id = ?3 AND session_id = ?4
+                RETURNING id, work_pool_id, name, status, metadata_json, session_id, last_heartbeat_at, created_at, updated_at
+                "#,
+            )
+            .bind(status)
+            .bind(now_us)
+            .bind(&wid_str)
+            .bind(encode_uuid(sid))
+            .fetch_optional(self.write_pool())
+            .await
+            .map_err(map_sqlx_err)?
+        } else {
+            sqlx::query(
+                r#"
+                UPDATE workers
+                SET status = ?1,
+                    last_heartbeat_at = ?2,
+                    updated_at = ?2
+                WHERE id = ?3
+                RETURNING id, work_pool_id, name, status, metadata_json, session_id, last_heartbeat_at, created_at, updated_at
+                "#,
+            )
+            .bind(status)
+            .bind(now_us)
+            .bind(&wid_str)
+            .fetch_optional(self.write_pool())
+            .await
+            .map_err(map_sqlx_err)?
+        };
 
         match row {
             Some(row) => row_to_worker(&row),
-            None => Err(RustflowError::NotFound {
-                entity: "worker",
-                id: worker_id.to_string(),
-            }),
+            None => {
+                if session_id.is_some() {
+                    let exists = sqlx::query("SELECT 1 FROM workers WHERE id = ?1")
+                        .bind(&wid_str)
+                        .fetch_optional(self.write_pool())
+                        .await
+                        .map_err(map_sqlx_err)?;
+                    if exists.is_some() {
+                        return Err(RustflowError::Conflict(
+                            "worker session superseded".to_string(),
+                        ));
+                    }
+                }
+                Err(RustflowError::NotFound {
+                    entity: "worker",
+                    id: worker_id.to_string(),
+                })
+            }
         }
     }
 
     async fn list_workers_by_pool(&self, work_pool_id: WorkPoolId) -> Result<Vec<Worker>> {
         let rows = sqlx::query(
-            "SELECT id, work_pool_id, name, status, metadata_json, last_heartbeat_at, created_at, updated_at FROM workers WHERE work_pool_id = ?1 ORDER BY name ASC",
+            "SELECT id, work_pool_id, name, status, metadata_json, session_id, last_heartbeat_at, created_at, updated_at FROM workers WHERE work_pool_id = ?1 ORDER BY name ASC",
         )
         .bind(encode_uuid(work_pool_id.into_uuid()))
         .fetch_all(self.read_pool())

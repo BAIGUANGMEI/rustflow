@@ -185,7 +185,30 @@ pub trait FlowRunRepo: Send + Sync {
         worker_id: Option<WorkerId>,
         limit: u32,
         now: DateTime<Utc>,
+    ) -> Result<Vec<FlowRun>> {
+        self.claim_pending_flow_runs_for_worker_session(work_pool_id, worker_id, None, limit, now)
+            .await
+    }
+
+    /// Atomically claims up to `limit` ready `Scheduled` flow runs for an online worker,
+    /// enforcing `session_id` when supplied so superseded sessions cannot claim work.
+    async fn claim_pending_flow_runs_for_worker_session(
+        &self,
+        work_pool_id: WorkPoolId,
+        worker_id: Option<WorkerId>,
+        session_id: Option<Uuid>,
+        limit: u32,
+        now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>>;
+
+    /// Counts active (`pending`, `running`, or `cancelling`) flow runs assigned to `worker_id`.
+    async fn count_active_runs_for_worker(&self, worker_id: WorkerId) -> Result<u32>;
+
+    /// Returns the subset of `keys` that already exist in `flow_runs.idempotency_key`.
+    async fn list_existing_idempotency_keys(
+        &self,
+        keys: &[String],
+    ) -> Result<std::collections::HashSet<String>>;
 
     /// Lists `Pending` flow runs whose `updated_at <= updated_before` ordered oldest first.
     async fn list_stale_pending_flow_runs(
@@ -299,6 +322,18 @@ pub trait WorkerRepo: Send + Sync {
     async fn heartbeat_worker(
         &self,
         worker_id: WorkerId,
+        status: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Worker> {
+        self.heartbeat_worker_with_session(worker_id, None, status, now)
+            .await
+    }
+
+    /// Updates a worker's heartbeat timestamp and status, enforcing `session_id` when supplied.
+    async fn heartbeat_worker_with_session(
+        &self,
+        worker_id: WorkerId,
+        session_id: Option<Uuid>,
         status: &str,
         now: DateTime<Utc>,
     ) -> Result<Worker>;

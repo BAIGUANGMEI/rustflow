@@ -14,9 +14,10 @@ use rustflow_core::{
 use rustflow_storage::StorageBackend;
 use tokio_util::sync::CancellationToken;
 
-use crate::schedule::upcoming_occurrences_anchored;
+use crate::schedule::{latest_occurrence_anchored, upcoming_occurrences_anchored};
 
 const MAX_CATCHUP_SCAN: usize = 512;
+const MAX_CATCHUP_PAGES: usize = 20;
 
 /// Callback invoked whenever a scheduled run is ready for immediate claiming on a work pool.
 pub type WorkAvailableCallback = Arc<dyn Fn(WorkPoolId) + Send + Sync>;
@@ -118,29 +119,11 @@ impl SchedulerService {
         self
     }
 
-    async fn schedule_occurrence(
+    async fn apply_collision_strategy(
         &self,
         dep: &Deployment,
         ts: DateTime<Utc>,
-        now: DateTime<Utc>,
-        pools_to_notify: &mut HashSet<WorkPoolId>,
-    ) -> Result<bool> {
-        let idempotency_key = format!("schedule:{}:{}", dep.id, ts.timestamp_micros());
-        if let Some(existing) = self
-            .storage
-            .flow_runs()
-            .get_flow_run_by_idempotency_key(&idempotency_key)
-            .await?
-        {
-            if ts <= now
-                && existing.state_type == StateType::Scheduled
-                && let Some(pool_id) = existing.work_pool_id
-            {
-                pools_to_notify.insert(pool_id);
-            }
-            return Ok(false);
-        }
-
+    ) -> Result<RunState> {
         let mut initial_state = RunState::scheduled(Some(ts));
         if let Some(limit) = dep.concurrency_limit {
             let active = self
@@ -198,6 +181,66 @@ impl SchedulerService {
                 }
             }
         }
+        Ok(initial_state)
+    }
+
+    async fn schedule_occurrence(
+        &self,
+        dep: &Deployment,
+        ts: DateTime<Utc>,
+        now: DateTime<Utc>,
+        pools_to_notify: &mut HashSet<WorkPoolId>,
+    ) -> Result<bool> {
+        let idempotency_key = format!("schedule:{}:{}", dep.id, ts.timestamp_micros());
+        let is_due = ts <= now;
+        if let Some(existing) = self
+            .storage
+            .flow_runs()
+            .get_flow_run_by_idempotency_key(&idempotency_key)
+            .await?
+        {
+            if is_due && existing.state_type == StateType::Scheduled {
+                let target_state = self.apply_collision_strategy(dep, ts).await?;
+                if target_state.state_type == StateType::Cancelled {
+                    match self
+                        .storage
+                        .flow_runs()
+                        .apply_flow_run_state(ApplyFlowRunState {
+                            flow_run_id: existing.id,
+                            expected_version: existing.version,
+                            state: target_state,
+                            reason: Some(
+                                "deployment concurrency limit reached (collision_strategy=cancel_new)"
+                                    .to_string(),
+                            ),
+                        })
+                        .await
+                    {
+                        Ok(_) => return Ok(false),
+                        Err(err) => {
+                            tracing::warn!(
+                                flow_run_id = %existing.id,
+                                error = %err,
+                                "failed to cancel due lookahead run under cancel_new"
+                            );
+                            return Ok(false);
+                        }
+                    }
+                }
+                if let Some(pool_id) = existing.work_pool_id {
+                    pools_to_notify.insert(pool_id);
+                }
+            }
+            return Ok(false);
+        }
+
+        // Defer CancelOld / CancelNew until the run is actually due (`ts <= now`) so lookahead
+        // scheduling never prematurely cancels an active run or a future slot.
+        let initial_state = if is_due {
+            self.apply_collision_strategy(dep, ts).await?
+        } else {
+            RunState::scheduled(Some(ts))
+        };
 
         let cmd = CreateFlowRun {
             flow_id: dep.flow_id,
@@ -214,7 +257,7 @@ impl SchedulerService {
         };
 
         let run = self.storage.flow_runs().create_flow_run(cmd).await?;
-        if ts <= now
+        if is_due
             && run.state_type == StateType::Scheduled
             && let Some(pool_id) = run.work_pool_id
         {
@@ -304,7 +347,8 @@ impl SchedulerService {
                     .map(|d| safe_window_duration(d.num_seconds())),
             };
 
-            let anchor_floor = dep.created_at + Duration::microseconds(1);
+            let anchor_floor =
+                dep.schedule_resumed_at.unwrap_or(dep.created_at) + Duration::microseconds(1);
             let mut catchup_from = now
                 .checked_sub_signed(effective_catchup_window)
                 .map_or(anchor_floor, |t| t.max(anchor_floor));
@@ -319,37 +363,34 @@ impl SchedulerService {
                 continue;
             }
 
-            let mut merged_missed = BTreeSet::new();
-            for schedule in &schedules {
-                match upcoming_occurrences_anchored(
-                    schedule,
-                    catchup_from,
-                    catchup_until,
-                    MAX_CATCHUP_SCAN,
-                    Some(dep.created_at),
-                ) {
-                    Ok(occ) => {
-                        for ts in occ {
-                            merged_missed.insert(ts);
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            deployment_id = %dep.id,
-                            deployment_name = %dep.name,
-                            error = %err,
-                            "skipping invalid schedule during catch-up evaluation"
-                        );
-                    }
-                }
-            }
-
             match dep.misfire_policy {
                 MisfirePolicy::Skip => {}
                 MisfirePolicy::CatchUpLatest => {
-                    if let Some(latest_ts) = merged_missed.into_iter().next_back()
+                    let mut latest_ts: Option<DateTime<Utc>> = None;
+                    for schedule in &schedules {
+                        match latest_occurrence_anchored(
+                            schedule,
+                            catchup_from,
+                            catchup_until,
+                            Some(dep.created_at),
+                        ) {
+                            Ok(Some(ts)) => {
+                                latest_ts = Some(latest_ts.map_or(ts, |cur| cur.max(ts)));
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                tracing::warn!(
+                                    deployment_id = %dep.id,
+                                    deployment_name = %dep.name,
+                                    error = %err,
+                                    "skipping invalid schedule during catch-up latest evaluation"
+                                );
+                            }
+                        }
+                    }
+                    if let Some(ts) = latest_ts
                         && self
-                            .schedule_occurrence(&dep, latest_ts, now, &mut pools_to_notify)
+                            .schedule_occurrence(&dep, ts, now, &mut pools_to_notify)
                             .await?
                     {
                         summary.runs_created += 1;
@@ -357,17 +398,76 @@ impl SchedulerService {
                 }
                 MisfirePolicy::CatchUpAll => {
                     let mut created_catchup = 0usize;
-                    for ts in merged_missed {
-                        if created_catchup >= self.config.max_runs_per_deployment {
+                    let mut page_from = catchup_from;
+                    for _ in 0..MAX_CATCHUP_PAGES {
+                        if page_from > catchup_until
+                            || created_catchup >= self.config.max_runs_per_deployment
+                        {
                             break;
                         }
-                        if self
-                            .schedule_occurrence(&dep, ts, now, &mut pools_to_notify)
-                            .await?
-                        {
-                            created_catchup += 1;
-                            summary.runs_created += 1;
+                        let mut merged_page = BTreeSet::new();
+                        let mut hit_page_cap = false;
+                        for schedule in &schedules {
+                            match upcoming_occurrences_anchored(
+                                schedule,
+                                page_from,
+                                catchup_until,
+                                MAX_CATCHUP_SCAN,
+                                Some(dep.created_at),
+                            ) {
+                                Ok(occ) => {
+                                    if occ.len() >= MAX_CATCHUP_SCAN {
+                                        hit_page_cap = true;
+                                    }
+                                    for ts in occ {
+                                        merged_page.insert(ts);
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        deployment_id = %dep.id,
+                                        deployment_name = %dep.name,
+                                        error = %err,
+                                        "skipping invalid schedule during catch-up evaluation"
+                                    );
+                                }
+                            }
                         }
+                        if merged_page.is_empty() {
+                            break;
+                        }
+                        let page_ts: Vec<DateTime<Utc>> = merged_page.into_iter().collect();
+                        let last_page_ts = *page_ts.last().expect("non-empty page");
+                        let keys: Vec<String> = page_ts
+                            .iter()
+                            .map(|ts| format!("schedule:{}:{}", dep.id, ts.timestamp_micros()))
+                            .collect();
+                        let existing_keys = self
+                            .storage
+                            .flow_runs()
+                            .list_existing_idempotency_keys(&keys)
+                            .await?;
+
+                        for (ts, key) in page_ts.into_iter().zip(keys.into_iter()) {
+                            if created_catchup >= self.config.max_runs_per_deployment {
+                                break;
+                            }
+                            if existing_keys.contains(&key) {
+                                continue;
+                            }
+                            if self
+                                .schedule_occurrence(&dep, ts, now, &mut pools_to_notify)
+                                .await?
+                            {
+                                created_catchup += 1;
+                                summary.runs_created += 1;
+                            }
+                        }
+
+                        if !hit_page_cap {
+                            break;
+                        }
+                        page_from = last_page_ts + Duration::microseconds(1);
                     }
                 }
             }
@@ -899,6 +999,322 @@ mod tests {
                 dep.created_at + Duration::seconds(180),
                 dep.created_at + Duration::seconds(240),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn catch_up_respects_schedule_resumed_at_after_pause() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "resume-floor"))
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                name: "pause-resume-dep".to_string(),
+                schedule: Some(Schedule::Interval {
+                    seconds: 60,
+                    anchor_time: Some(now_utc() - Duration::minutes(10)),
+                }),
+                misfire_policy: MisfirePolicy::CatchUpAll,
+                catchup_window_secs: Some(3600),
+                paused: true,
+                ..UpsertDeployment::new(flow.id, "pause-resume-dep")
+            })
+            .await
+            .unwrap();
+        let resumed = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                name: "pause-resume-dep".to_string(),
+                schedule: dep.schedule.clone(),
+                misfire_policy: MisfirePolicy::CatchUpAll,
+                catchup_window_secs: Some(3600),
+                paused: false,
+                ..UpsertDeployment::new(flow.id, "pause-resume-dep")
+            })
+            .await
+            .unwrap();
+        let resumed_at = resumed.schedule_resumed_at.expect("schedule_resumed_at set");
+
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                poll_interval: StdDuration::from_secs(5),
+                lookahead: Duration::seconds(10),
+                max_runs_per_deployment: 50,
+                ..SchedulerConfig::default()
+            },
+        );
+        let summary = scheduler
+            .tick(resumed_at + Duration::seconds(5))
+            .await
+            .unwrap();
+        assert_eq!(summary.runs_created, 0);
+    }
+
+    #[tokio::test]
+    async fn catch_up_latest_picks_true_latest_beyond_512_slots() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "latest-600"))
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                name: "latest-600-dep".to_string(),
+                schedule: Some(Schedule::Interval {
+                    seconds: 60,
+                    anchor_time: None,
+                }),
+                misfire_policy: MisfirePolicy::CatchUpLatest,
+                catchup_window_secs: Some(40_000),
+                ..UpsertDeployment::new(flow.id, "latest-600-dep")
+            })
+            .await
+            .unwrap();
+
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                poll_interval: StdDuration::from_secs(5),
+                lookahead: Duration::seconds(10),
+                max_runs_per_deployment: 5,
+                ..SchedulerConfig::default()
+            },
+        );
+        // 600 missed minute slots (+1m .. +600m)
+        let recover_at = dep.created_at + Duration::minutes(600) + Duration::seconds(5);
+        let s = scheduler.tick(recover_at).await.unwrap();
+        assert_eq!(s.runs_created, 1);
+
+        let runs = storage
+            .flow_runs()
+            .list_flow_runs(&Default::default(), Pagination::new(10, 0))
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].scheduled_start_time,
+            Some(dep.created_at + Duration::minutes(600))
+        );
+    }
+
+    #[tokio::test]
+    async fn catch_up_all_progresses_past_512_existing_slots() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "all-515"))
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                name: "all-515-dep".to_string(),
+                schedule: Some(Schedule::Interval {
+                    seconds: 60,
+                    anchor_time: None,
+                }),
+                misfire_policy: MisfirePolicy::CatchUpAll,
+                catchup_window_secs: Some(40_000),
+                ..UpsertDeployment::new(flow.id, "all-515-dep")
+            })
+            .await
+            .unwrap();
+
+        // Pre-populate the oldest 512 slots (+1m .. +512m).
+        for m in 1..=512 {
+            let ts = dep.created_at + Duration::minutes(m);
+            storage
+                .flow_runs()
+                .create_flow_run(CreateFlowRun {
+                    flow_id: flow.id,
+                    deployment_id: Some(dep.id),
+                    work_pool_id: None,
+                    work_queue_id: None,
+                    parent_task_run_id: None,
+                    root_flow_run_id: None,
+                    name: format!("existing-{m}"),
+                    initial_state: RunState::completed(),
+                    parameters: json!({}),
+                    idempotency_key: Some(format!("schedule:{}:{}", dep.id, ts.timestamp_micros())),
+                    skip_late_expiration: false,
+                })
+                .await
+                .unwrap();
+        }
+
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                poll_interval: StdDuration::from_secs(5),
+                lookahead: Duration::seconds(10),
+                max_runs_per_deployment: 5,
+                ..SchedulerConfig::default()
+            },
+        );
+        // 515 total missed slots -> must create +513m, +514m, +515m.
+        let recover_at = dep.created_at + Duration::minutes(515) + Duration::seconds(5);
+        let s = scheduler.tick(recover_at).await.unwrap();
+        assert_eq!(s.runs_created, 3);
+    }
+
+    #[tokio::test]
+    async fn collision_strategy_deferred_until_due_time() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "defer-collision"))
+            .await
+            .unwrap();
+        let pool = storage
+            .work_pools()
+            .upsert_work_pool(UpsertWorkPool::new("defer-pool", "process"))
+            .await
+            .unwrap();
+        let due_at = now_utc() + Duration::seconds(30);
+        let dep_old = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                work_pool_id: Some(pool.id),
+                name: "defer-old".to_string(),
+                schedule: Some(Schedule::Interval {
+                    seconds: 300,
+                    anchor_time: Some(due_at),
+                }),
+                concurrency_limit: Some(1),
+                collision_strategy: CollisionStrategy::CancelOld,
+                misfire_policy: MisfirePolicy::Skip,
+                ..UpsertDeployment::new(flow.id, "defer-old")
+            })
+            .await
+            .unwrap();
+        let dep_new = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                work_pool_id: Some(pool.id),
+                name: "defer-new".to_string(),
+                schedule: Some(Schedule::Interval {
+                    seconds: 300,
+                    anchor_time: Some(due_at),
+                }),
+                concurrency_limit: Some(1),
+                collision_strategy: CollisionStrategy::CancelNew,
+                misfire_policy: MisfirePolicy::Skip,
+                ..UpsertDeployment::new(flow.id, "defer-new")
+            })
+            .await
+            .unwrap();
+
+        let active_old = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: Some(dep_old.id),
+                work_pool_id: Some(pool.id),
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "old-running".to_string(),
+                initial_state: RunState::running(),
+                parameters: json!({}),
+                idempotency_key: None,
+                skip_late_expiration: false,
+            })
+            .await
+            .unwrap();
+        let active_new = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: Some(dep_new.id),
+                work_pool_id: Some(pool.id),
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "new-running".to_string(),
+                initial_state: RunState::running(),
+                parameters: json!({}),
+                idempotency_key: None,
+                skip_late_expiration: false,
+            })
+            .await
+            .unwrap();
+
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                poll_interval: StdDuration::from_secs(5),
+                lookahead: Duration::seconds(60),
+                max_runs_per_deployment: 5,
+                ..SchedulerConfig::default()
+            },
+        );
+
+        // During lookahead (before due_at), neither CancelOld nor CancelNew fires.
+        let s1 = scheduler.tick(due_at - Duration::seconds(20)).await.unwrap();
+        assert_eq!(s1.runs_created, 2);
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(active_old.id)
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Running
+        );
+        let new_lookahead_key = format!("schedule:{}:{}", dep_new.id, due_at.timestamp_micros());
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run_by_idempotency_key(&new_lookahead_key)
+                .await
+                .unwrap()
+                .unwrap()
+                .state_type,
+            StateType::Scheduled
+        );
+
+        // Once due_at arrives, CancelOld marks active_old Cancelling and CancelNew cancels the due run.
+        scheduler.tick(due_at).await.unwrap();
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(active_old.id)
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Cancelling
+        );
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(active_new.id)
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Running
+        );
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run_by_idempotency_key(&new_lookahead_key)
+                .await
+                .unwrap()
+                .unwrap()
+                .state_type,
+            StateType::Cancelled
         );
     }
 }

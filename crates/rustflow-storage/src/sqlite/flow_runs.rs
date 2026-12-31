@@ -44,6 +44,7 @@ fn row_to_flow_run(row: &SqliteRow) -> Result<FlowRun> {
         work_queue_id: opt_uuid(row.get("work_queue_id"), "flow_runs.work_queue_id")?
             .map(WorkQueueId::from_uuid),
         worker_id: opt_uuid(row.get("worker_id"), "flow_runs.worker_id")?.map(WorkerId::from_uuid),
+        worker_session_id: opt_uuid(row.get("worker_session_id"), "flow_runs.worker_session_id")?,
         orphan_requeue_count: u32::try_from(Ord::max(
             row.get::<i64, _>("orphan_requeue_count"),
             0,
@@ -119,7 +120,7 @@ impl FlowRunRepo for SqliteStorage {
             let existing = sqlx::query(
                 r#"
                 SELECT
-                    id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                    id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                     name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                     idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                 FROM flow_runs
@@ -155,7 +156,7 @@ impl FlowRunRepo for SqliteStorage {
             )
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?20, 1, ?19, ?19)
             RETURNING
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             "#,
@@ -210,7 +211,7 @@ impl FlowRunRepo for SqliteStorage {
         let row = sqlx::query(
             r#"
             SELECT
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
@@ -235,7 +236,7 @@ impl FlowRunRepo for SqliteStorage {
         let row = sqlx::query(
             r#"
             SELECT
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
@@ -263,6 +264,7 @@ impl FlowRunRepo for SqliteStorage {
             FlowRunsCol::WorkPoolId,
             FlowRunsCol::WorkQueueId,
             FlowRunsCol::WorkerId,
+            FlowRunsCol::WorkerSessionId,
             FlowRunsCol::OrphanRequeueCount,
             FlowRunsCol::SkipLateExpiration,
             FlowRunsCol::ParentTaskRunId,
@@ -404,7 +406,7 @@ impl FlowRunRepo for SqliteStorage {
                 updated_at = ?11
             WHERE id = ?12 AND version = ?13
             RETURNING
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             "#,
@@ -487,7 +489,7 @@ impl FlowRunRepo for SqliteStorage {
         let rows = sqlx::query(
             r#"
             SELECT
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
@@ -503,10 +505,11 @@ impl FlowRunRepo for SqliteStorage {
         rows.iter().map(row_to_flow_run).collect()
     }
 
-    async fn claim_pending_flow_runs_for_worker(
+    async fn claim_pending_flow_runs_for_worker_session(
         &self,
         work_pool_id: WorkPoolId,
         worker_id: Option<WorkerId>,
+        session_id: Option<Uuid>,
         limit: u32,
         now: DateTime<Utc>,
     ) -> Result<Vec<FlowRun>> {
@@ -523,14 +526,33 @@ impl FlowRunRepo for SqliteStorage {
 
         let (resolved_worker_id, resolved_session_id) = if let Some(wid) = worker_id {
             let wid_str = encode_uuid(wid.into_uuid());
-            let row = sqlx::query("SELECT session_id FROM workers WHERE id = ?1")
+            let row = sqlx::query("SELECT status, session_id FROM workers WHERE id = ?1")
                 .bind(&wid_str)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_sqlx_err)?;
             match row {
-                Some(r) => (Some(wid_str), r.get::<Option<String>, _>("session_id")),
-                None => (None, None),
+                Some(r) => {
+                    let status: String = r.get("status");
+                    let db_session: Option<String> = r.get("session_id");
+                    if let Some(expected_sid) = session_id {
+                        let expected_str = encode_uuid(expected_sid);
+                        if db_session.as_deref() != Some(expected_str.as_str()) {
+                            return Err(RustflowError::Conflict(
+                                "worker session superseded".to_string(),
+                            ));
+                        }
+                    }
+                    if status != "online" {
+                        tx.commit().await.map_err(map_sqlx_err)?;
+                        return Ok(Vec::new());
+                    }
+                    (Some(wid_str), db_session)
+                }
+                None => {
+                    tx.commit().await.map_err(map_sqlx_err)?;
+                    return Ok(Vec::new());
+                }
             }
         } else {
             (None, None)
@@ -698,7 +720,7 @@ impl FlowRunRepo for SqliteStorage {
                         updated_at = ?1
                     WHERE id = ?2 AND state_type = 'scheduled'
                     RETURNING
-                        id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                        id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                         name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                         idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
                     "#,
@@ -754,7 +776,7 @@ impl FlowRunRepo for SqliteStorage {
         let rows = sqlx::query(
             r#"
             SELECT
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
@@ -777,7 +799,7 @@ impl FlowRunRepo for SqliteStorage {
         let rows = sqlx::query(
             r#"
             SELECT
-                fr.id, fr.flow_id, fr.deployment_id, fr.work_pool_id, fr.work_queue_id, fr.worker_id,
+                fr.id, fr.flow_id, fr.deployment_id, fr.work_pool_id, fr.work_queue_id, fr.worker_id, fr.worker_session_id,
                 fr.orphan_requeue_count, fr.skip_late_expiration,
                 fr.parent_task_run_id, fr.root_flow_run_id, fr.name, fr.state_type, fr.state_name,
                 fr.state_message, fr.state_data_ref, fr.state_details_json, fr.parameters_json,
@@ -812,7 +834,7 @@ impl FlowRunRepo for SqliteStorage {
         let rows = sqlx::query(
             r#"
             SELECT
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             FROM flow_runs
@@ -844,7 +866,7 @@ impl FlowRunRepo for SqliteStorage {
         let rows = sqlx::query(
             r#"
             SELECT
-                fr.id, fr.flow_id, fr.deployment_id, fr.work_pool_id, fr.work_queue_id, fr.worker_id,
+                fr.id, fr.flow_id, fr.deployment_id, fr.work_pool_id, fr.work_queue_id, fr.worker_id, fr.worker_session_id,
                 fr.orphan_requeue_count, fr.skip_late_expiration,
                 fr.parent_task_run_id, fr.root_flow_run_id, fr.name, fr.state_type, fr.state_name,
                 fr.state_message, fr.state_data_ref, fr.state_details_json, fr.parameters_json,
@@ -924,7 +946,7 @@ impl FlowRunRepo for SqliteStorage {
                 updated_at = ?4
             WHERE id = ?5 AND version = ?6
             RETURNING
-                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
                 name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
                 idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
             "#,
@@ -966,5 +988,43 @@ impl FlowRunRepo for SqliteStorage {
 
         tx.commit().await.map_err(map_sqlx_err)?;
         row_to_flow_run(&updated)
+    }
+
+    async fn count_active_runs_for_worker(&self, worker_id: WorkerId) -> Result<u32> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM flow_runs WHERE worker_id = ?1 AND state_type IN ('pending', 'running', 'cancelling')",
+        )
+        .bind(encode_uuid(worker_id.into_uuid()))
+        .fetch_one(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(u32::try_from(Ord::max(count, 0)).unwrap_or(u32::MAX))
+    }
+
+    async fn list_existing_idempotency_keys(
+        &self,
+        keys: &[String],
+    ) -> Result<std::collections::HashSet<String>> {
+        let mut found = std::collections::HashSet::new();
+        if keys.is_empty() {
+            return Ok(found);
+        }
+        for chunk in keys.chunks(400) {
+            let mut stmt = Query::select();
+            stmt.column(FlowRunsCol::IdempotencyKey)
+                .from(FlowRunsCol::Table)
+                .and_where(Expr::col(FlowRunsCol::IdempotencyKey).is_in(chunk.iter().cloned()));
+            let (sql, values) = stmt.build_sqlx(SqliteQueryBuilder);
+            let rows = sqlx::query_with(AssertSqlSafe(sql), values)
+                .fetch_all(self.read_pool())
+                .await
+                .map_err(map_sqlx_err)?;
+            for row in rows {
+                if let Some(k) = row.get::<Option<String>, _>("idempotency_key") {
+                    found.insert(k);
+                }
+            }
+        }
+        Ok(found)
     }
 }
