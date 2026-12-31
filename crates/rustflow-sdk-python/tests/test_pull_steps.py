@@ -203,6 +203,16 @@ def test_s3_file_limit_counts_files_across_the_whole_step(tmp_path: Path) -> Non
     assert len(client.bodies) == 1
 
 
+def test_supplied_s3_client_stays_open_for_reuse(tmp_path):
+    class Supplied(S3):
+        def close(self):
+            pytest.fail("the caller owns the injected client")
+
+    client = Supplied({"a": b"data"})
+    execute_pull_steps([s3_pull_step(bucket="b")], base_dir=tmp_path, s3_client=client)
+    assert (tmp_path / "a").read_bytes() == b"data"
+
+
 @pytest.mark.parametrize("failure", ["interrupted", "overflow", "none"])
 def test_s3_prefix_file_is_replaced_only_after_complete_download(tmp_path, failure):
     target = tmp_path / "job"

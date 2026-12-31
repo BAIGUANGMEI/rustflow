@@ -70,13 +70,22 @@ def test_s3_bucket_and_credentials_blocks_drive_the_download(rustflow_server: st
             "access_key_id": "test-only", "secret_access_key": "test-only-secret", "region": "us-east-1",
         }).save(api_url=rustflow_server)
         make_client = boto3.client
+        closed = []
 
         def local_client(service, **options):
             # Check the destination before constructing a client, even if block lookup regresses.
             assert service == "s3" and options["endpoint_url"] == endpoint
             assert options["aws_access_key_id"] == "test-only"
             assert options["aws_secret_access_key"] == "test-only-secret"
-            return make_client(service, **options)
+            client = make_client(service, **options)
+            close = client.close
+
+            def close_client():
+                close()
+                closed.append(client)
+
+            monkeypatch.setattr(client, "close", close_client)
+            return client
 
         monkeypatch.setattr(boto3, "client", local_client)
 
@@ -103,6 +112,7 @@ def test_s3_bucket_and_credentials_blocks_drive_the_download(rustflow_server: st
             with pytest.raises(RustflowError, match="maximum file count"):
                 execute_pull_steps(steps, base_dir=tmp_path / "over", api_url=rustflow_server)
             assert downloads[2:] == ["/assets/jobs/main.py"]
+            assert len(closed) == 2 and closed[0] is not closed[1]
         finally:
             server.shutdown()
             thread.join(timeout=5)

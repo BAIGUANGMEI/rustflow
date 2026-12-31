@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import http.client
 import io
 import ipaddress
@@ -667,8 +667,11 @@ def _exec_s3_pull(
     if not bucket_name:
         raise RustflowError("s3_pull requires `bucket` or `s3_bucket_block`")
 
-    client = s3_client
-    if client is None:
+    directory = step.get("directory")
+    dest = _resolve_within(root, directory) if directory else cwd
+    dest.mkdir(parents=True, exist_ok=True)
+
+    if s3_client is None:
         try:
             import boto3  # type: ignore[import-not-found]
         except ImportError as exc:
@@ -690,12 +693,16 @@ def _exec_s3_pull(
             kwargs["region_name"] = region
         if endpoint_url:
             kwargs["endpoint_url"] = endpoint_url
-        client = boto3.client("s3", **kwargs)
+        manager = closing(boto3.client("s3", **kwargs))
+    else:
+        manager = nullcontext(s3_client)
+    with manager as client:
+        return _download_s3(client, bucket_name, prefix, dest, max_download_bytes, max_files)
 
-    directory = step.get("directory")
-    dest = _resolve_within(root, directory) if directory else cwd
-    dest.mkdir(parents=True, exist_ok=True)
 
+def _download_s3(
+    client: Any, bucket_name: str, prefix: str, dest: Path, max_download_bytes: int, max_files: int
+) -> Path:
     # Single archive object key vs prefix sync.
     if prefix.lower().endswith((".zip", ".tar.gz", ".tgz", ".tar")):
         with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as archive:
