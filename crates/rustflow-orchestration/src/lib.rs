@@ -223,7 +223,7 @@ mod tests {
 
         #[test]
         fn prop_cache_hit_short_circuits_to_completed(
-            from in state_strategy().prop_filter("non-terminal", |s| !s.is_terminal()),
+            from in state_strategy().prop_filter("non-terminal and not cancelling", |s| !s.is_terminal() && *s != StateType::Cancelling),
         ) {
             let pipeline = RulePipeline::default_pipeline();
             let mut ctx = TransitionContext::new(

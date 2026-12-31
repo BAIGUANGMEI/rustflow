@@ -39,6 +39,12 @@ impl OrchestrationRule for CancellationPropagatorRule {
     }
 
     fn evaluate(&self, ctx: &mut TransitionContext) -> RuleVerdict {
+        if ctx.current_state == StateType::Cancelling && !ctx.proposed_state.state_type.is_terminal()
+        {
+            return RuleVerdict::ShortCircuit(TransitionDecision::Abort {
+                reason: "run is cancelling; only terminal transitions are allowed".to_string(),
+            });
+        }
         if matches!(
             ctx.parent_flow_state,
             Some(StateType::Cancelling | StateType::Cancelled)
@@ -204,5 +210,38 @@ mod tests {
             }
             other => panic!("expected Reject(AwaitingRetry), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cancelling_blocks_non_terminal_and_allows_terminal() {
+        let now = now_utc();
+        let mut to_running = TransitionContext::new(
+            RunKind::Flow,
+            Uuid::now_v7(),
+            StateType::Cancelling,
+            RunState::running(),
+            now,
+        );
+        to_running.cached_result_ref = Some("s3://cache/item".to_string());
+        let running_out = RulePipeline::default_pipeline().evaluate(&mut to_running);
+        assert!(
+            matches!(running_out.decision, TransitionDecision::Abort { .. }),
+            "expected Abort for Cancelling -> Running (even with cache hit), got {:?}",
+            running_out.decision
+        );
+
+        let mut to_cancelled = TransitionContext::new(
+            RunKind::Flow,
+            Uuid::now_v7(),
+            StateType::Cancelling,
+            RunState::cancelled(),
+            now,
+        );
+        let cancelled_out = RulePipeline::default_pipeline().evaluate(&mut to_cancelled);
+        assert!(
+            matches!(cancelled_out.decision, TransitionDecision::Accept { .. }),
+            "expected Accept for Cancelling -> Cancelled, got {:?}",
+            cancelled_out.decision
+        );
     }
 }
