@@ -10,6 +10,9 @@ import { AuthModal } from '../components/GlobalModals';
 import { CommandPalette } from '../components/CommandPalette';
 import { ArtifactCard } from '../components/artifacts/ArtifactCard';
 import { Modal, SegmentedControl, Select, SwitchToggle } from '../components/ui/Primitives';
+import { Layout } from '../components/Layout';
+import { formatIsoShort } from '../lib/format';
+import { TIMEZONE_STORAGE_KEY } from '../lib/timezone';
 import { FlowRunsView } from '../views/FlowRunsView';
 import { DeploymentsView } from '../views/DeploymentsView';
 import { VariablesView } from '../views/VariablesView';
@@ -805,6 +808,156 @@ describe('WebUI interactive components', () => {
     fireEvent.click(beta);
     expect(alpha).toHaveAttribute('aria-pressed', 'false');
     expect(beta).toHaveAttribute('aria-pressed', 'true');
+    fetchSpy.mockRestore();
+  });
+
+  it('Layout timezone switcher persists selection and updates displayed timestamps immediately', async () => {
+    localStorage.clear();
+    localStorage.setItem(TIMEZONE_STORAGE_KEY, 'UTC');
+    const fetchSpy = mockJsonFetch({
+      '/api/v1/stats': { storage_backend: 'sqlite', messaging_broker: 'memory', metrics: { flow_runs_created: 0 } },
+    });
+
+    function TimeProbe() {
+      const { resolvedTimeZone, timeZoneOffset } = useWorkbench();
+      return (
+        <div>
+          <span data-testid="probe-ts">{formatIsoShort('2025-12-31T23:45:12Z', resolvedTimeZone)}</span>
+          <span data-testid="probe-offset">{timeZoneOffset}</span>
+        </div>
+      );
+    }
+
+    withProviders(
+      <Layout>
+        <TimeProbe />
+      </Layout>
+    );
+
+    expect(screen.getByTestId('probe-ts')).toHaveTextContent('2025-12-31 23:45:12');
+    expect(screen.getByTestId('probe-offset')).toHaveTextContent('UTC');
+    expect(screen.getByText('UTC · UTC')).toBeInTheDocument();
+
+    await selectRadixOption(screen.getByLabelText('Display timezone'), /Asia\/Shanghai/);
+
+    await waitFor(() => {
+      expect(localStorage.getItem(TIMEZONE_STORAGE_KEY)).toBe('Asia/Shanghai');
+      expect(screen.getByTestId('probe-ts')).toHaveTextContent('2026-01-01 07:45:12');
+      expect(screen.getByTestId('probe-offset')).toHaveTextContent('UTC+8');
+      expect(screen.getByText('Asia/Shanghai · UTC+8')).toBeInTheDocument();
+    });
+
+    localStorage.clear();
+    fetchSpy.mockRestore();
+  });
+
+  it('FlowRunsView groups active, upcoming, and past runs in order with accurate phase timing and filters', async () => {
+    localStorage.clear();
+    localStorage.setItem(TIMEZONE_STORAGE_KEY, 'UTC');
+    const now = Date.now();
+    const base = {
+      flow_id: 'f-1',
+      deployment_id: null,
+      work_pool_id: null,
+      work_queue_id: null,
+      parent_task_run_id: null,
+      root_flow_run_id: null,
+      state_message: null,
+      state_data_ref: null,
+      state_details: {},
+      parameters: {},
+      idempotency_key: null,
+      version: 1,
+      updated_at: new Date(now).toISOString(),
+    };
+    const runningRun = {
+      ...base,
+      id: 'run-active',
+      name: 'running-etl',
+      state_type: 'running',
+      state_name: 'Running',
+      scheduled_start_time: new Date(now - 3 * 60_000).toISOString(),
+      start_time: new Date(now - 2 * 60_000).toISOString(),
+      end_time: null,
+      created_at: new Date(now - 4 * 60_000).toISOString(),
+    };
+    const upcomingRun = {
+      ...base,
+      id: 'run-upcoming',
+      name: 'scheduled-report',
+      state_type: 'scheduled',
+      state_name: 'Scheduled',
+      scheduled_start_time: new Date(now + 30 * 60_000).toISOString(),
+      start_time: null,
+      end_time: null,
+      created_at: new Date(now - 2 * 3600_000).toISOString(),
+    };
+    const pastRun = {
+      ...base,
+      id: 'run-past',
+      name: 'finished-sync',
+      state_type: 'completed',
+      state_name: 'Completed',
+      scheduled_start_time: new Date(now - 25 * 60_000).toISOString(),
+      start_time: new Date(now - 20 * 60_000).toISOString(),
+      end_time: new Date(now - 10 * 60_000).toISOString(),
+      created_at: new Date(now - 30 * 60_000).toISOString(),
+    };
+
+    const fetchSpy = mockJsonFetch({
+      '/api/v1/flows': { flows: [{ id: 'f-1', namespace: 'core', name: 'etl', labels: {}, created_at: '', updated_at: '' }] },
+      '/api/v1/deployments': { deployments: [] },
+      '/api/v1/work-pools': { work_pools: [] },
+      // Return intentionally scrambled order (past, upcoming, active)
+      '/api/v1/flow-runs': { flow_runs: [pastRun, upcomingRun, runningRun] },
+    });
+
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <I18nProvider>
+          <WorkbenchProvider>
+            <FlowRunsView />
+          </WorkbenchProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+
+    await screen.findByText('running-etl');
+    await screen.findByText('scheduled-report');
+    await screen.findByText('finished-sync');
+
+    const sectionHeaders = Array.from(container.querySelectorAll('tr[data-phase-section]')).map((el) =>
+      el.getAttribute('data-phase-section')
+    );
+    expect(sectionHeaders).toEqual(['active', 'upcoming', 'past']);
+
+    const bodyText = container.querySelector('tbody')?.textContent ?? '';
+    expect(bodyText.indexOf('running-etl')).toBeLessThan(bodyText.indexOf('scheduled-report'));
+    expect(bodyText.indexOf('scheduled-report')).toBeLessThan(bodyText.indexOf('finished-sync'));
+    expect(screen.getByText(/in \d+m/)).toBeInTheDocument();
+
+    // Filter to Upcoming only
+    fireEvent.click(screen.getByRole('button', { name: /Upcoming \(1\)/i }));
+    expect(screen.getByText('scheduled-report')).toBeInTheDocument();
+    expect(screen.queryByText('running-etl')).not.toBeInTheDocument();
+    expect(screen.queryByText('finished-sync')).not.toBeInTheDocument();
+    expect(container.querySelectorAll('tr[data-phase-section]')).toHaveLength(0);
+
+    // Filter to Past only
+    fireEvent.click(screen.getByRole('button', { name: /Past \(1\)/i }));
+    expect(screen.getByText('finished-sync')).toBeInTheDocument();
+    expect(screen.queryByText('running-etl')).not.toBeInTheDocument();
+    expect(screen.queryByText('scheduled-report')).not.toBeInTheDocument();
+
+    // Return to All and switch to flat List mode
+    fireEvent.click(screen.getByRole('button', { name: /All \(3\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    expect(screen.getByText('running-etl')).toBeInTheDocument();
+    expect(screen.getByText('scheduled-report')).toBeInTheDocument();
+    expect(screen.getByText('finished-sync')).toBeInTheDocument();
+    expect(container.querySelectorAll('tr[data-phase-section]')).toHaveLength(0);
+
+    localStorage.clear();
     fetchSpy.mockRestore();
   });
 });
