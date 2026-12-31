@@ -189,9 +189,9 @@ export const SCENARIO_PRESETS: readonly ScenarioPreset[] = [
     concurrencyTag: 'gpu-pool',
     tasks: [
       { name: 'embed-users', durationMs: 680, concurrencyTag: 'gpu-pool', lane: 0 },
-      { name: 'embed-items', durationMs: 640, concurrencyTag: 'gpu-pool', lane: 1 },
-      { name: 'train-reranker', durationMs: 720, concurrencyTag: 'gpu-pool', lane: 2 },
-      { name: 'eval-offline-ndcg', durationMs: 560, concurrencyTag: 'gpu-pool', lane: 3 },
+      { name: 'embed-items', durationMs: 640, concurrencyTag: 'gpu-pool', lane: 0 },
+      { name: 'train-reranker', durationMs: 720, concurrencyTag: 'gpu-pool', lane: 0 },
+      { name: 'eval-offline-ndcg', durationMs: 560, concurrencyTag: 'gpu-pool', lane: 0 },
     ],
   },
   {
@@ -374,7 +374,7 @@ export const REST_ENDPOINTS: readonly RestEndpointDef[] = [
     sampleBody: {
       flow_run_id: 'run-seed-etl',
       level: 'INFO',
-      logger: 'sandbox-cli',
+      logger_name: 'sandbox-cli',
       message: 'manual log broadcast test',
     },
   },

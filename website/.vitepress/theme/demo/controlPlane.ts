@@ -1882,10 +1882,11 @@ export class VirtualControlPlane {
     }
     if (upperMethod === 'POST' && pathname === '/api/v1/logs') {
       const payload = (body && typeof body === 'object' ? body : {}) as {
-        logs?: Array<{ flow_run_id?: string; task_run_id?: string; level?: LogEntry['level']; logger?: string; message?: string }>
+        logs?: Array<{ flow_run_id?: string; task_run_id?: string; level?: LogEntry['level']; logger_name?: string; logger?: string; message?: string }>
         flow_run_id?: string
         task_run_id?: string
         level?: LogEntry['level']
+        logger_name?: string
         logger?: string
         message?: string
       }
@@ -1896,7 +1897,7 @@ export class VirtualControlPlane {
         this.appendLog(
           item.flow_run_id,
           item.level === 'WARN' || item.level === 'ERROR' ? item.level : 'INFO',
-          item.logger || 'api',
+          item.logger_name || item.logger || 'api',
           item.message,
           item.task_run_id,
         )
@@ -1976,9 +1977,11 @@ export class VirtualControlPlane {
       const slug = decodeURIComponent(blockDocMatch[1])
       const name = decodeURIComponent(blockDocMatch[2])
       if (upperMethod === 'GET') {
+        const auth = this.checkRole('operator')
+        if (!auth.ok) return finish(auth.status, { error: auth.error }, 'application/json', true)
         const doc = this.loadBlock(slug, name)
-        if (!doc) return finish(404, { error: `block ${slug}/${name} not found` })
-        return finish(200, { block: doc })
+        if (!doc) return finish(404, { error: `block ${slug}/${name} not found` }, 'application/json', true)
+        return finish(200, { block: doc }, 'application/json', true)
       }
       if (upperMethod === 'DELETE') {
         return finish(200, { deleted: this.deleteBlock(slug, name) }, 'application/json', true)

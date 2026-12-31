@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { VirtualControlPlane } from '../.vitepress/theme/demo/controlPlane'
 import { makeRunState } from '../.vitepress/theme/demo/rulePipeline'
+import { REST_ENDPOINTS, SCENARIO_PRESETS } from '../.vitepress/theme/demo/scenarios'
 
 describe('VirtualControlPlane', () => {
   it('merges defaults and rejects invalid deployment parameters with 400', () => {
@@ -264,5 +265,56 @@ describe('VirtualControlPlane', () => {
     const delAuto = cp.handleHttpRequest('DELETE', '/api/v1/automations/auto-sla-watchdog')
     expect(delAuto.status).toBe(200)
     expect((delAuto.body as { deleted: boolean }).deleted).toBe(true)
+  })
+
+  it('uses parallel lane 0 for ml-feature-pipeline, logger_name contract, and operator RBAC on secret block reveal', () => {
+    const mlScenario = SCENARIO_PRESETS.find((s) => s.key === 'ml-feature-pipeline')!
+    expect(mlScenario.tasks).toHaveLength(4)
+    expect(mlScenario.tasks.every((t) => t.lane === 0)).toBe(true)
+
+    const logEndpoint = REST_ENDPOINTS.find((e) => e.method === 'POST' && e.path === '/api/v1/logs')!
+    expect((logEndpoint.sampleBody as Record<string, unknown>).logger_name).toBe('sandbox-cli')
+    expect((logEndpoint.sampleBody as Record<string, unknown>).logger).toBeUndefined()
+
+    const cp = new VirtualControlPlane(() => 90_000)
+    cp.setRbacEnforced(true)
+
+    // Viewer cannot reveal decrypted secret blocks (403 + audit log).
+    cp.setPrincipal('viewer', 'default')
+    const denied = cp.handleHttpRequest('GET', '/api/v1/blocks/postgres-connector/analytics-dw')
+    expect(denied.status).toBe(403)
+    expect(cp.auditLogs[0]).toMatchObject({
+      actor: 'ci-viewer',
+      method: 'GET',
+      path: '/api/v1/blocks/postgres-connector/analytics-dw',
+      status: 403,
+    })
+
+    // Operator can reveal decrypted secret block and records audit log.
+    cp.setPrincipal('operator', 'default')
+    const allowed = cp.handleHttpRequest('GET', '/api/v1/blocks/postgres-connector/analytics-dw')
+    expect(allowed.status).toBe(200)
+    expect((allowed.body as { block: { data: { password: string } } }).block.data.password).toBe('super-secret-pg-password')
+    expect(cp.auditLogs[0]).toMatchObject({
+      actor: 'ops-user',
+      method: 'GET',
+      path: '/api/v1/blocks/postgres-connector/analytics-dw',
+      status: 200,
+    })
+
+    // POST /api/v1/logs honors logger_name.
+    const postRes = cp.handleHttpRequest('POST', '/api/v1/logs', {
+      flow_run_id: 'run-seed-etl',
+      level: 'INFO',
+      logger_name: 'custom-logger',
+      message: 'hello logger_name',
+    })
+    expect(postRes.status).toBe(201)
+    const queried = cp.handleHttpRequest('GET', '/api/v1/logs?q=custom-logger')
+    expect((queried.body as { logs: Array<{ logger: string; message: string }> }).logs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ logger: 'custom-logger', message: 'hello logger_name' }),
+      ]),
+    )
   })
 })
