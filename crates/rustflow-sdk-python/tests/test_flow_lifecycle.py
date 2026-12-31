@@ -151,3 +151,34 @@ def test_repeated_cancellation_does_not_leave_async_flow_running(
     assert detail["flow_run"]["state_type"] == "cancelled"
     if phase == "drain":
         assert [row["state_type"] for row in detail["task_runs"]] == ["completed"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_cached_string_is_not_a_concurrency_delay(rustflow_server: str, tmp_path, asynchronous: bool) -> None:
+    from rustflow import LocalResultStore
+
+    calls = []
+
+    def produce():
+        calls.append(1)
+        return "DELAY"
+
+    async def produce_async():
+        return produce()
+
+    cached = task(name="status", cache_key="cached-status")(produce_async if asynchronous else produce)
+    options = dict(name="read-cache", api_url=rustflow_server, result_store=LocalResultStore(tmp_path / "results"))
+    if asynchronous:
+        @flow(**options)
+        async def async_flow():
+            return await cached(), await cached()
+
+        result = asyncio.run(async_flow())
+    else:
+        @flow(**options)
+        def sync_flow():
+            return cached(), cached()
+
+        result = sync_flow()
+    assert result == ("DELAY", "DELAY")
+    assert calls == [1]

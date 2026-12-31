@@ -44,6 +44,8 @@ from .runner import attach_logging_bridge, coerce_flow_parameters
 F = TypeVar("F", bound=Callable[..., Any])
 
 DEFAULT_API_URL = "http://127.0.0.1:4200"
+# Cached values can be arbitrary Python objects, including the string "DELAY".
+_CONCURRENCY_DELAY = object()
 
 
 async def _cleanup(awaitable: typing.Awaitable[Any]) -> Any:
@@ -1104,7 +1106,7 @@ def _negotiate_running(
 
     if kind == "delay":
         wait_s = max(0.01, decision["retry_after_ms"] / 1000.0)
-        return False, version, wait_s, "DELAY"
+        return False, version, wait_s, _CONCURRENCY_DELAY
 
     if kind == "abort":
         raise TaskAbortedError(decision["reason"])
@@ -1249,7 +1251,7 @@ def task(
                         if should_run:
                             lease_guard = extra
                             break
-                        if marker == "DELAY":
+                        if marker is _CONCURRENCY_DELAY:
                             if session.is_cancelled():
                                 try:
                                     await asyncio.shield(
@@ -1437,7 +1439,7 @@ def task(
                         if should_run:
                             lease_guard = extra
                             break
-                        if marker == "DELAY":
+                        if marker is _CONCURRENCY_DELAY:
                             if session.is_cancelled():
                                 try:
                                     session.propose_task_state(
