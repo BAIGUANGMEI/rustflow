@@ -40,7 +40,7 @@ from .context import (
 )
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
 from .results import LocalResultStore, ResultStore, default_result_store
-from .runner import attach_logging_bridge, coerce_flow_parameters
+from .runner import attach_logging_bridge, coerce_flow_parameters, parse_parameters_json
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -508,12 +508,7 @@ def _prepare_session_args(
         root_flow_run_id = None
         effective_kwargs = kwargs
         if attach_id and not args and not kwargs:
-            try:
-                parsed = json.loads(parameters_json) if parameters_json else {}
-            except json.JSONDecodeError:
-                parsed = {}
-            if isinstance(parsed, dict):
-                effective_kwargs = coerce_flow_parameters(fn, parsed)
+            effective_kwargs = coerce_flow_parameters(fn, parse_parameters_json(parameters_json))
 
     clean_token = token.strip() if token and token.strip() else None
     # A worker must attach in the workspace where it claimed the run, even
@@ -945,9 +940,7 @@ def flow(
                 ov_tok = None
                 try:
                     params_json = item["parameters_json"]
-                    raw_params = json.loads(params_json)
-                    if not isinstance(raw_params, dict):
-                        raise RustflowError("flow run parameters must be a JSON object")
+                    raw_params = parse_parameters_json(params_json)
                     call_kwargs = coerce_flow_parameters(fn, raw_params)
                     ov_tok = _attach_flow_override.set((run_id, endpoint, token, params_json, ws))
                     if inspect.iscoroutinefunction(fn):

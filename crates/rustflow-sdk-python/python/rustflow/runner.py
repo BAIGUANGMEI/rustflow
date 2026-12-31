@@ -162,6 +162,26 @@ def _coerce_value(value: Any, annotation: Any) -> Any:
     return value
 
 
+def parse_parameters_json(raw: str) -> dict[str, Any]:
+    try:
+        params = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise RustflowError(f"invalid parameters JSON: {exc}") from exc
+    if not isinstance(params, dict):
+        raise RustflowError("flow run parameters must be a JSON object")
+    return params
+
+
+def parse_pull_steps_json(raw: str) -> list[dict[str, Any]]:
+    try:
+        steps = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise RustflowError(f"invalid pull steps JSON: {exc}") from exc
+    if not isinstance(steps, list):
+        raise RustflowError("pull steps must be a JSON array")
+    return steps
+
+
 def coerce_flow_parameters(fn: Any, raw_params: Any) -> dict[str, Any]:
     """Filters and lightly coerces JSON parameters to match `fn`'s signature."""
     if not isinstance(raw_params, dict):
@@ -217,18 +237,15 @@ def execute_entrypoint(
     resolved_run_id = flow_run_id or os.environ.get("RUSTFLOW_FLOW_RUN_ID")
     params = parameters
     if params is None:
-        raw_env = os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or "{}"
-        parsed = json.loads(raw_env)
-        params = parsed if isinstance(parsed, dict) else {}
+        params = parse_parameters_json(os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or "{}")
+    elif not isinstance(params, dict):
+        raise RustflowError("flow run parameters must be a JSON object")
 
     steps = pull_steps
     if steps is None:
-        raw_steps = os.environ.get("RUSTFLOW_PULL_STEPS") or ""
-        if raw_steps.strip() and raw_steps.strip() != "[]":
-            parsed_steps = json.loads(raw_steps)
-            steps = parsed_steps if isinstance(parsed_steps, list) else []
-        else:
-            steps = []
+        steps = parse_pull_steps_json((os.environ.get("RUSTFLOW_PULL_STEPS") or "").strip() or "[]")
+    elif not isinstance(steps, list):
+        raise RustflowError("pull steps must be a JSON array")
 
     def _run_in_dir(resolved_wd: Optional[str]) -> Any:
         target_flow = load_flow_from_entrypoint(entrypoint, working_dir=resolved_wd)

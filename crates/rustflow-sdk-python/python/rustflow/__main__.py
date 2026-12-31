@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 import traceback
 
-from .runner import execute_entrypoint
+from .exceptions import RustflowError
+from .runner import execute_entrypoint, parse_parameters_json, parse_pull_steps_json
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -18,8 +18,8 @@ def main(argv: list[str] | None = None) -> int:
     exec_p = sub.add_parser("execute", help="Load and execute a @flow entrypoint")
     exec_p.add_argument("--entrypoint", default=os.environ.get("RUSTFLOW_ENTRYPOINT"))
     exec_p.add_argument("--working-dir", default=os.environ.get("RUSTFLOW_WORKING_DIR"))
-    exec_p.add_argument("--parameters", default=os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS"))
-    exec_p.add_argument("--pull-steps", default=os.environ.get("RUSTFLOW_PULL_STEPS"))
+    exec_p.add_argument("--parameters", default=os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or "{}")
+    exec_p.add_argument("--pull-steps", default=(os.environ.get("RUSTFLOW_PULL_STEPS") or "").strip() or "[]")
 
     args = parser.parse_args(argv)
     if args.command == "execute":
@@ -29,26 +29,12 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        params = None
-        if args.parameters:
-            try:
-                parsed = json.loads(args.parameters)
-            except json.JSONDecodeError as exc:
-                print(f"error: invalid parameters JSON: {exc}", file=sys.stderr)
-                return 2
-            params = parsed if isinstance(parsed, dict) else {}
-
-        pull_steps = None
-        if args.pull_steps and args.pull_steps.strip() and args.pull_steps.strip() != "[]":
-            try:
-                parsed_steps = json.loads(args.pull_steps)
-            except json.JSONDecodeError as exc:
-                print(f"error: invalid pull steps JSON: {exc}", file=sys.stderr)
-                return 2
-            if not isinstance(parsed_steps, list):
-                print("error: --pull-steps must be a JSON array", file=sys.stderr)
-                return 2
-            pull_steps = parsed_steps
+        try:
+            params = parse_parameters_json(args.parameters)
+            pull_steps = parse_pull_steps_json(args.pull_steps)
+        except RustflowError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
         try:
             execute_entrypoint(
