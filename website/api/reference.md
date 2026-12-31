@@ -67,6 +67,20 @@ Canonical `StateType` values: `scheduled`, `pending`, `running`, `paused`, `awai
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |
 | `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], default_anchor?: string, count?: 5, horizon_hours?: 720 }` | `200 { "occurrences": string[] }` (`400` on invalid cron/rrule) |
 
+When editing an existing deployment, pass its `created_at` as `default_anchor` (RFC 3339) to `POST /api/v1/schedules/preview`. An explicit interval `anchor_time` or RRULE `DTSTART` takes precedence. Omit the anchor for a new deployment to preview relative to the current time.
+
+```json
+{
+  "default_anchor": "2020-01-01T00:05:07Z",
+  "schedules": [
+    {"kind": "rrule", "rrule": "FREQ=MINUTELY;INTERVAL=15", "timezone": "Asia/Shanghai"}
+  ],
+  "count": 3
+}
+```
+
+This rule fires at minutes 05, 20, 35 and 50, at seven seconds past the minute. The preview accepts up to 32 rules, a count of 1–25 and a horizon of 1–8,760 hours (default 720). An empty result means no occurrences in that window. `GET /api/v1/deployments/upcoming` considers all active scheduled deployments before applying `limit`. Matching times are merged within a deployment. Different deployments can share a time.
+
 ### Work Pools, Work Queues, Workers & Concurrency
 
 | Method & Path | Body / Query | Response |

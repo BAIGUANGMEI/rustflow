@@ -130,6 +130,14 @@ rustflow worker start \
 - **孤儿任务恢复（`[reaper]`）**：通过 `workers.session_id` 追踪每次 Worker 会话，并在服务启动后的 `startup_grace_secs`（默认 `60s`）宽限期内暂缓恢复判定；失联 `pending` 运行默认 `requeue`（上限 `max_orphan_requeues = 3`），失联 `running` 运行默认 `crash`。
 - **Worker 优雅排空**：通过 `--drain-timeout-secs <秒>`（默认 `30`，环境变量 `RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS`）配置退出等待时间；收到 `SIGTERM` / `Ctrl+C` 后先上报 `draining`，待在途任务收尾后再置为 `offline`。
 
+### 启用前检查调度规则
+
+尚未写完的规则可以保存为暂停的部署。启用时会逐条校验非空的 `schedules` 列表。列表为空时，使用旧客户端的 `schedule` 字段。更新被拒绝时，已保存的版本保持不变。按错误中从零开始的下标找到对应规则，修改后再启用。固定间隔支持 1 至 9,223,372,036,854 之间的整数秒。
+
+在工作台中，`DTSTART` 和 `RRULE` 应分行填写。删除规则时请使用移除按钮，移除最后一条规则后部署改为手动触发。直接请求预览接口时，将部署创建时间传为[默认起点](../api/reference.md#deployments)。
+
+长期运行的任务如果按实际经过的时间触发，可使用固定间隔。如果按当地时间触发，可使用简单的 RRULE。例如 `FREQ=MINUTELY;INTERVAL=15` 会沿用原起点的分钟偏移和秒数。UTC 和 `Etc/` 固定时区下，从每秒到每周的简单规则可跳过历史周期，支持 `COUNT` 和 `UNTIL`。其他时区使用这项优化需要间隔至少一分钟且不含 `COUNT`。带日历筛选、额外日期、排除日期或多条 RRULE 的规则仍有可能超过 50,000 步扫描上限。规则格式正确也可能在计算时达到上限，建议先预览目标时间范围。
+
 ## 6. Prometheus 关键指标
 
 抓取代价极低的 `GET /metrics`（`text/plain; version=0.0.4`）：

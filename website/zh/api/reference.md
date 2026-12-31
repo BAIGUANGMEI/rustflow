@@ -67,6 +67,20 @@ gRPC 客户端可省略 `UpsertFlow.labels_json` 或将其设为空字符串。�
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |
 | `POST /api/v1/schedules/preview` | `{ schedules: Schedule[], default_anchor?: string, count?: 5, horizon_hours?: 720 }` | `200 { "occurrences": string[] }`（表达式非法返回 `400`） |
 
+编辑已有部署时，调用 `POST /api/v1/schedules/preview` 应把部署的 `created_at` 作为 `default_anchor`（RFC 3339）传入。规则中显式指定的 `anchor_time` 或 RRULE 的 `DTSTART` 优先。新建部署时可省略起点，按当前时间预览。
+
+```json
+{
+  "default_anchor": "2020-01-01T00:05:07Z",
+  "schedules": [
+    {"kind": "rrule", "rrule": "FREQ=MINUTELY;INTERVAL=15", "timezone": "Asia/Shanghai"}
+  ],
+  "count": 3
+}
+```
+
+此规则在每小时的第 05、20、35、50 分钟的第 7 秒触发。预览最多接受 32 条规则，返回数量范围为 1–25，预览时长为 1–8,760 小时，默认 720 小时。结果为空表示该时间范围内没有触发计划。`GET /api/v1/deployments/upcoming` 会在所有已启用且含调度规则的部署中选出最近的 `limit` 条记录。同一部署的重合时间只保留一次，不同部署可以同时触发。
+
 ### WorkPool、WorkQueue、Worker 与并发限额
 
 | 方法与路径 | 请求体 / 查询 | 响应 |

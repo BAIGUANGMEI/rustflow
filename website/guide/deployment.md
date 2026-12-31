@@ -139,6 +139,14 @@ Ensure the worker's ServiceAccount has RBAC permissions for `batch/jobs` (`creat
 - **Orphan Run Recovery (`[reaper]`)**: Tracks each worker by `session_id` and pauses recovery during `startup_grace_secs` (default `60s`). Pending orphans default to `requeue` (up to `max_orphan_requeues = 3`), and running orphans default to `crash`.
 - **Worker Graceful Drain**: Start workers with `--drain-timeout-secs <seconds>` (default `30`, env `RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS`). On `SIGTERM` / `Ctrl+C`, the worker reports `draining`, waits for active runs to complete, and transitions to `offline`.
 
+### Checking schedules before activation
+
+Save a deployment as paused to prepare unfinished schedules. Activation validates every rule in the non-empty `schedules` list, falling back to `schedule` for older clients. A rejected update leaves the stored version unchanged. Check the reported array index (zero-based), fix the draft and retry. Use a whole number of seconds from 1 through 9,223,372,036,854 for intervals.
+
+In the workbench, keep `DTSTART` and `RRULE` on separate lines. Remove a row explicitly to delete a rule. Removing the last rule makes the deployment manual. When previewing outside the workbench, pass the original creation time as [the default anchor](../api/reference.md#deployments).
+
+For long-running schedules, prefer an interval for elapsed time or a simple RRULE for local wall-clock time. For example, `FREQ=MINUTELY;INTERVAL=15` preserves the original minute and second across edits. Plain UTC and fixed `Etc/` rules from secondly to weekly can skip old occurrences, including those with `COUNT` or `UNTIL`. In other time zones this optimization requires a step of at least one minute and no `COUNT`. Calendar filters, additional or excluded dates and multiple RRULEs can still exceed the 50,000-step scan limit. A valid definition can reach this limit during evaluation. Check the preview for your intended window.
+
 ## 6. Prometheus Metrics
 
 Scrape `GET /metrics` (`text/plain; version=0.0.4`):

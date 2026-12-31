@@ -152,6 +152,20 @@ Supported `schedule` variants (`Schedule` tagged enum):
 
 The API accepts the historical `r_rule` spelling as input and returns `rrule`. Both databases retain the original encoding for compatibility with earlier servers. Upgrade every API server before using `rrule` clients in a rolling deployment.
 
+When editing an existing deployment, pass its `created_at` as `default_anchor` (RFC 3339) to `POST /api/v1/schedules/preview`. An explicit interval `anchor_time` or RRULE `DTSTART` takes precedence. Omit the anchor for a new deployment to preview relative to the current time.
+
+```json
+{
+  "default_anchor": "2020-01-01T00:05:07Z",
+  "schedules": [
+    {"kind": "rrule", "rrule": "FREQ=MINUTELY;INTERVAL=15", "timezone": "Asia/Shanghai"}
+  ],
+  "count": 3
+}
+```
+
+This rule fires at minutes 05, 20, 35 and 50, at seven seconds past the minute. The preview accepts up to 32 rules, a count of 1–25 and a horizon of 1–8,760 hours (default 720). An empty result means no occurrences in that window. `GET /api/v1/deployments/upcoming` considers all active scheduled deployments before applying `limit`. Matching times are merged within a deployment. Different deployments can share a time.
+
 ```bash
 curl -X POST "http://127.0.0.1:4200/api/v1/deployments/<DEPLOYMENT_ID>/run" \
   -H "Content-Type: application/json" \
