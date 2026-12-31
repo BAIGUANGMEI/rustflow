@@ -6,10 +6,11 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from .exceptions import RustflowError
@@ -50,14 +51,30 @@ class LocalResultStore(ResultStore):
     def put(self, key: str, value: Any) -> str:
         path = self.root_dir / f"{_safe_key(key)}.json"
         envelope = {"format": "json", "value": value}
-        path.write_text(json.dumps(envelope, default=str), encoding="utf-8")
+        payload = json.dumps(envelope, default=str)
+        fd, tmp_name = tempfile.mkstemp(dir=self.root_dir, prefix=".tmp-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return path.as_uri()
 
     def get(self, uri: str) -> Any:
         parsed = urlparse(uri)
-        if parsed.scheme != "file":
+        if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
             raise RustflowError(f"LocalResultStore cannot read URI: {uri}")
-        local_path = Path(url2pathname(unquote(parsed.path)))
+        # url2pathname already percent-decodes; calling unquote() first would double-decode `%25`.
+        local_path = Path(url2pathname(parsed.path)).resolve()
+        try:
+            local_path.relative_to(self.root_dir)
+        except ValueError as exc:
+            raise RustflowError(f"LocalResultStore path escapes root_dir: {uri}") from exc
         envelope = json.loads(local_path.read_text(encoding="utf-8"))
         return envelope.get("value")
 

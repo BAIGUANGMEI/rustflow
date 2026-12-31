@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 import io
 import os
+import re
 import subprocess
+import sys
 import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -104,7 +107,8 @@ def _safe_extract_tar(data: bytes, target_dir: Path) -> None:
     target_resolved = target_dir.resolve()
     target_resolved.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
-        for member in tf.getmembers():
+        members = tf.getmembers()
+        for member in members:
             dest = (target_resolved / member.name).resolve()
             try:
                 dest.relative_to(target_resolved)
@@ -116,21 +120,35 @@ def _safe_extract_tar(data: bytes, target_dir: Path) -> None:
                 raise RustflowError(
                     f"unsafe symlink/hardlink archive member rejected: {member.name!r}"
                 )
-        tf.extractall(target_resolved)
+            if not (member.isfile() or member.isdir()):
+                raise RustflowError(
+                    f"unsafe special file archive member rejected: {member.name!r}"
+                )
+            member.mode &= ~0o7000
+        if sys.version_info >= (3, 12):
+            tf.extractall(target_resolved, members=members, filter="data")
+        else:
+            tf.extractall(target_resolved, members=members)
 
 
 def _extract_archive_bytes(data: bytes, hint: str, target_dir: Path) -> bool:
-    low = hint.lower()
-    if low.endswith(".zip"):
+    path_low = urllib.parse.urlparse(hint).path.lower()
+    if path_low.endswith(".zip"):
         _safe_extract_zip(data, target_dir)
         return True
-    if low.endswith((".tar.gz", ".tgz", ".tar")):
+    if path_low.endswith((".tar.gz", ".tgz", ".tar")):
         _safe_extract_tar(data, target_dir)
         return True
     if zipfile.is_zipfile(io.BytesIO(data)):
         _safe_extract_zip(data, target_dir)
         return True
-    return False
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*"):
+            pass
+    except (tarfile.TarError, EOFError, OSError):
+        return False
+    _safe_extract_tar(data, target_dir)
+    return True
 
 
 def _load_secret_value(
@@ -148,7 +166,7 @@ def _run_git(
     *,
     cwd: Path,
     env: dict[str, str],
-    secret: Optional[str] = None,
+    secrets: tuple[str, ...] = (),
 ) -> None:
     res = subprocess.run(
         ["git", *args],
@@ -160,9 +178,17 @@ def _run_git(
     )
     if res.returncode != 0:
         msg = (res.stderr or res.stdout or f"git exit {res.returncode}").strip()
-        if secret:
-            msg = msg.replace(secret, "***")
+        for tok in secrets:
+            if tok:
+                msg = msg.replace(tok, "***")
         raise RustflowError(f"git command failed: {msg}")
+
+
+def _validate_git_ref_arg(label: str, value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned or cleaned.startswith("-"):
+        raise RustflowError(f"invalid git {label}: {value!r}")
+    return cleaned
 
 
 def _exec_git_clone(
@@ -175,8 +201,12 @@ def _exec_git_clone(
     repo = str(step.get("repository") or "").strip()
     if not repo:
         raise RustflowError("git_clone pull step requires `repository`")
-    branch = step.get("branch")
-    commit = step.get("commit")
+    if repo.startswith("-"):
+        raise RustflowError(f"unsafe git repository argument rejected: {repo!r}")
+    if re.match(r"^[A-Za-z0-9+.-]+::", repo):
+        raise RustflowError(f"git remote helper syntax rejected: {repo!r}")
+    branch = _validate_git_ref_arg("branch", str(step["branch"])) if step.get("branch") else None
+    commit = _validate_git_ref_arg("commit", str(step["commit"])) if step.get("commit") else None
     directory = step.get("directory")
     creds_block = step.get("credentials_block")
 
@@ -185,27 +215,47 @@ def _exec_git_clone(
 
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
-    secret: Optional[str] = None
+    secrets: tuple[str, ...] = ()
     if creds_block:
         secret = _load_secret_value(str(creds_block), api_url, api_key)
+        if "\r" in secret or "\n" in secret:
+            raise RustflowError("git credentials secret must not contain newlines")
         basic = base64.b64encode(f"x-access-token:{secret}".encode("utf-8")).decode("ascii")
-        # Inject HTTP auth via GIT_CONFIG_* env vars so tokens never touch argv or .git/config.
-        count = int(env.get("GIT_CONFIG_COUNT", "0"))
-        env["GIT_CONFIG_COUNT"] = str(count + 1)
-        env[f"GIT_CONFIG_KEY_{count}"] = "http.extraHeader"
-        env[f"GIT_CONFIG_VALUE_{count}"] = f"Authorization: Basic {basic}"
+        secrets = (secret, basic)
+        parsed_repo = urllib.parse.urlparse(repo)
+        if parsed_repo.scheme in ("http", "https") and parsed_repo.netloc:
+            # Scope credentials to the target repository origin so redirects/submodules never leak them.
+            count = int(env.get("GIT_CONFIG_COUNT", "0"))
+            origin = f"{parsed_repo.scheme}://{parsed_repo.netloc}"
+            env["GIT_CONFIG_COUNT"] = str(count + 1)
+            env[f"GIT_CONFIG_KEY_{count}"] = f"http.{origin}.extraHeader"
+            env[f"GIT_CONFIG_VALUE_{count}"] = f"Authorization: Basic {basic}"
 
     clone_args = ["clone"]
     if branch and not commit:
-        clone_args.extend(["--depth", "1", "--branch", str(branch)])
-    clone_args.extend([repo, str(dest)])
-    _run_git(clone_args, cwd=cwd, env=env, secret=secret)
+        clone_args.extend(["--depth", "1", "--branch", branch])
+    clone_args.extend(["--", repo, str(dest)])
+    _run_git(clone_args, cwd=cwd, env=env, secrets=secrets)
 
     if commit:
-        _run_git(["checkout", str(commit)], cwd=dest, env=env, secret=secret)
+        _run_git(["checkout", "--detach", commit], cwd=dest, env=env, secrets=secrets)
     elif branch:
-        _run_git(["checkout", str(branch)], cwd=dest, env=env, secret=secret)
+        _run_git(["checkout", branch], cwd=dest, env=env, secrets=secrets)
     return dest
+
+
+class _SameOriginAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        old_p = urllib.parse.urlparse(req.full_url)
+        new_p = urllib.parse.urlparse(newurl)
+        if (old_p.scheme, old_p.netloc) != (new_p.scheme, new_p.netloc):
+            for hdr_name in ("Authorization", "authorization"):
+                redirected.headers.pop(hdr_name, None)
+                redirected.unredirected_hdrs.pop(hdr_name, None)
+        return redirected
 
 
 def _exec_http_archive(
@@ -223,15 +273,17 @@ def _exec_http_archive(
     dest = _resolve_within(root, directory) if directory else cwd
     dest.mkdir(parents=True, exist_ok=True)
 
-    headers: dict[str, str] = {}
     secret: Optional[str] = None
+    req = urllib.request.Request(url, method="GET")
     if creds_block:
         secret = _load_secret_value(str(creds_block), api_url, api_key)
-        headers["Authorization"] = f"Bearer {secret}"
+        if "\r" in secret or "\n" in secret:
+            raise RustflowError("http_archive credentials secret must not contain newlines")
+        req.add_unredirected_header("Authorization", f"Bearer {secret}")
 
-    req = urllib.request.Request(url, headers=headers, method="GET")
+    opener = urllib.request.build_opener(_SameOriginAuthRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with opener.open(req, timeout=120) as resp:
             payload = resp.read()
     except urllib.error.HTTPError as exc:
         msg = f"HTTP {exc.code} fetching archive {url}"

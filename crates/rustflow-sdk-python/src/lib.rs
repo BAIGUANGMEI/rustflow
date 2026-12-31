@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use rustflow_core::{FlowRunId, LeaseId, RunState, StateType, TaskRunId};
+use rustflow_core::{FlowRunId, LeaseId, RunState, StateType, TaskRunId, TransitionDecision};
 use rustflow_proto::v1;
 use rustflow_sdk_core::{ClientConfig, LeaseGuard, LogBatcher, LogSender, RustflowClient};
 use tokio::runtime::{Builder, Runtime};
@@ -145,14 +145,52 @@ impl NativeFlowSession {
                         }
                     });
 
-                    let (_decision, next_version) = client
+                    let (decision, next_version) = match client
                         .propose_flow_run_state(
                             flow_run_id,
                             created.version,
                             RunState::running(),
                             None,
                         )
-                        .await?;
+                        .await
+                    {
+                        Ok(res) => res,
+                        Err(err) => {
+                            signal_task.abort();
+                            let _ = log_batcher.flush_and_close().await;
+                            return Err(err);
+                        }
+                    };
+                    match decision {
+                        TransitionDecision::Accept { .. } => {}
+                        TransitionDecision::Abort { reason } => {
+                            signal_task.abort();
+                            let _ = log_batcher.flush_and_close().await;
+                            return Err(rustflow_core::RustflowError::InvalidStateTransition(
+                                format!("flow run aborted before start: {reason}"),
+                            ));
+                        }
+                        TransitionDecision::Reject {
+                            replacement,
+                            reason,
+                        } if replacement.state_type != StateType::Running => {
+                            signal_task.abort();
+                            let _ = log_batcher.flush_and_close().await;
+                            return Err(rustflow_core::RustflowError::InvalidStateTransition(
+                                format!(
+                                    "flow run rejected to `{}` before start: {reason}",
+                                    replacement.state_type
+                                ),
+                            ));
+                        }
+                        other => {
+                            signal_task.abort();
+                            let _ = log_batcher.flush_and_close().await;
+                            return Err(rustflow_core::RustflowError::InvalidStateTransition(
+                                format!("unexpected transition decision on start: {other:?}"),
+                            ));
+                        }
+                    }
 
                     Ok::<_, rustflow_core::RustflowError>((
                         client,
@@ -345,9 +383,22 @@ impl NativeFlowSession {
                     };
 
                     if let Some(ver) = latest_version {
-                        let _ = client
+                        match client
                             .propose_flow_run_state(flow_run_id, ver, target, None)
-                            .await;
+                            .await
+                        {
+                            Ok((TransitionDecision::Abort { reason }, _)) => {
+                                eprintln!(
+                                    "rustflow warning: terminal transition aborted for {flow_run_id}: {reason}"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                eprintln!(
+                                    "rustflow warning: failed terminal transition for {flow_run_id}: {err}"
+                                );
+                            }
+                        }
                     }
 
                     if let Some(handle) = signal_task {
@@ -364,6 +415,24 @@ impl NativeFlowSession {
             .map_err(to_py_err)?;
 
         Ok(accepted)
+    }
+}
+
+impl Drop for NativeFlowSession {
+    fn drop(&mut self) {
+        if let Some(handle) = self
+            .signal_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
+        let _ = self
+            .log_sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
 }
 

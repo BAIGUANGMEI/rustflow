@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
 from .context import _current_flow, _current_task
+from .exceptions import RustflowError
 
 DEFAULT_API_URL = "http://127.0.0.1:4200"
 
@@ -44,9 +46,13 @@ def _http_json(
         headers["Content-Type"] = "application/json"
         data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        raw = resp.read().decode("utf-8")
-        return json.loads(raw) if raw else {}
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        body_text = exc.read().decode("utf-8", errors="replace").strip()
+        raise RustflowError(f"HTTP {exc.code}: {body_text or exc.reason}") from exc
 
 
 def _create_artifact(

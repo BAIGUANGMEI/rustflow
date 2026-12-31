@@ -12,6 +12,8 @@ import logging
 import os
 import sys
 import tempfile
+import threading
+import types
 import typing
 from contextlib import contextmanager
 from pathlib import Path
@@ -51,24 +53,39 @@ class RustflowLogHandler(logging.Handler):
             pass
 
 
+_bridge_lock = threading.Lock()
+_bridge_refcount = 0
+_bridge_handler: Optional[RustflowLogHandler] = None
+_bridge_prev_level: Optional[int] = None
+
+
 @contextmanager
 def attach_logging_bridge(level: int = logging.INFO) -> Iterator[Optional[RustflowLogHandler]]:
-    """Temporarily attaches a `RustflowLogHandler` to the root Python logger (idempotent)."""
+    """Temporarily attaches a reference-counted `RustflowLogHandler` to the root Python logger."""
+    global _bridge_refcount, _bridge_handler, _bridge_prev_level
     root = logging.getLogger()
-    if any(isinstance(h, RustflowLogHandler) for h in root.handlers):
-        yield None
-        return
-    handler = RustflowLogHandler()
-    handler.setLevel(level)
-    prev_level = root.level
-    if root.level == logging.NOTSET or root.level > level:
-        root.setLevel(level)
-    root.addHandler(handler)
+    with _bridge_lock:
+        if _bridge_refcount == 0:
+            handler = RustflowLogHandler()
+            handler.setLevel(level)
+            _bridge_prev_level = root.level
+            if root.level == logging.NOTSET or root.level > level:
+                root.setLevel(level)
+            root.addHandler(handler)
+            _bridge_handler = handler
+        _bridge_refcount += 1
+        active_handler = _bridge_handler
     try:
-        yield handler
+        yield active_handler
     finally:
-        root.removeHandler(handler)
-        root.setLevel(prev_level)
+        with _bridge_lock:
+            _bridge_refcount -= 1
+            if _bridge_refcount == 0 and _bridge_handler is not None:
+                root.removeHandler(_bridge_handler)
+                if _bridge_prev_level is not None:
+                    root.setLevel(_bridge_prev_level)
+                _bridge_handler = None
+                _bridge_prev_level = None
 
 
 def parse_entrypoint(entrypoint: str) -> tuple[str, str]:
@@ -126,7 +143,7 @@ def _coerce_value(value: Any, annotation: Any) -> Any:
         return value
     origin = typing.get_origin(annotation)
     args = typing.get_args(annotation)
-    if origin is typing.Union:
+    if origin is typing.Union or isinstance(annotation, types.UnionType):
         non_none = [a for a in args if a is not type(None)]
         if len(non_none) == 1:
             return _coerce_value(value, non_none[0])

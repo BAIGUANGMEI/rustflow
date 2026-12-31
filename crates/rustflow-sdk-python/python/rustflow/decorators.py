@@ -215,6 +215,8 @@ def _resolve_futures(value: Any) -> Any:
         return [_resolve_futures(v) for v in value]
     if isinstance(value, tuple):
         return tuple(_resolve_futures(v) for v in value)
+    if isinstance(value, set):
+        return [_resolve_futures(v) for v in value]
     if isinstance(value, dict):
         return {k: _resolve_futures(v) for k, v in value.items()}
     return value
@@ -224,11 +226,10 @@ def _try_hydrate_cache(data_ref: str, store: Optional[ResultStore]) -> Any:
     if not data_ref:
         return CachedResult(data_ref="")
     if store is not None and store.supports(data_ref):
-        return store.get(data_ref)
-    if data_ref.startswith("file://"):
-        return LocalResultStore(os.path.join(os.path.expanduser("~"), ".rustflow_cache")).get(
-            data_ref
-        )
+        try:
+            return store.get(data_ref)
+        except RustflowError:
+            return CachedResult(data_ref=data_ref)
     return CachedResult(data_ref=data_ref)
 
 
@@ -447,7 +448,7 @@ def _start_session(
         else:
             endpoint = api_url or os.environ.get("RUSTFLOW_API_URL") or DEFAULT_API_URL
             token = api_key if api_key is not None else os.environ.get("RUSTFLOW_API_KEY")
-            attach_id = os.environ.get("RUSTFLOW_FLOW_RUN_ID")
+            attach_id = (os.environ.get("RUSTFLOW_FLOW_RUN_ID") or "").strip() or None
             parameters_json = os.environ.get("RUSTFLOW_FLOW_RUN_PARAMETERS") or json.dumps(
                 kwargs, default=str
             )
@@ -463,17 +464,20 @@ def _start_session(
                 effective_kwargs = coerce_flow_parameters(fn, parsed)
 
     clean_token = token.strip() if token and token.strip() else None
-    session = _native.NativeFlowSession.start(
-        endpoint=endpoint,
-        namespace=namespace,
-        flow_name=flow_name,
-        run_name=f"{flow_name}-run",
-        parameters_json=parameters_json,
-        attach_flow_run_id=attach_id,
-        parent_task_run_id=parent_task_run_id,
-        root_flow_run_id=root_flow_run_id,
-        api_key=clean_token,
-    )
+    try:
+        session = _native.NativeFlowSession.start(
+            endpoint=endpoint,
+            namespace=namespace,
+            flow_name=flow_name,
+            run_name=f"{flow_name}-run",
+            parameters_json=parameters_json,
+            attach_flow_run_id=attach_id,
+            parent_task_run_id=parent_task_run_id,
+            root_flow_run_id=root_flow_run_id,
+            api_key=clean_token,
+        )
+    except RuntimeError as exc:
+        raise RustflowError(str(exc)) from exc
 
     resolved_store = (
         result_store
@@ -521,22 +525,30 @@ def flow(
                     with attach_logging_bridge():
                         result = await fn(*args, **call_kwargs)
                 except FlowCancelledError as exc:
-                    session.finish("cancelled", str(exc))
+                    await asyncio.to_thread(executor.shutdown, wait=True)
+                    try:
+                        await asyncio.to_thread(session.finish, "cancelled", str(exc))
+                    except Exception:
+                        pass
                     raise
                 except BaseException as exc:
-                    if session.is_cancelled():
-                        session.finish("cancelled", str(exc))
-                    else:
-                        session.finish("failed", str(exc))
+                    await asyncio.to_thread(executor.shutdown, wait=True)
+                    try:
+                        if session.is_cancelled():
+                            await asyncio.to_thread(session.finish, "cancelled", str(exc))
+                        else:
+                            await asyncio.to_thread(session.finish, "failed", str(exc))
+                    except Exception:
+                        pass
                     raise
                 else:
+                    await asyncio.to_thread(executor.shutdown, wait=True)
                     if session.is_cancelled():
-                        session.finish("cancelled", "cancelled during execution")
+                        await asyncio.to_thread(session.finish, "cancelled", "cancelled during execution")
                         raise FlowCancelledError("flow run was cancelled")
-                    session.finish("completed", None)
+                    await asyncio.to_thread(session.finish, "completed", None)
                     return result
                 finally:
-                    executor.shutdown(wait=True)
                     _attach_flow_override.reset(ov_token)
                     _current_flow.reset(ctx_token)
 
@@ -552,22 +564,30 @@ def flow(
                     with attach_logging_bridge():
                         result = fn(*args, **call_kwargs)
                 except FlowCancelledError as exc:
-                    session.finish("cancelled", str(exc))
+                    executor.shutdown(wait=True)
+                    try:
+                        session.finish("cancelled", str(exc))
+                    except Exception:
+                        pass
                     raise
                 except BaseException as exc:
-                    if session.is_cancelled():
-                        session.finish("cancelled", str(exc))
-                    else:
-                        session.finish("failed", str(exc))
+                    executor.shutdown(wait=True)
+                    try:
+                        if session.is_cancelled():
+                            session.finish("cancelled", str(exc))
+                        else:
+                            session.finish("failed", str(exc))
+                    except Exception:
+                        pass
                     raise
                 else:
+                    executor.shutdown(wait=True)
                     if session.is_cancelled():
                         session.finish("cancelled", "cancelled during execution")
                         raise FlowCancelledError("flow run was cancelled")
                     session.finish("completed", None)
                     return result
                 finally:
-                    executor.shutdown(wait=True)
                     _attach_flow_override.reset(ov_token)
                     _current_flow.reset(ctx_token)
 
@@ -775,7 +795,16 @@ def flow(
                             available = min(available, max_runs - submitted)
 
                         if available > 0:
-                            raw_assignments = worker.poll_work(limit=available)
+                            try:
+                                raw_assignments = worker.poll_work(limit=available)
+                            except Exception as exc:
+                                print(f"rustflow serve: poll_work failed ({exc}); retrying", file=sys.stderr)
+                                raw_assignments = []
+                                if stop_event is not None:
+                                    stop_event.wait(timeout=poll_interval)
+                                else:
+                                    time.sleep(poll_interval)
+                                continue
                             for raw in raw_assignments:
                                 item = json.loads(raw)
                                 in_flight.append(pool.submit(_run_assignment, item))
@@ -1015,10 +1044,28 @@ def task(
                     task_token = _current_task.set(task_ctx)
                     try:
                         value = await fn(*args, **kwargs)
-                    except BaseException as exc:
+                    except (asyncio.CancelledError, KeyboardInterrupt, SystemExit) as exc:
                         _current_task.reset(task_token)
                         if lease_guard is not None:
-                            lease_guard.release()
+                            try:
+                                lease_guard.release()
+                            except Exception:
+                                pass
+                            lease_guard = None
+                        try:
+                            session.propose_task_state(
+                                task_run_id, version, "cancelled", str(exc) or type(exc).__name__, None, None
+                            )
+                        except Exception:
+                            pass
+                        raise
+                    except Exception as exc:
+                        _current_task.reset(task_token)
+                        if lease_guard is not None:
+                            try:
+                                lease_guard.release()
+                            except Exception:
+                                pass
                             lease_guard = None
                         should_retry, version, attempt, wait_s = _handle_task_failure(
                             session,
@@ -1038,7 +1085,10 @@ def task(
                     else:
                         _current_task.reset(task_token)
                         if lease_guard is not None:
-                            lease_guard.release()
+                            try:
+                                lease_guard.release()
+                            except Exception:
+                                pass
                             lease_guard = None
                         _persist_and_complete(
                             session,
@@ -1117,10 +1167,28 @@ def task(
                     task_token = _current_task.set(task_ctx)
                     try:
                         value = fn(*args, **kwargs)
-                    except BaseException as exc:
+                    except (asyncio.CancelledError, KeyboardInterrupt, SystemExit) as exc:
                         _current_task.reset(task_token)
                         if lease_guard is not None:
-                            lease_guard.release()
+                            try:
+                                lease_guard.release()
+                            except Exception:
+                                pass
+                            lease_guard = None
+                        try:
+                            session.propose_task_state(
+                                task_run_id, version, "cancelled", str(exc) or type(exc).__name__, None, None
+                            )
+                        except Exception:
+                            pass
+                        raise
+                    except Exception as exc:
+                        _current_task.reset(task_token)
+                        if lease_guard is not None:
+                            try:
+                                lease_guard.release()
+                            except Exception:
+                                pass
                             lease_guard = None
                         should_retry, version, attempt, wait_s = _handle_task_failure(
                             session,
@@ -1140,7 +1208,10 @@ def task(
                     else:
                         _current_task.reset(task_token)
                         if lease_guard is not None:
-                            lease_guard.release()
+                            try:
+                                lease_guard.release()
+                            except Exception:
+                                pass
                             lease_guard = None
                         _persist_and_complete(
                             session,
