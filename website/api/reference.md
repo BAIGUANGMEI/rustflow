@@ -83,13 +83,15 @@ This rule fires at minutes 05, 20, 35 and 50, at seven seconds past the minute. 
 
 ### Work Pools, Work Queues, Workers & Concurrency
 
+Use `name` for an exact pool or queue lookup. GET still returns an array. Queue names are trimmed. POST creates or updates by name by default. Deployment clients can send `if_not_exists: true` to create only missing records. Existing or concurrently created records are returned with their pause state, template, priority and concurrency settings intact. Upgrade all servers first because older servers ignore this flag.
+
 | Method & Path | Body / Query | Response |
 | --- | --- | --- |
-| `GET /api/v1/work-pools` | `?limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` |
-| `POST /api/v1/work-pools` | `{ name, pool_type, base_job_template?, paused? }` | `200 { "work_pool": WorkPool }` |
+| `GET /api/v1/work-pools` | `?name&limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` |
+| `POST /api/v1/work-pools` | `{ name, pool_type, base_job_template?, paused?, if_not_exists? }` | `200 { "work_pool": WorkPool }` |
 | `GET /api/v1/work-pools/{id}/workers` | Path `id` | `200 { "workers": Worker[] }` |
-| `GET /api/v1/work-pools/{id}/queues` | Path `id` | `200 { "work_queues": WorkQueue[] }` |
-| `POST /api/v1/work-pools/{id}/queues` | `{ name, priority?, concurrency_limit?, paused?, description? }` | `200 { "work_queue": WorkQueue }` |
+| `GET /api/v1/work-pools/{id}/queues` | Path `id`, `?name` | `200 { "work_queues": WorkQueue[] }` |
+| `POST /api/v1/work-pools/{id}/queues` | `{ name, priority?, concurrency_limit?, paused?, description?, if_not_exists? }` | `200 { "work_queue": WorkQueue }` |
 | `GET /api/v1/work-queues/{id}` | Path `id` | `200 { "work_queue": WorkQueue }` |
 | `DELETE /api/v1/work-queues/{id}` | Path `id` | `200 { "deleted": boolean }` |
 | `GET /api/v1/concurrency-limits` | `?limit=100&offset=0` | `200 { "limits": ConcurrencyLimit[] }` |

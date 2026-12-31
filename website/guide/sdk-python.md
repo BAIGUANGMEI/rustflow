@@ -145,6 +145,16 @@ A direct `execute_entrypoint()` call uses `working_dir` for imports and relative
 
 For `pull_steps`, the SDK infers a path relative to the project directory, accounting for final `set_working_directory_step()` calls. If the source lies outside that directory, it uses the filename. Specify `entrypoint` explicitly when the remote layout differs. The path is relative to the directory returned by the last pull step. Existing deployments must be registered again to update saved paths and parameter schemas.
 
+The runner reads local Python source files for each call. Replacing a file with another of the same size and timestamp takes effect on the next call, including lazy imports. It leaves existing bytecode caches in place. Restart long-lived `serve()` processes to load an updated flow definition.
+
+### Registering pools and queues
+
+Use a nonblank deployment name. A queue name is scoped to its pool and ignores surrounding whitespace. `deploy()` and `serve()` reuse matching pools and queues. Pool type, job template and queue settings apply only when creating a missing record. Edit the pool or queue explicitly in the workbench to change its settings. Upgrade the server before deploying from multiple clients so simultaneous registration cannot overwrite an operator's update.
+
+Flow arguments must be a JSON object, even without a parameter schema. Pass `{}` when no arguments are required. Values inside that object can include arrays and nulls when permitted by the schema.
+
+For `serve()`, use a positive integer for `max_concurrent` and a positive, finite number of seconds for `poll_interval`. The server caps simultaneous claims at 1,000 per worker. Omit `max_runs` to run continuously, or set it to zero to register and exit without polling.
+
 ## Deployment Closed Loop, `pull_steps` & Live Worker Streaming (M8–M9)
 
 Register a deployment without keeping the script alive via `flow.deploy(...)`. Rust workers run `python -m rustflow execute` against `entrypoint` after executing declarative `pull_steps`, stream child `stdout`/`stderr` live over gRPC `StreamLogs` into SSE & Run Logs (persisting startup tracebacks before reporting crashes), and terminate running subprocesses immediately on cancel signals.

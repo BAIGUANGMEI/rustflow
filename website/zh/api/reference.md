@@ -83,13 +83,15 @@ gRPC 客户端可省略 `UpsertFlow.labels_json` 或将其设为空字符串。�
 
 ### WorkPool、WorkQueue、Worker 与并发限额
 
+工作池和队列的 GET 接口支持 `name` 精确查找，结果仍为数组。队列名称会去掉首尾空白。POST 默认按名称创建或更新。部署客户端可以传入 `if_not_exists: true`，仅在记录不存在时创建。已存在或并发创建的配置将原样返回，包括暂停状态、作业模板、优先级和并发限制。旧服务端会忽略该字段，请先升级所有服务端。
+
 | 方法与路径 | 请求体 / 查询 | 响应 |
 | --- | --- | --- |
-| `GET /api/v1/work-pools` | `?limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` |
-| `POST /api/v1/work-pools` | `{ name, pool_type, base_job_template?, paused? }` | `200 { "work_pool": WorkPool }` |
+| `GET /api/v1/work-pools` | `?name&limit=50&offset=0` | `200 { "work_pools": WorkPool[] }` |
+| `POST /api/v1/work-pools` | `{ name, pool_type, base_job_template?, paused?, if_not_exists? }` | `200 { "work_pool": WorkPool }` |
 | `GET /api/v1/work-pools/{id}/workers` | 路径参数 `id` | `200 { "workers": Worker[] }` |
-| `GET /api/v1/work-pools/{id}/queues` | 路径参数 `id` | `200 { "work_queues": WorkQueue[] }` |
-| `POST /api/v1/work-pools/{id}/queues` | `{ name, priority?, concurrency_limit?, paused?, description? }` | `200 { "work_queue": WorkQueue }` |
+| `GET /api/v1/work-pools/{id}/queues` | 路径参数 `id`, `?name` | `200 { "work_queues": WorkQueue[] }` |
+| `POST /api/v1/work-pools/{id}/queues` | `{ name, priority?, concurrency_limit?, paused?, description?, if_not_exists? }` | `200 { "work_queue": WorkQueue }` |
 | `GET /api/v1/work-queues/{id}` | 路径参数 `id` | `200 { "work_queue": WorkQueue }` |
 | `DELETE /api/v1/work-queues/{id}` | 路径参数 `id` | `200 { "deleted": boolean }` |
 | `GET /api/v1/concurrency-limits` | `?limit=100&offset=0` | `200 { "limits": ConcurrencyLimit[] }` |
