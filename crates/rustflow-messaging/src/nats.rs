@@ -13,6 +13,30 @@ use crate::{EventBroker, EventStream};
 
 const SUBSCRIBER_BUFFER: usize = 256;
 
+fn sanitize_subject_suffix(name: &str) -> String {
+    let cleaned = name
+        .split('.')
+        .map(|seg| {
+            seg.chars()
+                .map(|c| {
+                    if c.is_whitespace() || c == '*' || c == '>' {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect::<String>()
+        })
+        .filter(|seg| !seg.is_empty())
+        .collect::<Vec<_>>()
+        .join(".");
+    if cleaned.is_empty() {
+        "event".to_string()
+    } else {
+        cleaned
+    }
+}
+
 /// Distributed [`EventBroker`] backed by NATS JetStream.
 #[derive(Clone)]
 pub struct NatsBroker {
@@ -67,7 +91,7 @@ impl EventBroker for NatsBroker {
     }
 
     async fn publish(&self, event: Event) -> Result<()> {
-        let sanitized_name = event.name.replace(' ', "_");
+        let sanitized_name = sanitize_subject_suffix(&event.name);
         let subject = format!("{}.{}", self.subject_prefix, sanitized_name);
         let payload = serde_json::to_vec(&event)
             .map_err(|err| RustflowError::Serialization(err.to_string()))?;
@@ -90,23 +114,45 @@ impl EventBroker for NatsBroker {
         let (tx, rx) = mpsc::channel(SUBSCRIBER_BUFFER);
 
         tokio::spawn(async move {
-            while let Some(msg) = sub.next().await {
-                if tx.is_closed() {
-                    break;
-                }
-                match serde_json::from_slice::<Event>(&msg.payload) {
-                    Ok(event) => {
-                        if tx.send(event).await.is_err() {
+            loop {
+                tokio::select! {
+                    () = tx.closed() => break,
+                    maybe_msg = sub.next() => {
+                        let Some(msg) = maybe_msg else {
                             break;
+                        };
+                        match serde_json::from_slice::<Event>(&msg.payload) {
+                            Ok(event) => {
+                                if tx.send(event).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "dropping malformed event JSON from NATS");
+                            }
                         }
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "dropping malformed event JSON from NATS");
                     }
                 }
             }
         });
 
         Ok(Box::pin(ReceiverStream::new(rx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_subject_suffix;
+
+    #[test]
+    fn sanitize_subject_suffix_replaces_wildcards_whitespace_and_empty_segments() {
+        assert_eq!(sanitize_subject_suffix("flow run.*.>"), "flow_run._._");
+        assert_eq!(sanitize_subject_suffix("..a..b.."), "a.b");
+        assert_eq!(sanitize_subject_suffix(""), "event");
+        assert_eq!(sanitize_subject_suffix("..."), "event");
+        assert_eq!(
+            sanitize_subject_suffix("rustflow.flow-run.completed"),
+            "rustflow.flow-run.completed"
+        );
     }
 }
