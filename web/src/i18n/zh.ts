@@ -142,6 +142,8 @@ export const zh: Record<TranslationKey, string> = {
   'label.revoked': '已吊销',
   'label.loading': '加载中…',
   'label.invalidJson': 'JSON 格式不合法',
+  'label.paramsObject': '参数必须是 JSON 对象',
+  'label.selectValue': '请选择…',
   'label.saved': '已保存',
   'label.deleted': '已删除',
   'label.cancelled': '已发送取消请求',

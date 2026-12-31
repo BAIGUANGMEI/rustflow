@@ -140,6 +140,8 @@ export const en = {
   'label.revoked': 'revoked',
   'label.loading': 'Loading…',
   'label.invalidJson': 'Invalid JSON payload',
+  'label.paramsObject': 'Parameters must be a JSON object',
+  'label.selectValue': 'Select…',
   'label.saved': 'Saved',
   'label.deleted': 'Deleted',
   'label.cancelled': 'Cancellation requested',

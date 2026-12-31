@@ -37,6 +37,9 @@ describe('schemaForm', () => {
   });
 
   it('resolves nullable anyOf and enum metadata', () => {
+    expect(resolveSchemaProp({ type: ['integer', 'string', 'null'] })).toMatchObject({
+      type: 'any', nullable: true,
+    });
     const resolved = resolveSchemaProp({
       anyOf: [{ type: 'integer', minimum: 1, maximum: 10 }, { type: 'null' }],
       default: 3,

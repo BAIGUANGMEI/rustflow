@@ -95,8 +95,8 @@ function resolveProp(
   let typeStr: string | null = null;
   if (Array.isArray(rawType)) {
     if (rawType.includes('null')) nullable = true;
-    const found = rawType.find((x) => x !== 'null');
-    if (typeof found === 'string') typeStr = found;
+    const types = rawType.filter((x) => x !== 'null');
+    if (types.length === 1 && typeof types[0] === 'string') typeStr = types[0];
   } else if (typeof rawType === 'string') {
     if (rawType === 'null') {
       nullable = true;

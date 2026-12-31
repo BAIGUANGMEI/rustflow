@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { resolveSchemaProp, validateParamsAgainstSchema } from '../../lib/schemaForm';
 import { useI18n } from '../../i18n';
 import { SegmentedControl, Select } from '../ui/Primitives';
@@ -29,20 +29,21 @@ export function SchemaParamForm({
   const [jsonError, setJsonError] = useState('');
   const [fieldTexts, setFieldTexts] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const beforeNull = useRef(new Map<string, unknown>());
 
   useEffect(() => {
     if (mode === 'form') {
       setRawJson(JSON.stringify(value ?? {}, null, 2));
       setJsonError('');
       setFieldTexts((prev) => {
-        const next: Record<string, string> = {};
+        const next: Record<string, string> = Object.create(null);
         for (const [k, spec] of entries) {
           const info = resolveSchemaProp(spec, schema);
           if (info.type === 'object' || info.type === 'array' || info.type === 'any') {
-            if (fieldErrors[k]) {
+            if (Object.hasOwn(fieldErrors, k)) {
               next[k] = prev[k] ?? '';
             } else {
-              const cur = value[k];
+              const cur = Object.hasOwn(value, k) ? value[k] : undefined;
               next[k] = cur !== undefined ? JSON.stringify(cur, null, 2) : '';
             }
           }
@@ -71,31 +72,42 @@ export function SchemaParamForm({
   };
 
   const updateField = (key: string, nextVal: unknown) => {
-    const next = { ...value };
+    const next = { ...value, [key]: nextVal };
     if (nextVal === undefined) delete next[key];
-    else next[key] = nextVal;
     onChange(next);
+  };
+
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!Object.hasOwn(prev, key)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const toggleNull = (key: string, current: unknown) => {
+    clearFieldError(key);
+    if (current === null) {
+      updateField(key, beforeNull.current.get(key));
+      beforeNull.current.delete(key);
+    } else {
+      beforeNull.current.set(key, current);
+      updateField(key, null);
+    }
   };
 
   const handleFieldJsonChange = (key: string, raw: string) => {
     setFieldTexts((prev) => ({ ...prev, [key]: raw }));
     const trimmed = raw.trim();
     if (!trimmed) {
-      setFieldErrors((prev) => {
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
+      clearFieldError(key);
       updateField(key, undefined);
       return;
     }
     try {
       const parsed = JSON.parse(trimmed);
-      setFieldErrors((prev) => {
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
+      clearFieldError(key);
       updateField(key, parsed);
     } catch {
       setFieldErrors((prev) => ({ ...prev, [key]: `${key}: ${t('label.invalidJson')}` }));
@@ -107,11 +119,12 @@ export function SchemaParamForm({
     try {
       const parsed = JSON.parse(txt || '{}');
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setJsonError('Parameters must be a JSON object');
+        setJsonError(t('label.paramsObject'));
         return;
       }
       setJsonError('');
       setFieldErrors({});
+      beforeNull.current.clear();
       onChange(parsed as Record<string, unknown>);
     } catch {
       setJsonError(t('label.invalidJson'));
@@ -143,119 +156,78 @@ export function SchemaParamForm({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {entries.map(([key, spec]) => {
             const info = resolveSchemaProp(spec, schema);
-            const cur = value[key];
+            const cur = Object.hasOwn(value, key) ? value[key] : undefined;
             const isReq = required.has(key);
+            const choices = info.enumValues ?? (info.type === 'boolean' ? [true, false] : null);
+            const numeric = info.type === 'integer' || info.type === 'number';
+            const json = !choices && (info.type === 'object' || info.type === 'array' || info.type === 'any');
+            const isNull = info.nullable && cur === null;
+            const options = choices && info.nullable && !choices.includes(null) ? [...choices, null] : choices;
 
-            if (info.enumValues) {
-              const serializedCur = cur === undefined ? '' : JSON.stringify(cur);
-              const matchesEnum = info.enumValues.some((ev) => JSON.stringify(ev) === serializedCur);
-              return (
-                <div key={key} className="flex flex-col gap-1">
-                  <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                    {key}
+            return (
+              <div key={key} className={`flex min-w-0 flex-col gap-1 ${json ? 'sm:col-span-2' : ''}`}>
+                <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  <span className="break-all">
+                    {key}{json && ` (${info.type === 'any' ? 'json' : info.type})`}
                     {isReq && <span className="text-[var(--bad)]"> *</span>}
-                  </label>
+                  </span>
+                  {!choices && info.nullable && (
+                    <label className="flex cursor-pointer items-center gap-1 font-mono-code">
+                      <input
+                        type="checkbox"
+                        aria-label={`${key}: null`}
+                        className="accent-[var(--accent)]"
+                        checked={isNull}
+                        onChange={() => toggleNull(key, cur)}
+                      />
+                      null
+                    </label>
+                  )}
+                </div>
+                {options ? (
                   <Select
                     ariaLabel={key}
                     className="w-full"
-                    placeholder={isReq ? 'Select…' : '—'}
-                    value={matchesEnum ? serializedCur : ''}
-                    onValueChange={(val) => {
-                      if (val === '') updateField(key, undefined);
-                      else updateField(key, JSON.parse(val));
-                    }}
+                    placeholder={isReq ? t('label.selectValue') : '—'}
+                    value={cur === undefined ? '' : JSON.stringify(cur)}
+                    onValueChange={(val) => updateField(key, val === '' ? undefined : JSON.parse(val))}
                     options={[
                       ...(!isReq ? [{ value: '', label: '—' }] : []),
-                      ...info.enumValues.map((ev) => ({
-                        value: JSON.stringify(ev),
-                        label: String(ev),
+                      ...options.map((item) => ({
+                        value: JSON.stringify(item),
+                        label: typeof item === 'string' && item !== 'null' && item !== ''
+                          ? item : JSON.stringify(item),
                       })),
                     ]}
                   />
-                </div>
-              );
-            }
-
-            if (info.type === 'boolean') {
-              return (
-                <label
-                  key={key}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-[12px]"
-                >
-                  <input
-                    type="checkbox"
-                    checked={Boolean(cur)}
-                    onChange={(e) => updateField(key, e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[var(--accent)]"
-                  />
-                  <span className="font-medium text-[var(--text)]">{key}</span>
-                  {isReq && <span className="text-[var(--bad)]">*</span>}
-                </label>
-              );
-            }
-
-            if (info.type === 'integer' || info.type === 'number') {
-              return (
-                <div key={key} className="flex flex-col gap-1">
-                  <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                    {key}
-                    {isReq && <span className="text-[var(--bad)]"> *</span>}
-                  </label>
-                  <input
-                    type="number"
-                    step={info.type === 'integer' ? 1 : 'any'}
-                    min={info.minimum}
-                    max={info.maximum}
-                    className="rf-input font-mono-code"
-                    value={cur === undefined || cur === null ? '' : String(cur)}
-                    onChange={(e) =>
-                      updateField(key, e.target.value === '' ? undefined : Number(e.target.value))
-                    }
-                  />
-                </div>
-              );
-            }
-
-            if (info.type === 'object' || info.type === 'array' || info.type === 'any') {
-              const textVal =
-                fieldTexts[key] !== undefined
-                  ? fieldTexts[key]
-                  : cur !== undefined
-                    ? JSON.stringify(cur, null, 2)
-                    : '';
-              return (
-                <div key={key} className="flex flex-col gap-1 sm:col-span-2">
-                  <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                    {key} ({info.type === 'any' ? 'json' : info.type})
-                    {isReq && <span className="text-[var(--bad)]"> *</span>}
-                  </label>
+                ) : json ? (
                   <textarea
                     rows={3}
                     aria-label={key}
-                    className="rf-input font-mono-code"
+                    disabled={isNull}
+                    className="rf-input font-mono-code disabled:opacity-60"
                     placeholder={info.description || (info.type === 'any' ? 'JSON value' : '')}
-                    value={textVal}
+                    value={Object.hasOwn(fieldTexts, key) ? fieldTexts[key] : JSON.stringify(cur, null, 2) ?? ''}
                     onChange={(e) => handleFieldJsonChange(key, e.target.value)}
                   />
-                </div>
-              );
-            }
-
-            return (
-              <div key={key} className="flex flex-col gap-1">
-                <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                  {key}
-                  {isReq && <span className="text-[var(--bad)]"> *</span>}
-                </label>
-                <input
-                  type="text"
-                  className="rf-input font-mono-code"
-                  value={cur === undefined || cur === null ? '' : String(cur)}
-                  placeholder={info.description || ''}
-                  onChange={(e) =>
-                    updateField(key, e.target.value === '' && !isReq ? undefined : e.target.value)
-                  }
-                />
+                ) : (
+                  <input
+                    type={numeric ? 'number' : 'text'}
+                    aria-label={key}
+                    disabled={isNull}
+                    step={numeric ? (info.type === 'integer' ? 1 : 'any') : undefined}
+                    min={info.minimum}
+                    max={info.maximum}
+                    className={`rf-input disabled:opacity-60 ${numeric ? 'font-mono-code' : ''}`}
+                    value={cur == null ? '' : String(cur)}
+                    placeholder={isNull ? 'null' : info.description || ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw === '' && (numeric || !isReq)) updateField(key, undefined);
+                      else updateField(key, numeric ? Number(raw) : raw);
+                    }}
+                  />
+                )}
               </div>
             );
           })}
