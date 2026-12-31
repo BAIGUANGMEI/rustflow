@@ -84,19 +84,8 @@ pub fn latest_occurrence_anchored(
             seconds,
             anchor_time,
         } => {
-            if *seconds == 0 {
-                return Err(RustflowError::InvalidInput(
-                    "interval schedule seconds must be > 0".to_string(),
-                ));
-            }
-            let step_secs = i64::try_from(*seconds).map_err(|_| {
-                RustflowError::InvalidInput(format!("interval seconds overflow: {seconds}"))
-            })?;
-            let step_us = step_secs.checked_mul(1_000_000).ok_or_else(|| {
-                RustflowError::InvalidInput(format!(
-                    "interval seconds overflow in micros: {seconds}"
-                ))
-            })?;
+            let step_us = interval_micros(*seconds)?;
+            let step_secs = step_us / 1_000_000;
             let anchor = truncate_micros(anchor_time.or(default_anchor).unwrap_or(from_utc));
             if anchor > until_utc {
                 return Ok(None);
@@ -123,12 +112,7 @@ pub fn latest_occurrence_anchored(
             expression,
             timezone,
         } => {
-            let tz = parse_tz(timezone)?;
-            let cron = Cron::from_str(expression).map_err(|err| {
-                RustflowError::InvalidInput(format!(
-                    "invalid cron expression `{expression}`: {err}"
-                ))
-            })?;
+            let (cron, tz) = parse_cron(expression, timezone)?;
             let until_local = until_utc.with_timezone(&tz);
             match cron.find_previous_occurrence(&until_local, true) {
                 Ok(dt) => {
@@ -162,6 +146,43 @@ pub fn latest_occurrence_anchored(
     }
 }
 
+/// Parse a schedule without enumerating occurrences. Use the deployment's
+/// creation time as the default anchor, just as the scheduler does.
+pub fn validate_schedule(schedule: &Schedule, default_anchor: DateTime<Utc>) -> Result<()> {
+    match schedule {
+        Schedule::Interval { seconds, .. } => interval_micros(*seconds).map(|_| ()),
+        Schedule::Cron {
+            expression,
+            timezone,
+        } => parse_cron(expression, timezone).map(|_| ()),
+        Schedule::RRule { rrule, timezone } => {
+            build_rrule_set(rrule, timezone, Some(default_anchor), default_anchor).map(|_| ())
+        }
+    }
+}
+
+fn interval_micros(seconds: u64) -> Result<i64> {
+    if seconds == 0 {
+        return Err(RustflowError::InvalidInput(
+            "interval schedule seconds must be > 0".to_string(),
+        ));
+    }
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|n| n.checked_mul(1_000_000))
+        .ok_or_else(|| {
+            RustflowError::InvalidInput(format!("interval seconds overflow in micros: {seconds}"))
+        })
+}
+
+fn parse_cron(expression: &str, timezone: &str) -> Result<(Cron, Tz)> {
+    let tz = parse_tz(timezone)?;
+    let cron = Cron::from_str(expression).map_err(|err| {
+        RustflowError::InvalidInput(format!("invalid cron expression `{expression}`: {err}"))
+    })?;
+    Ok((cron, tz))
+}
+
 fn parse_tz(timezone: &str) -> Result<Tz> {
     Tz::from_str(timezone)
         .map_err(|err| RustflowError::InvalidInput(format!("invalid timezone `{timezone}`: {err}")))
@@ -174,10 +195,7 @@ fn evaluate_cron(
     until_utc: DateTime<Utc>,
     max_runs: usize,
 ) -> Result<Vec<DateTime<Utc>>> {
-    let tz = parse_tz(timezone)?;
-    let cron = Cron::from_str(expression).map_err(|err| {
-        RustflowError::InvalidInput(format!("invalid cron expression `{expression}`: {err}"))
-    })?;
+    let (cron, tz) = parse_cron(expression, timezone)?;
 
     let mut results = Vec::new();
     let mut cursor = from_utc.with_timezone(&tz);
@@ -213,17 +231,8 @@ fn evaluate_interval(
     until_utc: DateTime<Utc>,
     max_runs: usize,
 ) -> Result<Vec<DateTime<Utc>>> {
-    if seconds == 0 {
-        return Err(RustflowError::InvalidInput(
-            "interval schedule seconds must be > 0".to_string(),
-        ));
-    }
-    let step_secs = i64::try_from(seconds).map_err(|_| {
-        RustflowError::InvalidInput(format!("interval seconds overflow: {seconds}"))
-    })?;
-    let step_us = step_secs.checked_mul(1_000_000).ok_or_else(|| {
-        RustflowError::InvalidInput(format!("interval seconds overflow in micros: {seconds}"))
-    })?;
+    let step_us = interval_micros(seconds)?;
+    let step_secs = step_us / 1_000_000;
     let step = Duration::try_seconds(step_secs).ok_or_else(|| {
         RustflowError::InvalidInput(format!("interval seconds out of range: {seconds}"))
     })?;
@@ -288,8 +297,25 @@ fn build_rrule_set(
         format!("DTSTART;TZID={timezone}:{dtstart}\nRRULE:{normalized}")
     };
 
-    RRuleSet::from_str(&full_spec)
-        .map_err(|err| RustflowError::InvalidInput(format!("invalid RRULE `{rrule_expr}`: {err}")))
+    let set = RRuleSet::from_str(&full_spec).map_err(|err| {
+        RustflowError::InvalidInput(format!("invalid RRULE `{rrule_expr}`: {err}"))
+    })?;
+    if set.get_rrule().is_empty() && set.get_rdate().is_empty() {
+        return Err(RustflowError::InvalidInput(
+            "RRULE needs a recurrence or explicit dates".into(),
+        ));
+    }
+    if set
+        .get_rrule()
+        .iter()
+        .chain(set.get_exrule())
+        .any(|rule| rule.get_interval() == 0 || rule.get_count() == Some(0))
+    {
+        return Err(RustflowError::InvalidInput(
+            "RRULE INTERVAL and COUNT must be positive".into(),
+        ));
+    }
+    Ok(set)
 }
 
 fn evaluate_rrule(
@@ -329,6 +355,51 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+
+    #[test]
+    fn validation_matches_evaluation_for_bad_schedule_definitions() {
+        let anchor = Utc.with_ymd_and_hms(2026, 12, 30, 0, 0, 0).unwrap();
+        let mut invalid = vec![
+            Schedule::Cron {
+                expression: "bad".into(),
+                timezone: "UTC".into(),
+            },
+            Schedule::Cron {
+                expression: "0 9 * * *".into(),
+                timezone: "No/Such".into(),
+            },
+            Schedule::Interval {
+                seconds: 0,
+                anchor_time: None,
+            },
+            Schedule::Interval {
+                seconds: u64::MAX,
+                anchor_time: None,
+            },
+        ];
+        for rule in [
+            "FREQ=UNKNOWN",
+            "FREQ=DAILY;COUNT=0",
+            "FREQ=MINUTELY;INTERVAL=0",
+            "DTSTART:20260101T000000Z",
+        ] {
+            invalid.push(Schedule::RRule {
+                rrule: rule.into(),
+                timezone: "UTC".into(),
+            });
+        }
+        for s in invalid {
+            assert!(validate_schedule(&s, anchor).is_err(), "{s:?}");
+            assert!(
+                upcoming_occurrences(&s, anchor, anchor, 1).is_err(),
+                "{s:?}"
+            );
+            assert!(
+                latest_occurrence_anchored(&s, anchor, anchor, Some(anchor)).is_err(),
+                "{s:?}"
+            );
+        }
+    }
 
     #[test]
     fn cron_utc_and_timezone_occurrences() {
