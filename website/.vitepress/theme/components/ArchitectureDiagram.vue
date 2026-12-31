@@ -72,7 +72,7 @@ const nodes: ArchNode[] = [
     tier: 'server',
     label: 'Scheduler & Automations',
     subtitle: 'DelayQueue · Reaper',
-    crates: 'rustflow-services, rustflow-events',
+    crates: 'rustflow-schedule, rustflow-services, rustflow-events',
     protocol: 'CancellationToken drain',
     summaryEn: 'Cron/Interval/RRule scheduler, LeaseReaperService, sliding-window Reactive triggers, and DelayQueue Proactive SLA timers with crash recovery.',
     summaryZh: 'Cron/Interval/RRule 调度器、LeaseReaperService、滑窗 Reactive 阈值规则与支持重启恢复的 DelayQueue Proactive SLA 定时器。',

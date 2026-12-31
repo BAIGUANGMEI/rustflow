@@ -1,4 +1,4 @@
-//! Pure schedule occurrence evaluation for Cron, Interval, and RFC 5545 RRule schedules.
+//! Shared, I/O-free occurrence evaluation for Cron, Interval, and RFC 5545 RRule schedules.
 
 use std::str::FromStr;
 

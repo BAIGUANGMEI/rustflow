@@ -8,6 +8,7 @@
 rustflow-core           (domain types, UUIDv7 IDs, state machine, figment config)
   ├── rustflow-proto    (Protobuf/Tonic bindings via vendored protoc + conversions)
   ├── rustflow-orchestration (pure I/O-free RulePipeline)
+  ├── rustflow-schedule (I/O-free Cron, interval and RRULE evaluation)
   ├── rustflow-storage  (dyn-compatible Repository traits: SQLite WAL + PostgreSQL)
   │     └── rustflow-services (Cron/Interval/RRule scheduler + LeaseReaperService)
   ├── rustflow-messaging (EventBroker: InMemory, Redis Streams, optional NATS JetStream)

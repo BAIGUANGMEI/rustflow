@@ -129,6 +129,7 @@ rustflow/
     ├── rustflow-proto/         # Tonic/Prost 绑定（内置 vendored protoc）与无损互转
     ├── rustflow-storage/       # 15 个仓储 trait + SQLite WAL / PostgreSQL 双实现
     ├── rustflow-orchestration/ # 纯内存 RulePipeline + proptest 属性测试 + criterion 基准
+    ├── rustflow-schedule/      # Cron、固定间隔和 RRULE 的解析与触发时间计算
     ├── rustflow-services/      # Cron/Interval/RRule 调度器 + LeaseReaperService
     ├── rustflow-messaging/     # InMemory / Redis Streams / 可选 NATS JetStream 总线
     ├── rustflow-events/        # EventIngestor、HTTP/HTTPS ActionExecutor、AutomationEngine

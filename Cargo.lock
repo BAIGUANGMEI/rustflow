@@ -2738,6 +2738,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustflow-schedule"
+version = "0.2.3"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "croner",
+ "rrule",
+ "rustflow-core",
+]
+
+[[package]]
 name = "rustflow-sdk-core"
 version = "0.2.3"
 dependencies = [
@@ -2805,11 +2816,9 @@ name = "rustflow-services"
 version = "0.2.3"
 dependencies = [
  "chrono",
- "chrono-tz",
  "criterion",
- "croner",
- "rrule",
  "rustflow-core",
+ "rustflow-schedule",
  "rustflow-storage",
  "serde_json",
  "tokio",

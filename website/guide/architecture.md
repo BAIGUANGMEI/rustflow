@@ -16,6 +16,7 @@ rustflow/
     ├── rustflow-proto/         # Tonic/Prost bindings (vendored protoc) + conversions
     ├── rustflow-storage/       # Repository traits + SQLite WAL & PostgreSQL backends
     ├── rustflow-orchestration/ # Pure RulePipeline + proptest invariants + criterion bench
+    ├── rustflow-schedule/      # Cron, interval and RRULE parsing and occurrence calculation
     ├── rustflow-services/      # Cron/Interval/RRule scheduler + LeaseReaperService
     ├── rustflow-messaging/     # InMemory / Redis Streams / optional NATS JetStream broker
     ├── rustflow-events/        # EventIngestor, HTTP/HTTPS ActionExecutor, AutomationEngine
