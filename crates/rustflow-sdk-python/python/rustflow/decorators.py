@@ -40,6 +40,7 @@ from .context import (
     _pending_task_meta,
 )
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
+from .pull import _validate_deployment_step
 from .results import LocalResultStore, ResultStore, default_result_store
 from .runner import (
     FlowCall, attach_logging_bridge, coerce_flow_parameters, parameter_json_default,
@@ -322,6 +323,8 @@ def _infer_entrypoint(
 ) -> tuple[Optional[str], Optional[str]]:
     if pull_steps is not None:
         _validate_specs("pull_steps", pull_steps)
+        for index, step in enumerate(pull_steps):
+            _validate_deployment_step(step, index)
     unwrapped = inspect.unwrap(fn)
     qualname = getattr(unwrapped, "__qualname__", "")
     if not qualname or "<locals>" in qualname:

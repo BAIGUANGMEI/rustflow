@@ -52,6 +52,67 @@ def _with_limits(
     return step
 
 
+def _validate_deployment_step(step: dict[str, Any], index: int) -> None:
+    """Check the persisted form without resolving a host or loading credentials."""
+    location = f"pull_steps[{index}]"
+    kind = step["kind"]
+
+    def text(field: str, required: bool = False) -> str:
+        value = step.get(field)
+        if value is None and not required:
+            return ""
+        if not isinstance(value, str) or (required and not value.strip()):
+            expected = "a non-empty string" if required else "a string or null"
+            raise RustflowError(f"{location}.{field} must be {expected}")
+        return value.strip()
+
+    if kind in ("set_working_directory", "git_clone"):
+        for field in ("max_bytes", "max_files"):
+            if step.get(field) is not None:
+                raise RustflowError(f"{location}.{field} only applies to HTTP and S3 downloads")
+    text("directory", required=kind == "set_working_directory")
+    if kind == "set_working_directory":
+        return
+    text("credentials_block")
+    if kind == "git_clone":
+        text("repository", required=True)
+        text("branch")
+        text("commit")
+        return
+    if kind == "s3_pull":
+        bucket = text("bucket")
+        block = text("s3_bucket_block")
+        if not bucket and not block:
+            raise RustflowError(f"{location} requires bucket or s3_bucket_block")
+        if not isinstance(step.get("prefix", ""), str):
+            raise RustflowError(f"{location}.prefix must be a string")
+    elif kind == "http_archive":
+        url = text("url", required=True)
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            valid = (
+                parsed.scheme in ("http", "https")
+                and bool(parsed.hostname)
+                and not any(ch.isspace() for ch in parsed.netloc)
+                and parsed.port != 0
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise RustflowError(f"{location}.url requires an HTTP(S) URL with a host")
+        if step.get("allow_private_network", False) is not False:
+            raise RustflowError(
+                f"{location}.allow_private_network is local-only. "
+                "Private network access must be configured by the worker operator."
+            )
+    else:
+        raise RustflowError(f"{location}.kind is not a supported pull step")
+    try:
+        _download_limits(step)
+    except RustflowError as exc:
+        raise RustflowError(f"{location}.{exc}") from exc
+
+
 def git_clone_step(
     repository: str,
     *,
