@@ -10,18 +10,16 @@ import io
 import json
 import logging
 import os
-import socket
 import subprocess
 import tarfile
-import tempfile
 import threading
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from rustflow_test_support import http_json as _http_json
 from rustflow import (
     RustflowError,
     execute_entrypoint,
@@ -36,83 +34,6 @@ from rustflow.decorators import _resolve_futures, _try_hydrate_cache
 from rustflow.pull import _run_git, _safe_extract_tar, execute_pull_steps
 from rustflow.results import LocalResultStore
 from rustflow.runner import RustflowLogHandler, _coerce_value, attach_logging_bridge
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-def _http_json(method: str, url: str, body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=5) as resp:
-        return resp.status, json.loads(resp.read().decode("utf-8"))
-
-
-def _cli_bin() -> str:
-    env_bin = os.environ.get("RUSTFLOW_CLI_BIN")
-    if env_bin and Path(env_bin).exists():
-        return env_bin
-    repo_root = Path(__file__).resolve().parents[3]
-    candidate = repo_root / "target" / "debug" / ("rustflow.exe" if os.name == "nt" else "rustflow")
-    if not candidate.exists():
-        pytest.fail(f"rustflow CLI binary not found at {candidate}; run `cargo build -p rustflow-cli`")
-    return str(candidate)
-
-
-@pytest.fixture()
-def rustflow_server():
-    port = _free_port()
-    api_url = f"http://127.0.0.1:{port}"
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = Path(tmp) / "py_audit.db"
-        cfg_path = Path(tmp) / "rustflow.toml"
-        escaped_db = str(db_path).replace("\\", "/")
-        cfg_path.write_text(
-            f"""
-[server]
-host = "127.0.0.1"
-port = {port}
-
-[storage]
-backend = "sqlite"
-path = "{escaped_db}"
-max_read_connections = 4
-busy_timeout_ms = 5000
-
-[observability]
-log_level = "error"
-log_format = "json"
-""",
-            encoding="utf-8",
-        )
-        proc = subprocess.Popen(
-            [_cli_bin(), "server", "start", "--config", str(cfg_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        try:
-            deadline = time.time() + 10.0
-            while time.time() < deadline:
-                try:
-                    status, payload = _http_json("GET", f"{api_url}/readyz")
-                    if status == 200 and payload.get("status") == "ready":
-                        break
-                except Exception:
-                    time.sleep(0.1)
-            else:
-                out, err = proc.communicate(timeout=2)
-                pytest.fail(f"server failed to become ready: stdout={out!r} stderr={err!r}")
-            yield api_url
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
 
 
 def test_git_clone_rejects_option_and_ext_injection_and_redacts_base64(tmp_path: Path) -> None:

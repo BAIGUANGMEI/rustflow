@@ -5,102 +5,23 @@ from __future__ import annotations
 import enum
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Literal, Optional
+
+import pytest
+
+from rustflow import CachedResult, flow, get_run_logger, task
+from rustflow_test_support import cli_bin as _cli_bin, http_json as _http_json
 
 
 class _M6Priority(enum.Enum):
     LOW = "low"
     HIGH = "high"
-
-import pytest
-
-from rustflow import CachedResult, flow, get_run_logger, task
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-def _http_json(method: str, url: str, body: dict | None = None) -> tuple[int, dict]:
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=5) as resp:
-        return resp.status, json.loads(resp.read().decode("utf-8"))
-
-
-def _cli_bin() -> str:
-    env_bin = os.environ.get("RUSTFLOW_CLI_BIN")
-    if env_bin and Path(env_bin).exists():
-        return env_bin
-    repo_root = Path(__file__).resolve().parents[3]
-    candidate = repo_root / "target" / "debug" / ("rustflow.exe" if os.name == "nt" else "rustflow")
-    if not candidate.exists():
-        pytest.fail(f"rustflow CLI binary not found at {candidate}; run `cargo build -p rustflow-cli`")
-    return str(candidate)
-
-
-@pytest.fixture()
-def rustflow_server():
-    port = _free_port()
-    api_url = f"http://127.0.0.1:{port}"
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = Path(tmp) / "py_e2e.db"
-        cfg_path = Path(tmp) / "rustflow.toml"
-        escaped_db = str(db_path).replace("\\", "/")
-        cfg_path.write_text(
-            f"""
-[server]
-host = "127.0.0.1"
-port = {port}
-
-[storage]
-backend = "sqlite"
-path = "{escaped_db}"
-max_read_connections = 4
-busy_timeout_ms = 5000
-
-[observability]
-log_level = "error"
-log_format = "json"
-""",
-            encoding="utf-8",
-        )
-        proc = subprocess.Popen(
-            [_cli_bin(), "server", "start", "--config", str(cfg_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        try:
-            deadline = time.time() + 10.0
-            while time.time() < deadline:
-                try:
-                    status, payload = _http_json("GET", f"{api_url}/readyz")
-                    if status == 200 and payload.get("status") == "ready":
-                        break
-                except Exception:
-                    time.sleep(0.1)
-            else:
-                out, err = proc.communicate(timeout=2)
-                pytest.fail(f"server failed to become ready: stdout={out!r} stderr={err!r}")
-
-            yield api_url
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
 
 
 def test_python_flow_retry_cache_and_logs(rustflow_server: str) -> None:
