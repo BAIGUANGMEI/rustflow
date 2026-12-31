@@ -29,7 +29,7 @@ cargo test --workspace --all-features
 ### Live Infrastructure Tests
 
 ```bash
-# PostgreSQL 17 conformance (10 scenarios)
+# PostgreSQL 17 conformance
 RUSTFLOW_TEST_POSTGRES_URL=postgres://rustflow:rustflow@127.0.0.1:5432/rustflow_test \
   cargo test -p rustflow-storage --test conformance postgres_conformance -- --ignored --nocapture
 
@@ -44,6 +44,13 @@ RUSTFLOW_TEST_NATS_URL=nats://127.0.0.1:4222 \
 # Docker driver
 cargo test -p rustflow-worker --test docker_driver -- --ignored --nocapture
 ```
+
+## Releasing a version
+
+1. Update the workspace version, Python SDK manifests, workbench version and both Cargo lockfiles plus the npm lockfile. Refresh the installation examples and both languages of the changelog. Keep benchmark results labeled with the versions actually measured.
+2. Run `python scripts/check_release.py --tag vX.Y.Z --notes target/release-notes.md` with the intended tag. Review the generated notes and the diff. Run the checks above and the Web UI, website and Python SDK tests from CI.
+3. Push the complete batch of commits to `main`. After CI passes, create an annotated `vX.Y.Z` tag at that exact revision and push only that tag.
+4. The Release workflow checks the tag against the manifests, checks all three CLI archives and Python wheels with their SHA-256 files, and publishes the corresponding section of `CHANGELOG.md`. To repeat those checks locally, put only the downloaded release files in one directory and pass it to `scripts/check_release.py` with `--artifacts`.
 
 ## License
 
