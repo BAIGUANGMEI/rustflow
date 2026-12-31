@@ -1,6 +1,8 @@
 """Run in the isolated interpreter created by smoke_release.py."""
 
 import json
+import os
+import py_compile
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
@@ -131,13 +133,50 @@ def main() -> None:
         if not saved["paused"] or saved["version"] != dep["version"] or saved["schedule"] != dep["schedule"]:
             raise SystemExit("invalid schedule activation overwrote an existing deployment")
 
+    if version >= (0, 2, 5):
+        owner = request("work-pools", {
+            "name": "ops+batch", "pool_type": "docker", "paused": True,
+            "base_job_template": {"image": "operator:1"},
+        }, "work_pool")
+        resolved = request("work-pools", {
+            "name": "ops+batch", "pool_type": "process", "if_not_exists": True,
+        }, "work_pool")
+        if resolved != owner or request("work-pools?name=ops%2Bbatch", field="work_pools") != [owner]:
+            raise SystemExit("pool lookup or conditional registration changed operator settings")
+        queues = f"work-pools/{owner['id']}/queues"
+        queue = request(queues, {
+            "name": "batch", "paused": True, "priority": 7, "concurrency_limit": 2,
+        }, "work_queue")
+        routed = served.deploy(
+            "routed", work_pool="ops+batch", work_queue=" batch ", entrypoint=settings["entrypoint"],
+        )
+        if (routed["work_queue_id"] != queue["id"]
+                or request(queues, field="work_queues") != [queue]):
+            raise SystemExit("deploying a flow reset queue settings")
+        try:
+            request(f"deployments/{routed['id']}/run", {"parameters": []})
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+        else:
+            raise SystemExit("an invalid run was scheduled")
+
     # Two deployments use identical module names. A long-lived interpreter
     # must load the current directory's code and bind positional parameters.
     cwd, paths = Path.cwd(), sys.path[:]
     for label in ("north", "south"):
         root = cwd / label
         root.mkdir()
-        (root / "rf_support.py").write_text(f"LABEL = {label!r}\n", encoding="utf-8")
+        helper = root / "rf_support.py"
+        if version >= (0, 2, 5):
+            # Deliberately install an outdated cache with a matching size and timestamp.
+            stamp = 1_711_134_000
+            helper.write_text("LABEL = 'stale'\n", encoding="utf-8")
+            os.utime(helper, (stamp, stamp))
+            py_compile.compile(str(helper), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        helper.write_text(f"LABEL = {label!r}\n", encoding="utf-8")
+        if version >= (0, 2, 5):
+            os.utime(helper, (stamp, stamp))
         (root / "jobs.py").write_text(
             "from rustflow import flow, get_flow_context\n"
             "class Jobs:\n"
