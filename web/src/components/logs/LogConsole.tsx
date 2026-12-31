@@ -174,7 +174,7 @@ export function LogConsole({
               value={searchValue}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={t('logs.searchPlaceholder')}
-              className="rf-input h-7 min-h-7 w-48 py-0 text-[11.5px]"
+              className="rf-input h-[28px] min-h-[28px] w-48 py-0 text-[11.5px]"
             />
           )}
         </div>

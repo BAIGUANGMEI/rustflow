@@ -279,7 +279,7 @@ export function AccessView() {
           </h2>
           <div className="flex items-center gap-2">
             <input
-              className="rf-input h-7 w-40 py-0 font-mono-code text-[11.5px]"
+              className="rf-input h-[28px] min-h-[28px] w-40 py-0 font-mono-code text-[11.5px]"
               value={auditActor}
               onChange={(e) => setAuditActor(e.target.value)}
               placeholder={t('col.actor')}

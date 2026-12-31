@@ -241,8 +241,11 @@ export function SwitchToggle({
   tone?: 'accent' | 'ok' | 'warn';
 }) {
   const isDisabled = disabled || loading;
-  const trackSize = size === 'sm' ? 'h-4 w-7' : 'h-5 w-9';
-  const thumbSize = size === 'sm' ? 'h-3 w-3 data-[state=checked]:translate-x-[12px]' : 'h-3.5 w-3.5 data-[state=checked]:translate-x-[18px]';
+  const trackSize = size === 'sm' ? 'h-[16px] w-[28px] p-[2px]' : 'h-[20px] w-[36px] p-[2px]';
+  const thumbSize =
+    size === 'sm'
+      ? 'h-[10px] w-[10px] data-[state=checked]:translate-x-[12px]'
+      : 'h-[14px] w-[14px] data-[state=checked]:translate-x-[16px]';
 
   return (
     <Switch.Root
@@ -255,7 +258,7 @@ export function SwitchToggle({
       className={`relative inline-flex shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-3)] transition-colors hover:border-[var(--text-muted)] focus-visible:outline-none focus-visible:shadow-[0_0_0_2px_var(--surface),0_0_0_4px_var(--accent-ring)] disabled:cursor-not-allowed disabled:opacity-45 ${trackSize} ${SWITCH_TONE_CLASSES[tone]} ${loading ? 'rf-pulse' : ''}`}
     >
       <Switch.Thumb
-        className={`pointer-events-none block translate-x-0.5 rounded-full bg-white shadow-sm transition-transform duration-150 ${thumbSize}`}
+        className={`pointer-events-none block translate-x-0 rounded-full bg-white shadow-sm transition-transform duration-150 ${thumbSize}`}
       />
     </Switch.Root>
   );
@@ -278,7 +281,7 @@ export function SegmentedControl<T extends string>({
   ariaLabel?: string;
   className?: string;
 }) {
-  const itemHeight = size === 'sm' ? 'h-7 px-2.5 text-[12px]' : 'h-[22px] px-2 text-[11px]';
+  const itemHeight = size === 'sm' ? 'h-[26px] px-2.5 text-[12px]' : 'h-[22px] px-2 text-[11px]';
 
   return (
     <div

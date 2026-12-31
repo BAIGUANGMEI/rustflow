@@ -92,12 +92,12 @@ export function GlobalLogsView() {
           }}
         >
           <input
-            className="rf-input h-8 w-52 py-0 font-mono-code text-[11.5px]"
+            className="rf-input h-[32px] w-52 py-0 font-mono-code text-[11.5px]"
             value={runId}
             onChange={(e) => setRunId(e.target.value)}
             placeholder={t('logs.runIdPlaceholder')}
           />
-          <button type="submit" className="rf-btn rf-btn-primary rf-btn-sm h-8">
+          <button type="submit" className="rf-btn rf-btn-primary">
             <Search className="h-3.5 w-3.5" />
             <span>{t('btn.query')}</span>
           </button>

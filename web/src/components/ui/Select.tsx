@@ -25,9 +25,9 @@ export interface SelectProps {
 const EMPTY_SENTINEL = '__rf_empty__';
 
 const SIZE_CLASSES: Record<'xs' | 'sm' | 'md', string> = {
-  xs: 'h-6 px-2 text-[11px] rounded-[6px]',
-  sm: 'h-7 px-2.5 text-[12px] rounded-[7px]',
-  md: 'h-8 px-2.5 text-[12.5px] rounded-[8px]',
+  xs: 'h-[24px] px-2 text-[11px] rounded-[6px]',
+  sm: 'h-[28px] px-2.5 text-[12px] rounded-[7px]',
+  md: 'h-[32px] px-2.5 text-[12.5px] rounded-[8px]',
 };
 
 export function Select({

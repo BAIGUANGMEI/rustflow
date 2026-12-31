@@ -66,13 +66,13 @@ export function EventsView() {
           />
 
           <input
-            className="rf-input h-8 w-52 py-0 font-mono-code text-[11.5px]"
+            className="rf-input h-[32px] w-52 py-0 font-mono-code text-[11.5px]"
             value={prefix}
             onChange={(e) => setPrefix(e.target.value)}
             placeholder={t('events.prefixPlaceholder')}
           />
           <input
-            className="rf-input h-8 w-40 py-0 font-mono-code text-[11.5px]"
+            className="rf-input h-[32px] w-40 py-0 font-mono-code text-[11.5px]"
             value={kind}
             onChange={(e) => setKind(e.target.value)}
             placeholder={t('events.kindPlaceholder')}
@@ -80,7 +80,7 @@ export function EventsView() {
           {mode === 'history' && (
             <button
               type="button"
-              className="rf-btn rf-btn-primary rf-btn-sm h-8"
+              className="rf-btn rf-btn-primary"
               onClick={() => setAppliedHistory({ prefix, kind })}
             >
               <Search className="h-3.5 w-3.5" />
@@ -94,7 +94,7 @@ export function EventsView() {
             <>
               <button
                 type="button"
-                className="rf-btn rf-btn-ghost rf-btn-sm h-8"
+                className="rf-btn rf-btn-ghost"
                 onClick={toggleEventsPaused}
               >
                 {eventsPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
@@ -113,7 +113,7 @@ export function EventsView() {
           )}
           <button
             type="button"
-            className="rf-btn rf-btn-ghost rf-btn-sm h-8"
+            className="rf-btn rf-btn-ghost"
             onClick={() => setWebhookModalOpen(true)}
           >
             <Webhook className="h-3.5 w-3.5 text-[var(--accent)]" />

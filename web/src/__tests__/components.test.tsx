@@ -754,6 +754,14 @@ describe('WebUI interactive components', () => {
     const busySwitch = screen.getByRole('switch', { name: 'Loading switch' });
     expect(busySwitch).toHaveAttribute('aria-busy', 'true');
     expect(busySwitch).toBeDisabled();
+    expect(busySwitch.className).toContain('h-[20px]');
+    expect(busySwitch.className).toContain('w-[36px]');
+    expect(busySwitch.className).toContain('p-[2px]');
+    const busyThumb = busySwitch.firstElementChild as HTMLElement;
+    expect(busyThumb.className).toContain('h-[14px]');
+    expect(busyThumb.className).toContain('w-[14px]');
+    expect(busyThumb.className).toContain('data-[state=checked]:translate-x-[16px]');
+    expect(busyThumb.className).not.toContain('translate-x-0.5');
     fireEvent.click(busySwitch);
     expect(onToggle).not.toHaveBeenCalled();
 

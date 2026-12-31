@@ -295,7 +295,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
-              className="flex h-8 w-44 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)] sm:w-56"
+              className="flex h-[32px] w-44 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)] sm:w-56"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
               <span className="flex-1 truncate text-left">{t('topbar.search')}</span>

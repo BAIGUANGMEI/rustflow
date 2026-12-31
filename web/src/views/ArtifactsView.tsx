@@ -87,13 +87,13 @@ export function ArtifactsView() {
 
         <div className="flex flex-wrap items-center gap-2">
           <input
-            className="rf-input h-8 w-40 py-0 text-[12px]"
+            className="rf-input h-[28px] min-h-[28px] w-40 py-0 text-[12px]"
             value={keyFilter}
             onChange={(e) => setKeyFilter(e.target.value)}
             placeholder={t('artifacts.keyFilter')}
           />
           <input
-            className="rf-input h-8 w-48 py-0 font-mono-code text-[11.5px]"
+            className="rf-input h-[28px] min-h-[28px] w-48 py-0 font-mono-code text-[11.5px]"
             value={runIdFilter}
             onChange={(e) => setRunIdFilter(e.target.value)}
             placeholder={t('artifacts.runIdFilter')}
