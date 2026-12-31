@@ -55,6 +55,8 @@ if __name__ == "__main__":
     print(pipeline())
 ```
 
+部署参数遵循 Python 函数签名。对于 `def pipeline(label: str | None)`，调用方必须传入 `label`，可以传 JSON `null`。如果允许省略该参数，请写成 `label: str | None = None`。已有部署需要重新调用 `.deploy()` 或重启 `.serve()` 来刷新参数定义。
+
 ## 异步 Flow、`.submit()` 与 `.map()`
 
 同时支持同步与 `async def` `@flow` / `@task`，内置 `TaskFuture`（`.submit()` / `.map()`）并发执行、子流谱系（`root_flow_run_id` / `parent_task_run_id`）及跨线程 `ContextVar` 传播。

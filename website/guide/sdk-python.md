@@ -57,6 +57,8 @@ if __name__ == "__main__":
     print(pipeline())
 ```
 
+The deployment schema follows the Python signature. With `def pipeline(label: str | None)`, callers must pass a label, which can be JSON `null`. Use `label: str | None = None` to allow omission. Run `.deploy()` or restart `.serve()` to refresh the schema on existing deployments.
+
 ## Async Flows, `.submit()` & `.map()`
 
 `rustflow` supports both synchronous and `async def` `@flow` / `@task` functions, plus concurrent submission via `TaskFuture` (`.submit()` / `.map()`), nested subflow lineage (`root_flow_run_id` / `parent_task_run_id`), and `ContextVar` propagation across worker threads.

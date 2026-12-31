@@ -47,3 +47,25 @@ def test_decorators_keep_positional_names():
 
     assert callable(named.submit)
     assert callable(sample.deploy)
+
+
+def test_nullable_parameters_are_required_unless_the_signature_has_a_default(rustflow_server):
+    from rustflow_test_support import http_json
+    from urllib.error import HTTPError
+
+    @flow(name="nullable", api_url=rustflow_server)
+    def sample(label: str | None, optional: int | None = None):
+        return label, optional
+
+    schema = sample.parameter_schema
+    assert schema["required"] == ["label"]
+    assert {"type": "null"} in schema["properties"]["label"]["anyOf"]
+    dep = sample.deploy("nullable-deployment", work_pool="nullable-pool", entrypoint="flows.py:sample")
+    url = f"{rustflow_server}/api/v1/deployments/{dep['id']}/run"
+    with pytest.raises(HTTPError) as exc:
+        http_json("POST", url, {"parameters": {}})
+    assert exc.value.code == 400
+    for value in (None, "explicit"):
+        status, resp = http_json("POST", url, {"parameters": {"label": value}})
+        assert status == 201
+        assert resp["flow_run"]["parameters"]["label"] == value

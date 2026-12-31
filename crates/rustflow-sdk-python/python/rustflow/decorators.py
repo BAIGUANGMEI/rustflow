@@ -178,16 +178,10 @@ def build_parameter_schema(fn: Callable[..., Any]) -> dict[str, Any]:
             if ann is not inspect.Parameter.empty
             else {}
         )
-        allows_null = (
-            prop.get("type") == "null"
-            or any(
-                isinstance(v, dict) and v.get("type") == "null"
-                for v in prop.get("anyOf", [])
-            )
-        )
+        # Nullable annotations allow an explicit None. Only a default lets
+        # callers omit the argument when the worker invokes the function.
         if param.default is inspect.Parameter.empty:
-            if not allows_null:
-                required.append(param_name)
+            required.append(param_name)
         else:
             if isinstance(param.default, (str, int, float, bool, list, dict)) or param.default is None:
                 prop["default"] = param.default
