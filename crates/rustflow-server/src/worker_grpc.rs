@@ -1,12 +1,13 @@
 //! `WorkerService` Tonic gRPC server implementation (Hybrid Push+Pull dispatch).
 
+use std::collections::{HashMap, hash_map::Entry};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustflow_core::{
-    ApplyFlowRunState, Event, EventId, FlowRun, FlowRunId, RegisterWorker, RunState, StateType,
-    WorkerId, now_utc,
+    ApplyFlowRunState, DeploymentId, Event, EventId, FlowRun, FlowRunId, RegisterWorker, RunState,
+    StateType, WorkerId, now_utc,
 };
 use rustflow_events::EventIngestor;
 use rustflow_proto::convert::datetime_to_proto;
@@ -116,9 +117,36 @@ impl WorkerGrpcService {
             .map_err(map_err_to_status)?;
 
         let mut assignments = Vec::with_capacity(runs.len());
+        let mut last_error = None;
+        // Keep metadata only for this batch, including failed reads. A later poll
+        // must see a repaired deployment and any changes to the entrypoint.
+        let mut sources = HashMap::new();
         for run in runs {
-            assignments
-                .push(build_work_assignment(self.storage.as_ref(), run, &template_json).await);
+            let source = if let Some(id) = run.deployment_id {
+                let result = match sources.entry(id) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        entry.insert(AssignmentSource::load(self.storage.as_ref(), id).await)
+                    }
+                };
+                match result {
+                    Ok(source) => source.clone(),
+                    Err(status) => {
+                        requeue_undelivered(self.storage.as_ref(), run, SOURCE_UNAVAILABLE).await;
+                        last_error = Some(status.clone());
+                        continue;
+                    }
+                }
+            } else {
+                AssignmentSource::default()
+            };
+            assignments.push(source.assign(run, &template_json));
+        }
+        // Returning an RPC error discards the entire batch, including any valid claims.
+        if assignments.is_empty()
+            && let Some(status) = last_error
+        {
+            return Err(status);
         }
 
         Ok(Response::new(v1::PollWorkResponse { assignments }))
@@ -170,33 +198,61 @@ where
     parse_id(trimmed, field).map(Some)
 }
 
-async fn build_work_assignment(
-    storage: &dyn StorageBackend,
-    run: FlowRun,
-    template_json: &str,
-) -> v1::WorkAssignment {
-    let (entrypoint, working_dir, pull_steps_json) = if let Some(dep_id) = run.deployment_id {
-        match storage.deployments().get_deployment(dep_id).await {
-            Ok(dep) => {
-                let pull_json = (!dep.pull_steps.is_empty())
-                    .then(|| serde_json::to_string(&dep.pull_steps).ok())
-                    .flatten();
-                (dep.entrypoint, dep.working_dir, pull_json)
-            }
-            Err(_) => (None, None, None),
+#[derive(Clone, Default)]
+struct AssignmentSource {
+    entrypoint: Option<String>,
+    working_dir: Option<String>,
+    pull_steps_json: Option<String>,
+}
+
+impl AssignmentSource {
+    async fn load(storage: &dyn StorageBackend, id: DeploymentId) -> Result<Self, Status> {
+        let dep = storage.deployments().get_deployment(id).await.map_err(|err| {
+            tracing::warn!(deployment_id = %id, error = %err, "could not load assignment source");
+            Status::unavailable(format!("could not prepare deployment {id}"))
+        })?;
+        let pull_steps_json = (!dep.pull_steps.is_empty())
+            .then(|| serde_json::to_string(&dep.pull_steps))
+            .transpose()
+            .map_err(|_| Status::internal("could not encode deployment pull steps"))?;
+        Ok(Self {
+            entrypoint: dep.entrypoint,
+            working_dir: dep.working_dir,
+            pull_steps_json,
+        })
+    }
+
+    fn assign(self, run: FlowRun, template_json: &str) -> v1::WorkAssignment {
+        v1::WorkAssignment {
+            flow_run: Some(flow_run_to_proto(run)),
+            job_template_json: template_json.to_string(),
+            assigned_at: Some(datetime_to_proto(now_utc())),
+            entrypoint: self.entrypoint,
+            working_dir: self.working_dir,
+            pull_steps_json: self.pull_steps_json,
         }
-    } else {
-        (None, None, None)
-    };
-    v1::WorkAssignment {
-        flow_run: Some(flow_run_to_proto(run)),
-        job_template_json: template_json.to_string(),
-        assigned_at: Some(datetime_to_proto(now_utc())),
-        entrypoint,
-        working_dir,
-        pull_steps_json,
     }
 }
+
+async fn requeue_undelivered(storage: &dyn StorageBackend, run: FlowRun, reason: &'static str) {
+    // A concurrent cancellation or a newer claim must win over this failed delivery.
+    if let Err(err) = storage
+        .flow_runs()
+        .apply_flow_run_state(ApplyFlowRunState {
+            flow_run_id: run.id,
+            expected_version: run.version,
+            state: RunState::scheduled(run.scheduled_start_time)
+                .with_details(run.state_details)
+                .with_message(reason),
+            reason: Some(reason.to_string()),
+        })
+        .await
+    {
+        tracing::warn!(flow_run_id = %run.id, error = %err, "could not requeue undelivered run");
+    }
+}
+
+const SOURCE_UNAVAILABLE: &str = "requeued: deployment could not be prepared for delivery";
 
 #[tonic::async_trait]
 impl WorkerService for WorkerGrpcService {
@@ -376,38 +432,38 @@ impl WorkerService for WorkerGrpcService {
                     {
                         Ok(mut runs) if !runs.is_empty() => {
                             let run = runs.remove(0);
-                            let run_id = run.id;
-                            let run_version = run.version;
-                            let run_scheduled = run.scheduled_start_time;
-                            let run_details = run.state_details.clone();
                             if !tx.is_closed() && !shutdown.is_cancelled() {
-                                let template_json = serde_json::to_string(&pool.base_job_template)
-                                    .unwrap_or_else(|_| "{}".to_string());
-                                let assignment =
-                                    build_work_assignment(storage.as_ref(), run, &template_json)
+                                let source = match run.deployment_id {
+                                    Some(id) => AssignmentSource::load(storage.as_ref(), id).await,
+                                    None => Ok(AssignmentSource::default()),
+                                };
+                                let source = match source {
+                                    Ok(source) => source,
+                                    Err(status) => {
+                                        requeue_undelivered(
+                                            storage.as_ref(),
+                                            run,
+                                            SOURCE_UNAVAILABLE,
+                                        )
                                         .await;
+                                        permit.send(Err(status));
+                                        break;
+                                    }
+                                };
                                 if !tx.is_closed() && !shutdown.is_cancelled() {
-                                    permit.send(Ok(assignment));
+                                    let template_json =
+                                        serde_json::to_string(&pool.base_job_template)
+                                            .unwrap_or_else(|_| "{}".to_string());
+                                    permit.send(Ok(source.assign(run, &template_json)));
                                     continue;
                                 }
                             }
-                            // The stream closed either before or during assignment preparation.
-                            let _ = storage
-                                .flow_runs()
-                                .apply_flow_run_state(ApplyFlowRunState {
-                                    flow_run_id: run_id,
-                                    expected_version: run_version,
-                                    state: RunState::scheduled(run_scheduled)
-                                        .with_details(run_details)
-                                        .with_message(
-                                            "requeued: worker stream closed before delivery",
-                                        ),
-                                    reason: Some(
-                                        "requeued: worker stream closed before delivery"
-                                            .to_string(),
-                                    ),
-                                })
-                                .await;
+                            requeue_undelivered(
+                                storage.as_ref(),
+                                run,
+                                "requeued: worker stream closed before delivery",
+                            )
+                            .await;
                             work_hub.notify_pool(pool_id);
                             break;
                         }
