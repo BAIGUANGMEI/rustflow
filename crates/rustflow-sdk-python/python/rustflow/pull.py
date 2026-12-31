@@ -54,6 +54,28 @@ def _with_limits(
     return step
 
 
+def _parse_archive_url(url: str, field: str) -> urllib.parse.SplitResult:
+    # Signed URLs can contain temporary credentials. Do not echo them in runner logs.
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if (
+            parsed.scheme in ("http", "https")
+            and parsed.hostname
+            and not any(ch.isspace() for ch in parsed.netloc)
+            and parsed.port != 0
+        ):
+            return parsed
+    except ValueError:
+        pass
+    raise RustflowError(f"{field} requires an HTTP(S) URL with a host and valid port")
+
+
+def _private_network_option(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise RustflowError("allow_private_network must be a boolean")
+    return value
+
+
 def _validate_deployment_step(step: dict[str, Any], index: int) -> None:
     """Check the persisted form without resolving a host or loading credentials."""
     location = f"pull_steps[{index}]"
@@ -89,19 +111,7 @@ def _validate_deployment_step(step: dict[str, Any], index: int) -> None:
         if not isinstance(step.get("prefix", ""), str):
             raise RustflowError(f"{location}.prefix must be a string")
     elif kind == "http_archive":
-        url = text("url", required=True)
-        try:
-            parsed = urllib.parse.urlsplit(url)
-            valid = (
-                parsed.scheme in ("http", "https")
-                and bool(parsed.hostname)
-                and not any(ch.isspace() for ch in parsed.netloc)
-                and parsed.port != 0
-            )
-        except ValueError:
-            valid = False
-        if not valid:
-            raise RustflowError(f"{location}.url requires an HTTP(S) URL with a host")
+        _parse_archive_url(text("url", required=True), f"{location}.url")
         if step.get("allow_private_network", False) is not False:
             raise RustflowError(
                 f"{location}.allow_private_network is local-only. "
@@ -171,7 +181,7 @@ def http_archive_step(
         step["credentials_block"] = credentials_block
     if directory:
         step["directory"] = directory
-    if allow_private_network:
+    if _private_network_option(allow_private_network):
         step["allow_private_network"] = True
     return _with_limits(step, max_bytes, max_files)
 
@@ -234,12 +244,9 @@ def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool
 
 
 def _validate_pull_url(url: str, *, allow_private: bool) -> Optional[str]:
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme.lower() not in ("http", "https"):
-        raise RustflowError(f"http_archive requires http/https URL, got {url!r}")
+    parsed = _parse_archive_url(url, "http_archive url")
     host = parsed.hostname
-    if not host:
-        raise RustflowError(f"http_archive URL missing host: {url!r}")
+    assert host is not None
     if allow_private:
         return None
     bare = host.strip("[]")
@@ -589,7 +596,7 @@ def _exec_http_archive(
 ) -> Path:
     max_download_bytes, max_files = _download_limits(step)
     url = str(step.get("url") or "").strip()
-    allow_private = bool(step.get("allow_private_network")) or (
+    allow_private = _private_network_option(step.get("allow_private_network", False)) or (
         os.environ.get("RUSTFLOW_ALLOW_PRIVATE_PULL") == "1"
     )
     _validate_pull_url(url, allow_private=allow_private)
@@ -599,7 +606,6 @@ def _exec_http_archive(
     dest = _resolve_within(root, directory) if directory else cwd
     dest.mkdir(parents=True, exist_ok=True)
 
-    secret: Optional[str] = None
     req = urllib.request.Request(url, method="GET")
     if creds_block:
         secret = _load_secret_value(str(creds_block), api_url, api_key, workspace=workspace)
@@ -623,10 +629,10 @@ def _exec_http_archive(
                     f"http_archive download exceeds maximum size ({max_download_bytes} bytes)",
                 )
         except urllib.error.HTTPError as exc:
-            msg = f"HTTP {exc.code} fetching archive {url}"
-            if secret:
-                msg = msg.replace(secret, "***")
-            raise RustflowError(msg) from exc
+            exc.close()
+            raise RustflowError(f"HTTP {exc.code} fetching archive") from None
+        except (urllib.error.URLError, http.client.InvalidURL) as exc:
+            raise RustflowError(f"http_archive request failed ({type(exc).__name__})") from None
 
         _extract_archive(archive, url, dest, max_files=max_files)
     return dest

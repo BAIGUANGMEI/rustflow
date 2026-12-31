@@ -330,6 +330,54 @@ def test_extraction_budget_cannot_truncate_an_existing_file(tmp_path, format):
     assert old.read_bytes() == payload
 
 
+@pytest.mark.parametrize("value", ["false", "0", 1, [], None])
+def test_private_download_opt_in_requires_a_boolean(value, tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid private-network options must fail before URL checks")
+
+    monkeypatch.setattr("rustflow.pull._validate_pull_url", forbidden)
+    url = "https://example.org/download"
+    with pytest.raises(RustflowError, match="allow_private_network"):
+        http_archive_step(url, allow_private_network=value)
+    with pytest.raises(RustflowError, match="allow_private_network"):
+        execute_pull_steps(
+            [{"kind": "http_archive", "url": url, "allow_private_network": value}], base_dir=tmp_path
+        )
+
+
+def test_download_errors_close_response_and_omit_temporary_url(tmp_path, monkeypatch):
+    import traceback
+    import urllib.error
+
+    url = "https://example.org/temporary-link.zip?code=query-placeholder"
+    error_body = io.BytesIO(b"server response")
+    error = urllib.error.HTTPError(url, 403, "reason-placeholder", {}, error_body)
+
+    class Opener:
+        def open(self, *args, **kwargs):
+            raise error
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *args: Opener())
+    with pytest.raises(RustflowError, match="HTTP 403") as caught:
+        execute_pull_steps([http_archive_step(url, allow_private_network=True)], base_dir=tmp_path)
+    rendered = "".join(traceback.format_exception(caught.value))
+    assert "query-placeholder" not in rendered
+    assert "reason-placeholder" not in rendered
+    assert error_body.closed
+
+
+@pytest.mark.parametrize("url", [
+    "https:///src?code=query-placeholder",
+    "https://[bad/src?code=query-placeholder",
+    "https://example.org:bad/src?code=query-placeholder",
+    "file:///code?code=query-placeholder",
+])
+def test_invalid_archive_addresses_do_not_echo_parameters(tmp_path, url):
+    with pytest.raises(RustflowError) as caught:
+        execute_pull_steps([http_archive_step(url, allow_private_network=True)], base_dir=tmp_path)
+    assert "query-placeholder" not in str(caught.value)
+
+
 def test_bad_zip_member_cannot_replace_an_existing_file(tmp_path):
     from rustflow.pull import _safe_extract_zip
 
