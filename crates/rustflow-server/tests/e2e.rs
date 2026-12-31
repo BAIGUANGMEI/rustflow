@@ -250,6 +250,70 @@ async fn e2e_registration_and_run_inputs_reject_invalid_grpc_shapes() {
 }
 
 #[tokio::test]
+async fn e2e_idempotent_replay_does_not_enter_an_active_or_finished_rust_flow() {
+    let server = TestServer::start().await;
+    let client = server.client().await;
+    let opts = FlowOptions::new("billing", "charge").with_idempotency_key("invoice-7");
+    let executions = AtomicUsize::new(0);
+    let retry = || {
+        FlowRunner::run(&client, opts.clone(), |_| async {
+            executions.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    };
+    let first = FlowRunner::run(&client, opts.clone(), |_| async {
+        executions.fetch_add(1, Ordering::SeqCst);
+        // The first call is already running when the second one resolves the key.
+        let replay = retry().await;
+        assert_eq!(executions.load(Ordering::SeqCst), 1);
+        assert!(matches!(replay, Err(SdkError::Aborted(_))));
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(matches!(retry().await, Err(SdkError::Aborted(_))));
+    assert_eq!(executions.load(Ordering::SeqCst), 1);
+    let stored = server
+        .storage
+        .flow_runs()
+        .get_flow_run(first.flow_run_id)
+        .await
+        .unwrap();
+    assert_eq!(stored.state_type, rustflow_core::StateType::Completed);
+    assert_eq!(stored.version, 3);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn e2e_idempotent_replay_recovers_a_matching_unstarted_run() {
+    let server = TestServer::start().await;
+    let client = server.client().await;
+    let flow = client
+        .get_or_create_flow("billing", "charge")
+        .await
+        .unwrap();
+    let pending = client
+        .create_flow_run(v1::CreateFlowRunRequest {
+            flow_id: flow.id,
+            name: "charge-run".into(),
+            parameters_json: r#"{"amount": 3}"#.into(),
+            idempotency_key: Some("invoice-8".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let opts = FlowOptions::new("billing", "charge")
+        .with_idempotency_key("invoice-8")
+        .with_parameters(json!({"amount": 3}));
+    let exec = FlowRunner::run(&client, opts, |_| async { Ok(42) })
+        .await
+        .unwrap();
+    assert_eq!(exec.output, 42);
+    assert_eq!(exec.flow_run_id.to_string(), pending.id);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn e2e_retry_budget_survives_transitions_without_an_attempt_override() {
     use rustflow_core::{CreateFlowRun, CreateTaskRun, StateType, UpsertFlow};
 

@@ -51,9 +51,10 @@ impl FlowRunner {
             let parameters_json = serde_json::to_string(&opts.parameters)
                 .map_err(|err| RustflowError::Serialization(err.to_string()))?;
 
-            client
+            let keyed = opts.idempotency_key.is_some();
+            let run = client
                 .create_flow_run(v1::CreateFlowRunRequest {
-                    flow_id: flow.id,
+                    flow_id: flow.id.clone(),
                     deployment_id: None,
                     work_pool_id: None,
                     parent_task_run_id: None,
@@ -63,7 +64,15 @@ impl FlowRunner {
                     parameters_json,
                     idempotency_key: opts.idempotency_key,
                 })
-                .await?
+                .await?;
+            // An RPC retry may recover an unstarted Pending run. Once it
+            // starts, proposing Running again would execute the body twice.
+            if keyed && !can_start_keyed_run(&run, &flow.id, &opts.parameters) {
+                return Err(SdkError::Aborted(
+                    "idempotency key already belongs to a started or incompatible flow run".into(),
+                ));
+            }
+            run
         };
 
         let flow_run_id = FlowRunId::from_str(&created.id)
@@ -259,6 +268,22 @@ impl FlowRunner {
 
         final_result
     }
+}
+
+fn can_start_keyed_run(
+    run: &v1::FlowRunMessage,
+    flow_id: &str,
+    parameters: &serde_json::Value,
+) -> bool {
+    run.flow_id == flow_id
+        && run.deployment_id.is_none()
+        && run.work_pool_id.is_none()
+        && run.parent_task_run_id.is_none()
+        && run.root_flow_run_id.is_none()
+        && run.start_time.is_none()
+        && run.state.as_ref().map(v1::RunState::state_type) == Some(v1::StateType::Pending)
+        && serde_json::from_str::<serde_json::Value>(&run.parameters_json)
+            .is_ok_and(|stored| &stored == parameters)
 }
 
 fn is_cancelling_or_cancelled(run: &v1::FlowRunMessage) -> bool {

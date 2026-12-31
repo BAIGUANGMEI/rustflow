@@ -68,6 +68,9 @@ impl FlowOptions {
         self
     }
 
+    /// Reuse this key only to retry the same invocation. The runner may start
+    /// a matching pending run, but aborts if it has already started. A prior
+    /// execution's generic return value cannot be recovered from run history.
     #[must_use]
     pub fn with_idempotency_key(mut self, key: impl Into<String>) -> Self {
         self.idempotency_key = Some(key.into());
