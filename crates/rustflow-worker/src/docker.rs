@@ -171,11 +171,23 @@ impl InfraDriver for DockerDriver {
             })?;
         let container_id = created.id;
 
-        if let Err(err) = self
-            .docker
-            .start_container(&container_id, None::<StartContainerOptions>)
-            .await
-        {
+        // We need the ID returned by create to clean up. If cancelled during
+        // creation, never send start. Once sent, a stalled start can be
+        // interrupted and the same ID force-removed in either state.
+        let start = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                self.remove_container_best_effort(&container_id).await;
+                return Ok(ExecutionReport {
+                    exit_code: None,
+                    stdout_tail: String::new(),
+                    stderr_tail: "docker container cancelled during startup".to_string(),
+                    success: false,
+                });
+            }
+            result = self.docker.start_container(&container_id, None::<StartContainerOptions>) => result,
+        };
+        if let Err(err) = start {
             self.remove_container_best_effort(&container_id).await;
             return Err(RustflowError::Internal(format!(
                 "docker start_container failed: {err}"
@@ -212,7 +224,7 @@ impl InfraDriver for DockerDriver {
             // Bollard surfaces any non-zero container exit status as `DockerContainerWaitError`.
             Some(Err(bollard::errors::Error::DockerContainerWaitError { error, code })) => {
                 if !error.trim().is_empty() && stderr_tail.is_empty() {
-                    stderr_tail = error;
+                    stderr_tail = crate::output::tail_string(error.as_bytes());
                 }
                 i32::try_from(code).ok()
             }
