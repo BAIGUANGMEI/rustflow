@@ -6,14 +6,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rustflow_core::{Result, RustflowError};
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::driver::{ExecutionReport, InfraDriver, LogLineSender, LogStream, RenderedJob};
-use crate::output::OutputCapture;
+use crate::output::{OutputCapture, with_output};
 
-const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 const BASELINE_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
@@ -100,30 +99,6 @@ async fn kill_process_tree(child: &mut tokio::process::Child) {
     let _ = child.wait().await;
 }
 
-async fn read_stream_lines<R>(
-    mut reader: R,
-    stream: LogStream,
-    log_tx: Option<LogLineSender>,
-) -> String
-where
-    R: AsyncRead + Unpin,
-{
-    let mut captured = OutputCapture::new(stream, log_tx);
-    let mut buffer = [0; 8192];
-    loop {
-        match reader.read(&mut buffer).await {
-            Ok(0) => break,
-            Ok(n) => captured.push(&buffer[..n]),
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) => {
-                tracing::warn!(?stream, error = %err, "failed reading process output");
-                break;
-            }
-        }
-    }
-    captured.finish()
-}
-
 /// Executes jobs as local child processes using `tokio::process::Command`.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct ProcessDriver;
@@ -148,6 +123,14 @@ impl InfraDriver for ProcessDriver {
         cancel: CancellationToken,
         log_tx: Option<LogLineSender>,
     ) -> Result<ExecutionReport> {
+        if cancel.is_cancelled() {
+            return Ok(ExecutionReport {
+                exit_code: None,
+                stdout_tail: String::new(),
+                stderr_tail: "process cancelled before start".to_string(),
+                success: false,
+            });
+        }
         let Some((program, args)) = job.command.split_first() else {
             return Err(RustflowError::InvalidInput(
                 "cannot execute job with empty command".to_string(),
@@ -177,64 +160,41 @@ impl InfraDriver for ProcessDriver {
             RustflowError::Internal(format!("failed to spawn process `{program}`: {err}"))
         })?;
 
-        let stdout_task = child.stdout.take().map(|stdout| {
-            tokio::spawn(read_stream_lines(stdout, LogStream::Stdout, log_tx.clone()))
-        });
-        let stderr_task = child
-            .stderr
-            .take()
-            .map(|stderr| tokio::spawn(read_stream_lines(stderr, LogStream::Stderr, log_tx)));
-
-        let wait_res = tokio::select! {
-            () = cancel.cancelled() => {
-                kill_process_tree(&mut child).await;
-                let stdout_tail = match stdout_task {
-                    Some(mut handle) => match tokio::time::timeout(CANCEL_DRAIN_TIMEOUT, &mut handle).await {
-                        Ok(Ok(tail)) => tail,
-                        Ok(Err(_)) => String::new(),
-                        Err(_) => {
-                            handle.abort();
-                            let _ = handle.await;
-                            String::new()
-                        }
-                    },
-                    None => String::new(),
-                };
-                if let Some(mut handle) = stderr_task
-                    && tokio::time::timeout(CANCEL_DRAIN_TIMEOUT, &mut handle).await.is_err()
-                {
-                    handle.abort();
-                    let _ = handle.await;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let mut out = OutputCapture::new(LogStream::Stdout, log_tx.clone());
+        let mut err = OutputCapture::new(LogStream::Stderr, log_tx);
+        let wait = async {
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    kill_process_tree(&mut child).await;
+                    Ok(None)
                 }
-                return Ok(ExecutionReport {
-                    exit_code: None,
-                    stdout_tail,
-                    stderr_tail: "process cancelled".to_string(),
-                    success: false,
-                });
-            }
-            res = child.wait() => {
-                res.map_err(|err| {
+                res = child.wait() => res.map(Some).map_err(|err| {
                     RustflowError::Internal(format!("failed awaiting process `{program}`: {err}"))
-                })?
+                }),
             }
         };
-
-        let stdout_tail = match stdout_task {
-            Some(handle) => handle.await.unwrap_or_default(),
-            None => String::new(),
+        let read = async {
+            tokio::join!(out.read(stdout), err.read(stderr));
         };
-        let stderr_tail = match stderr_task {
-            Some(handle) => handle.await.unwrap_or_default(),
-            None => String::new(),
-        };
-
-        Ok(ExecutionReport {
-            exit_code: wait_res.code(),
-            stdout_tail,
-            stderr_tail,
-            success: wait_res.success(),
-        })
+        let status = with_output(wait, read, OUTPUT_DRAIN_TIMEOUT).await;
+        let stdout_tail = out.finish();
+        let stderr_tail = err.finish();
+        match status? {
+            Some(exit) => Ok(ExecutionReport {
+                exit_code: exit.code(),
+                stdout_tail,
+                stderr_tail,
+                success: exit.success(),
+            }),
+            None => Ok(ExecutionReport {
+                exit_code: None,
+                stdout_tail,
+                stderr_tail: "process cancelled".to_string(),
+                success: false,
+            }),
+        }
     }
 }
 
@@ -245,6 +205,65 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+
+    fn job(command: Vec<String>) -> RenderedJob {
+        RenderedJob {
+            command,
+            working_dir: None,
+            env: HashMap::new(),
+            image: None,
+            network_mode: None,
+            namespace: None,
+            service_account: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn already_cancelled_process_does_not_attempt_to_spawn() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let job = job(vec!["missing-rustflow-no-executable".to_string()]);
+        let report = ProcessDriver.execute(job, cancel).await.unwrap();
+        assert_eq!(report.exit_code, None);
+        assert!(!report.success);
+        assert!(report.stderr_tail.contains("cancelled"));
+    }
+
+    #[tokio::test]
+    async fn parent_exit_does_not_wait_for_inherited_pipes_or_lose_partial_lines() {
+        let command = if cfg!(windows) {
+            vec![
+                "powershell".to_string(),
+                "-NoProfile".to_string(),
+                "-Command".to_string(),
+                "Start-Process -NoNewWindow powershell -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 5'; [Console]::Out.Write('last-out'); [Console]::Error.Write('last-err'); exit 7".to_string(),
+            ]
+        } else {
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "sleep 5 & printf last-out; printf last-err >&2; exit 7".to_string(),
+            ]
+        };
+        let (tx, mut rx) = mpsc::channel(8);
+        let report = tokio::time::timeout(
+            Duration::from_secs(3),
+            ProcessDriver.execute_with_logs(job(command), CancellationToken::new(), Some(tx)),
+        )
+        .await
+        .expect("inherited pipes must not block completion")
+        .unwrap();
+        assert_eq!(report.exit_code, Some(7));
+        assert_eq!(report.stdout_tail, "last-out");
+        assert_eq!(report.stderr_tail, "last-err");
+        assert!(rx.is_closed());
+        let mut lines = Vec::new();
+        while let Ok(entry) = rx.try_recv() {
+            lines.push(entry.line);
+        }
+        lines.sort();
+        assert_eq!(lines, ["last-err", "last-out"]);
+    }
 
     fn emit_lines_command() -> Vec<String> {
         if cfg!(windows) {
@@ -267,15 +286,7 @@ mod tests {
     #[tokio::test]
     async fn process_driver_streams_live_lines_and_captures_tail_on_failure() {
         let (tx, mut rx) = mpsc::channel(64);
-        let job = RenderedJob {
-            command: emit_lines_command(),
-            working_dir: None,
-            env: HashMap::new(),
-            image: None,
-            network_mode: None,
-            namespace: None,
-            service_account: None,
-        };
+        let job = job(emit_lines_command());
         let report = ProcessDriver
             .execute_with_logs(job, CancellationToken::new(), Some(tx))
             .await
@@ -310,7 +321,9 @@ mod tests {
         let exact = "y".repeat(65_536);
         let raw = format!("start\n{long}\n{exact}\r\n\nlast");
         let (tx, mut rx) = mpsc::channel(16);
-        let tail = read_stream_lines(raw.as_bytes(), LogStream::Stdout, Some(tx)).await;
+        let mut out = OutputCapture::new(LogStream::Stdout, Some(tx));
+        out.read(raw.as_bytes()).await;
+        let tail = out.finish();
         let mut lines = Vec::new();
         while let Some(entry) = rx.recv().await {
             assert_eq!(entry.stream, LogStream::Stdout);
@@ -333,7 +346,9 @@ mod tests {
     async fn read_stream_lines_handles_invalid_utf8_without_truncating() {
         let raw: &[u8] = b"\xff\xfe\r\nafter-bad-utf8\nlast-without-newline";
         let (tx, mut rx) = mpsc::channel(64);
-        let tail = read_stream_lines(raw, LogStream::Stdout, Some(tx)).await;
+        let mut out = OutputCapture::new(LogStream::Stdout, Some(tx));
+        out.read(raw).await;
+        let tail = out.finish();
         assert!(tail.contains("after-bad-utf8"), "{tail}");
         assert!(tail.contains("last-without-newline"), "{tail}");
 
@@ -347,7 +362,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancel_aborts_reader_tasks_and_closes_log_channel() {
+    async fn cancel_stops_readers_and_closes_log_channel() {
         let command = if cfg!(windows) {
             vec![
                 "powershell".to_string(),
@@ -369,15 +384,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(120)).await;
             cancel_trigger.cancel();
         });
-        let job = RenderedJob {
-            command,
-            working_dir: None,
-            env: HashMap::new(),
-            image: None,
-            network_mode: None,
-            namespace: None,
-            service_account: None,
-        };
+        let job = job(command);
         let report = tokio::time::timeout(
             Duration::from_secs(3),
             ProcessDriver.execute_with_logs(job, cancel, Some(tx)),

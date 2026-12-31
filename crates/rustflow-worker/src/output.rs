@@ -1,5 +1,8 @@
 //! Bounded live log fragments and independent diagnostic tails.
 use std::collections::VecDeque;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::driver::{LogLine, LogLineSender, LogStream};
 
@@ -7,6 +10,25 @@ const MAX_LINE_BYTES: usize = 64 * 1024;
 const TAIL_BYTES: usize = 4_096;
 // Keep enough extra bytes to decode a character crossing the left edge.
 const RAW_TAIL_BYTES: usize = TAIL_BYTES + 3;
+
+/// Poll output together with the job so cancelling this future cannot leave
+/// readers behind. A descendant may hold the output pipe open after exit.
+pub(crate) async fn with_output<T>(
+    job: impl Future<Output = T>,
+    output: impl Future<Output = ()>,
+    drain_timeout: Duration,
+) -> T {
+    tokio::pin!(job, output);
+    tokio::select! {
+        result = &mut job => {
+            if tokio::time::timeout(drain_timeout, output).await.is_err() {
+                tracing::warn!(?drain_timeout, "output stream still open after job ended");
+            }
+            result
+        }
+        () = &mut output => job.await,
+    }
+}
 
 pub(crate) fn tail_string(bytes: &[u8]) -> String {
     let bytes = &bytes[bytes.len().saturating_sub(RAW_TAIL_BYTES)..];
@@ -31,6 +53,21 @@ impl OutputCapture {
             pending: Vec::new(),
             tail: VecDeque::new(),
             dropped: 0,
+        }
+    }
+
+    pub(crate) async fn read(&mut self, mut reader: impl AsyncRead + Unpin) {
+        let mut buffer = [0; 8192];
+        loop {
+            match reader.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(n) => self.push(&buffer[..n]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    tracing::warn!(stream = ?self.stream, error = %err, "failed reading job output");
+                    break;
+                }
+            }
         }
     }
 
