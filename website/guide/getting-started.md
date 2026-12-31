@@ -24,6 +24,12 @@ Start the server and open `http://127.0.0.1:4200/` for the zero-CDN **Orchestrat
 - **Monitor**: Overview Dashboard (time-window throughput, configurable display timezone switcher, state donut, upcoming scheduled runs, pool health with `draining`/`offline` status), Flow Runs (`Active` / `Upcoming` / `Past` phase grouping, multi-facet filters, bulk cancel, expandable Run Inspector with interactive **Task DAG**, Gantt, Follow Tail live logs, and safe GFM Markdown **Artifacts**), top-level **Artifacts Gallery**, **Global Logs**, and Event Stream.
 - **Operate**: Flows & Deployments (multi-schedules, live **Next 5 Scheduled Runs Preview**, visual **`Pull Steps`** builder), Work Pools & Queues, Concurrency, Automations (visual Trigger/Action builder + presets), **Blocks**, Variables & Secrets, and **Access & Audit** (with Open / Bearer / Basic Auth modal).
 
+### Serving the workbench behind a proxy
+
+Forward `/`, `/assets/*` and `/docs` to the same server version. The workbench loads additional scripts when you open a view, inspect a task graph or display Markdown. If a tab was open during an upgrade and a script is unavailable, save any edits before reloading that tab.
+
+Honor `Vary: Accept-Encoding` and pass through `ETag` and `If-None-Match`. The server can serve precompressed gzip files. Only the versioned `/assets/chunk-*.js` scripts are immutable. Revalidate the HTML, `app.js` and `app.css` on each visit. Keep this cache policy separate from API calls, SSE and gRPC.
+
 ![rustflow embedded Web UI Overview dashboard](/assets/webui-dashboard.png)
 
 ![rustflow Slide-Over Run Inspector with Interactive Task DAG](/assets/webui-inspector.png)

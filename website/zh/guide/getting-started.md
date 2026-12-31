@@ -24,6 +24,12 @@
 - **监控视图**：总览仪表盘（时间窗口吞吐、全局展示时区切换器、状态环形图、即将触发调度与含 `draining`/`offline` 的工作池健康度）、运行记录（`Active` / `Upcoming` / `Past` 阶段分组、多维筛选、批量取消、可加宽运行抽屉内置交互式 **Task DAG**、甘特图、Follow Tail 日志台与安全 GFM Markdown **Artifacts**）、顶层 **Artifacts 画廊**、**全局日志**与事件流。
 - **运维视图**：流程与部署（多调度、**未来 5 次触发实时预览**、可视化 **`Pull Steps`** 构建器）、工作池与队列、并发限额、自动化规则（可视化触发器/动作构建器与预设）、**Blocks**、变量与密钥，以及 **Access & Audit**（支持 Open / Bearer / Basic Auth 弹窗）。
 
+### 通过反向代理访问工作台
+
+将 `/`、`/assets/*` 和 `/docs` 转发到相同版本的服务端。打开新页面、查看任务依赖图或显示 Markdown 时，工作台会按需加载脚本。如果升级前打开的标签页提示加载失败，请先保存尚未提交的修改，再重新加载该标签页。
+
+服务端支持预压缩的 gzip 文件。请让代理遵循 `Vary: Accept-Encoding`，并透传 `ETag` 与 `If-None-Match`。只有文件名包含内容哈希的 `/assets/chunk-*.js` 可以长期缓存。每次访问时，HTML、`app.js` 和 `app.css` 都需要向服务端确认是否有更新。API、SSE 与 gRPC 应单独配置缓存策略。
+
 ![rustflow 内置 Web UI 总览仪表盘截图](/assets/webui-dashboard.png)
 
 ![rustflow 滑出式运行详情抽屉与交互式任务 DAG 拓扑截图](/assets/webui-inspector.png)
