@@ -20,6 +20,7 @@ import time
 import types
 import typing
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
@@ -466,10 +467,13 @@ def _register_deployment(
         existing_pool = None
         offset = 0
         page_limit = 200
+        # New servers resolve a unique name with an indexed lookup. Keep
+        # paging and checking the result for older servers ignoring the filter.
+        pool_filter = urllib.parse.urlencode({"name": work_pool})
         while True:
             _, pools_resp = _http_json(
                 "GET",
-                f"{endpoint}/api/v1/work-pools?limit={page_limit}&offset={offset}",
+                f"{endpoint}/api/v1/work-pools?limit={page_limit}&offset={offset}&{pool_filter}",
                 token,
                 workspace=workspace,
             )
@@ -503,15 +507,17 @@ def _register_deployment(
                     "pool_type": resolved_type,
                     "base_job_template": tpl,
                     "paused": False,
+                    "if_not_exists": True,
                 },
                 workspace=workspace,
             )
             work_pool_id = pool_resp["work_pool"]["id"]
 
         if work_queue:
+            queue_filter = urllib.parse.urlencode({"name": work_queue})
             _, queues_resp = _http_json(
                 "GET",
-                f"{endpoint}/api/v1/work-pools/{work_pool_id}/queues",
+                f"{endpoint}/api/v1/work-pools/{work_pool_id}/queues?{queue_filter}",
                 token,
                 workspace=workspace,
             )
@@ -526,7 +532,7 @@ def _register_deployment(
                     "POST",
                     f"{endpoint}/api/v1/work-pools/{work_pool_id}/queues",
                     token,
-                    body={"name": work_queue, "priority": 1, "paused": False},
+                    body={"name": work_queue, "priority": 1, "paused": False, "if_not_exists": True},
                     workspace=workspace,
                 )
                 work_queue_id = q_resp["work_queue"]["id"]
