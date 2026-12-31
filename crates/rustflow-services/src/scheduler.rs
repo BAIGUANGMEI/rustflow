@@ -7,7 +7,7 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use rustflow_core::{
-    ApplyFlowRunState, CreateFlowRun, Deployment, DeploymentId, FlowRunId,
+    ApplyFlowRunState, CreateFlowRun, Deployment, DeploymentId, FlowRun, FlowRunId,
     MAX_SCHEDULE_WINDOW_SECS, MisfirePolicy, Result, RunState, SchedulerSettings, StateType,
     WorkPoolId, now_utc, validate_parameters,
 };
@@ -133,23 +133,57 @@ impl SchedulerService {
         self
     }
 
-    async fn apply_collision_strategy(
+    /// Both the idempotency lookup and the overdue scan can find the same slot.
+    /// Use its current scheduled time, which can move when the run is retried.
+    async fn evaluate_due_run(
         &self,
         dep: &Deployment,
-        ts: DateTime<Utc>,
-        triggering_run_created_at: Option<DateTime<Utc>>,
-    ) -> Result<RunState> {
-        let plan = plan_deployment_run(
-            self.storage.flow_runs(),
-            dep,
-            Some(ScheduledTrigger {
-                scheduled_at: ts,
-                created_at: triggering_run_created_at,
-            }),
-        )
-        .await?;
-        self.cancel_superseded(plan.superseded).await;
-        Ok(plan.initial_state)
+        run: &FlowRun,
+        pools_to_notify: &mut HashSet<WorkPoolId>,
+    ) -> Result<()> {
+        if dep.concurrency_limit.is_some() {
+            let runs = self.storage.flow_runs();
+            let plan = plan_deployment_run(
+                runs,
+                dep,
+                Some(ScheduledTrigger {
+                    scheduled_at: run.scheduled_start_time.unwrap_or(run.created_at),
+                    created_at: Some(run.created_at),
+                }),
+            )
+            .await?;
+            if plan.initial_state.state_type == StateType::Cancelled {
+                if let Err(err) = runs
+                    .apply_flow_run_state(ApplyFlowRunState {
+                        flow_run_id: run.id,
+                        expected_version: run.version,
+                        state: plan.initial_state,
+                        reason: Some(
+                            "deployment concurrency limit reached (collision_strategy=cancel_new)"
+                                .to_string(),
+                        ),
+                    })
+                    .await
+                {
+                    tracing::warn!(flow_run_id = %run.id, error = %err,
+                        "failed to cancel due lookahead run under cancel_new");
+                }
+                return Ok(());
+            }
+            if !plan.superseded.is_empty() {
+                // A worker can claim this slot between the due query and the
+                // active-run snapshot. Never cancel it or others on its behalf.
+                let current = runs.get_flow_run(run.id).await?;
+                if current.version != run.version || current.state_type != StateType::Scheduled {
+                    return Ok(());
+                }
+                self.cancel_superseded(plan.superseded).await;
+            }
+        }
+        if let Some(pool_id) = run.work_pool_id {
+            pools_to_notify.insert(pool_id);
+        }
+        Ok(())
     }
 
     async fn cancel_superseded(&self, superseded: Vec<SupersededRun>) {
@@ -200,40 +234,16 @@ impl SchedulerService {
             .get_flow_run_by_idempotency_key(&idempotency_key)
             .await?
         {
-            if is_due && existing.state_type == StateType::Scheduled {
+            if is_due
+                && existing.deployment_id == Some(dep.id)
+                && existing.state_type == StateType::Scheduled
+                && existing
+                    .scheduled_start_time
+                    .is_none_or(|start| start <= now)
+            {
                 evaluated_due_ids.insert(existing.id);
-                let target_state = self
-                    .apply_collision_strategy(dep, ts, Some(existing.created_at))
+                self.evaluate_due_run(dep, &existing, pools_to_notify)
                     .await?;
-                if target_state.state_type == StateType::Cancelled {
-                    match self
-                        .storage
-                        .flow_runs()
-                        .apply_flow_run_state(ApplyFlowRunState {
-                            flow_run_id: existing.id,
-                            expected_version: existing.version,
-                            state: target_state,
-                            reason: Some(
-                                "deployment concurrency limit reached (collision_strategy=cancel_new)"
-                                    .to_string(),
-                            ),
-                        })
-                        .await
-                    {
-                        Ok(_) => return Ok(false),
-                        Err(err) => {
-                            tracing::warn!(
-                                flow_run_id = %existing.id,
-                                error = %err,
-                                "failed to cancel due lookahead run under cancel_new"
-                            );
-                            return Ok(false);
-                        }
-                    }
-                }
-                if let Some(pool_id) = existing.work_pool_id {
-                    pools_to_notify.insert(pool_id);
-                }
             }
             return Ok(false);
         }
@@ -562,41 +572,7 @@ impl SchedulerService {
             if evaluated_due_ids.contains(&run.id) {
                 continue;
             }
-            let due_ts = run.scheduled_start_time.unwrap_or(run.created_at);
-            if dep.concurrency_limit.is_some() {
-                let target_state = self
-                    .apply_collision_strategy(dep, due_ts, Some(run.created_at))
-                    .await?;
-                if target_state.state_type == StateType::Cancelled {
-                    match self
-                        .storage
-                        .flow_runs()
-                        .apply_flow_run_state(ApplyFlowRunState {
-                            flow_run_id: run.id,
-                            expected_version: run.version,
-                            state: target_state,
-                            reason: Some(
-                                "deployment concurrency limit reached (collision_strategy=cancel_new)"
-                                    .to_string(),
-                            ),
-                        })
-                        .await
-                    {
-                        Ok(_) => continue,
-                        Err(err) => {
-                            tracing::warn!(
-                                flow_run_id = %run.id,
-                                error = %err,
-                                "failed to cancel due lookahead run under cancel_new"
-                            );
-                            continue;
-                        }
-                    }
-                }
-            }
-            if let Some(pool_id) = run.work_pool_id {
-                pools_to_notify.insert(pool_id);
-            }
+            self.evaluate_due_run(dep, &run, pools_to_notify).await?;
         }
 
         Ok(runs_created)
@@ -1819,6 +1795,110 @@ mod tests {
             .unwrap();
         assert_eq!(run.state_type, StateType::Scheduled);
         assert_eq!(scheduler.tick(now).await.unwrap().runs_created, 0);
+    }
+
+    #[tokio::test]
+    async fn cancel_old_does_not_cancel_a_slot_claimed_after_the_due_query() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("ns", "due-race"))
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                concurrency_limit: Some(1),
+                collision_strategy: CollisionStrategy::CancelOld,
+                ..UpsertDeployment::new(flow.id, "due-race")
+            })
+            .await
+            .unwrap();
+        let ts = dep.created_at + Duration::minutes(1);
+        let due = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                deployment_id: Some(dep.id),
+                ..CreateFlowRun::new(flow.id, "claimed", RunState::scheduled(Some(ts)))
+            })
+            .await
+            .unwrap();
+        // The worker claims the slot after we read it, before collision planning.
+        let claimed = storage
+            .flow_runs()
+            .apply_flow_run_state(ApplyFlowRunState {
+                flow_run_id: due.id,
+                expected_version: due.version,
+                state: RunState::pending(),
+                reason: None,
+            })
+            .await
+            .unwrap();
+        let scheduler = SchedulerService::new(storage.clone(), SchedulerConfig::default());
+        scheduler
+            .evaluate_due_run(&dep, &due, &mut HashSet::new())
+            .await
+            .unwrap();
+        let current = storage.flow_runs().get_flow_run(due.id).await.unwrap();
+        assert_eq!(current.state_type, StateType::Pending);
+        assert_eq!(current.version, claimed.version);
+    }
+
+    #[tokio::test]
+    async fn a_deferred_slot_does_not_collide_until_its_new_due_time() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("ns", "deferred"))
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                concurrency_limit: Some(1),
+                collision_strategy: CollisionStrategy::CancelNew,
+                schedule: Some(Schedule::Interval {
+                    seconds: 60,
+                    anchor_time: None,
+                }),
+                misfire_policy: MisfirePolicy::Skip,
+                ..UpsertDeployment::new(flow.id, "deferred")
+            })
+            .await
+            .unwrap();
+        storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                deployment_id: Some(dep.id),
+                ..CreateFlowRun::new(flow.id, "busy", RunState::running())
+            })
+            .await
+            .unwrap();
+        let ts = dep.created_at + Duration::seconds(60);
+        let retry_at = ts + Duration::seconds(30);
+        let deferred = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                deployment_id: Some(dep.id),
+                idempotency_key: Some(format!("schedule:{}:{}", dep.id, ts.timestamp_micros())),
+                ..CreateFlowRun::new(flow.id, "retry", RunState::scheduled(Some(retry_at)))
+            })
+            .await
+            .unwrap();
+        let scheduler = SchedulerService::new(
+            storage.clone(),
+            SchedulerConfig {
+                lookahead: Duration::zero(),
+                ..SchedulerConfig::default()
+            },
+        );
+        scheduler.tick(ts).await.unwrap();
+        let current = storage.flow_runs().get_flow_run(deferred.id).await.unwrap();
+        assert_eq!(current.state_type, StateType::Scheduled);
+        assert_eq!(current.scheduled_start_time, Some(retry_at));
+        scheduler.tick(retry_at).await.unwrap();
+        let current = storage.flow_runs().get_flow_run(deferred.id).await.unwrap();
+        assert_eq!(current.state_type, StateType::Cancelled);
     }
 
     #[tokio::test]
