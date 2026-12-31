@@ -69,3 +69,49 @@ def test_s3_closes_body_on_read_failure(tmp_path: Path) -> None:
     with pytest.raises(OSError, match="interrupted"):
         execute_pull_steps([s3_pull_step(bucket="b", prefix="app")], base_dir=tmp_path, s3_client=s3)
     assert s3.bodies[0].closed
+
+
+@pytest.mark.parametrize("tokens", [[None], [""], [5], ["a", "a"], ["a", "b", "a"]])
+def test_truncated_s3_pages_must_make_progress(tmp_path: Path, tokens: list[Any]) -> None:
+    class BadListing:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def list_objects_v2(self, **kwargs: Any) -> dict[str, Any]:
+            assert self.calls < len(tokens), "retried a page with an unusable token"
+            token = tokens[self.calls]
+            self.calls += 1
+            page: dict[str, Any] = {"IsTruncated": True}
+            if token is not None:
+                page["NextContinuationToken"] = token
+            return page
+
+    client = BadListing()
+    with pytest.raises(RustflowError, match="continuation token"):
+        execute_pull_steps([s3_pull_step(bucket="b")], base_dir=tmp_path, s3_client=client)
+    assert client.calls == len(tokens)
+
+
+def test_s3_budget_spans_pages_and_skips_unrelated_prefixes(tmp_path: Path) -> None:
+    class Paged(S3):
+        def list_objects_v2(self, **kwargs: Any) -> dict[str, Any]:
+            assert kwargs["Prefix"] == "src"
+            if "ContinuationToken" not in kwargs:
+                return {
+                    "Contents": [{"Key": "src/a"}, {"Key": "src2/b"}, {"Key": "src/empty/"}],
+                    "IsTruncated": True,
+                    "NextContinuationToken": "opaque+/=",
+                }
+            assert kwargs["ContinuationToken"] == "opaque+/="
+            return {"Contents": [{"Key": "src/b"}]}
+
+    step = s3_pull_step(bucket="b", prefix="src")
+    step["max_bytes"] = 4
+    client = Paged({"src/a": b"abc", "src/b": b"d"})
+    execute_pull_steps([step], base_dir=tmp_path / "ok", s3_client=client)
+    assert (tmp_path / "ok/b").read_bytes() == b"d"
+    step["max_bytes"] = 3
+    with pytest.raises(RustflowError, match="maximum size"):
+        execute_pull_steps([step], base_dir=tmp_path / "over", s3_client=client)
+    assert not (tmp_path / "over/b").exists()
+    assert len(client.bodies) == 4 and all(body.closed for body in client.bodies)

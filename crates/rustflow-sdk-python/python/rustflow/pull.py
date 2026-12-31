@@ -631,6 +631,7 @@ def _exec_s3_pull(
     clean_prefix = prefix.lstrip("/")
     dir_prefix = clean_prefix if (not clean_prefix or clean_prefix.endswith("/")) else f"{clean_prefix}/"
     token: Optional[str] = None
+    seen_tokens: set[str] = set()
     file_count = 0
     total_bytes = 0
     while True:
@@ -638,6 +639,12 @@ def _exec_s3_pull(
         if token:
             list_kwargs["ContinuationToken"] = token
         resp = client.list_objects_v2(**list_kwargs)
+        token = None
+        if resp.get("IsTruncated"):
+            token = resp.get("NextContinuationToken")
+            if not isinstance(token, str) or not token or token in seen_tokens:
+                raise RustflowError("s3_pull listing returned a missing or repeated continuation token")
+            seen_tokens.add(token)
         for item in resp.get("Contents", []):
             key = item["Key"]
             if key.endswith("/"):
@@ -659,9 +666,8 @@ def _exec_s3_pull(
             data = _read_body_capped(obj["Body"], remaining, f"prefix {prefix!r}")
             total_bytes += len(data)
             out_path.write_bytes(data)
-        if not resp.get("IsTruncated"):
+        if token is None:
             break
-        token = resp.get("NextContinuationToken")
     return dest
 
 
