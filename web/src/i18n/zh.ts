@@ -408,7 +408,7 @@ export const zh: Record<TranslationKey, string> = {
   'vars.modalCreate': '新建变量 / 密钥',
   'vars.modalEdit': '编辑变量',
   'vars.isSecret': '标记为密钥（列表中脱敏；配置 server.secret_key 时以 AES-256-GCM 加密落盘）',
-  'vars.overwriteHint': '留空或输入新值以覆盖现有密钥',
+  'vars.overwriteHint': '留空保持不变，或输入新值以覆盖现有密钥',
 
   // Access & Audit
   'access.identity': '当前身份',

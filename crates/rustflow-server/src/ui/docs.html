@@ -701,10 +701,29 @@
         return '{\n  \n}';
       }
 
+      function resolveParam(p) {
+        if (p && typeof p.$ref === 'string') {
+          const prefix = '#/components/parameters/';
+          if (p.$ref.startsWith(prefix)) {
+            const name = p.$ref.slice(prefix.length);
+            return state.spec?.components?.parameters?.[name] || p;
+          }
+        }
+        return p;
+      }
+
+      function resolvedParams(entry) {
+        return (entry.op.parameters || []).map(resolveParam).filter(Boolean);
+      }
+
+      function escapeDoubleQuotedShell(s) {
+        return String(s ?? '').replace(/([\\"`$])/g, '\\$1');
+      }
+
       function buildUrlFromInputs(entry) {
         let path = entry.path;
         const query = new URLSearchParams();
-        const params = entry.op.parameters || [];
+        const params = resolvedParams(entry);
         for (const p of params) {
           const el = document.querySelector(`[data-param-in="${p.in}"][data-param-name="${p.name}"]`);
           const val = el ? el.value.trim() : '';
@@ -718,23 +737,34 @@
         return qs ? `${path}?${qs}` : path;
       }
 
+      function collectHeaderParams(entry) {
+        const out = [];
+        for (const p of resolvedParams(entry)) {
+          if (p.in !== 'header') continue;
+          const el = document.querySelector(`[data-param-in="header"][data-param-name="${p.name}"]`);
+          const val = el ? el.value.trim() : '';
+          if (val !== '') out.push([p.name, val]);
+        }
+        return out;
+      }
+
       function updateCurl(entry) {
         const pre = $('#curlPreview');
         if (!pre) return;
         const relUrl = buildUrlFromInputs(entry);
         const fullUrl = `${location.origin}${relUrl}`;
-        const lines = [`curl -i -X ${entry.method} "${fullUrl}"`];
+        const lines = [`curl -i -X ${entry.method} "${escapeDoubleQuotedShell(fullUrl)}"`];
         const authHeaders = buildDocsAuthHeaders(state.auth);
         const bodyEl = $('#reqBodyInput');
         const hasBody = Boolean(bodyEl && bodyEl.value.trim());
-        const headerPairs = Object.entries(authHeaders);
+        const headerPairs = [...Object.entries(authHeaders), ...collectHeaderParams(entry)];
         if (hasBody) headerPairs.push(['Content-Type', 'application/json']);
         if (headerPairs.length > 0 || hasBody) {
           lines[0] += ' \\';
         }
         headerPairs.forEach(([k, v], idx) => {
           const isLast = !hasBody && idx === headerPairs.length - 1;
-          lines.push(`  -H "${k}: ${v}"${isLast ? '' : ' \\'}`);
+          lines.push(`  -H "${escapeDoubleQuotedShell(k)}: ${escapeDoubleQuotedShell(v)}"${isLast ? '' : ' \\'}`);
         });
         if (hasBody) {
           const single = bodyEl.value.trim().replace(/'/g, "'\\''");
@@ -784,7 +814,7 @@
         state.selectedKey = entry.key;
         $('#topbarSummary').textContent = `${entry.method} ${entry.path} — ${entry.op.summary || ''}`;
 
-        const params = entry.op.parameters || [];
+        const params = resolvedParams(entry);
         const hasBody = Boolean(entry.op.requestBody?.content?.['application/json']);
         const defaultBody = extractBodyExample(entry.op);
         const respCodes = Object.entries(entry.op.responses || {});
@@ -910,7 +940,11 @@
         }
         const url = buildUrlFromInputs(entry);
         const bodyEl = $('#reqBodyInput');
-        const opts = { method: entry.method, headers: buildDocsAuthHeaders(state.auth) };
+        const headers = buildDocsAuthHeaders(state.auth);
+        for (const [k, v] of collectHeaderParams(entry)) {
+          headers[k] = v;
+        }
+        const opts = { method: entry.method, headers };
         if (bodyEl && bodyEl.value.trim()) {
           try {
             JSON.parse(bodyEl.value);

@@ -114,7 +114,10 @@ describe('VirtualControlPlane', () => {
 
     const stats = cp.handleHttpRequest('GET', '/api/v1/stats')
     expect(stats.status).toBe(200)
-    expect((stats.body as { messaging_broker: string }).messaging_broker).toBe('in_memory')
+    expect(stats.body).toMatchObject({
+      messaging_broker: 'in_memory',
+      metrics: { flow_runs_created: 2 },
+    })
 
     const completedRuns = cp.handleHttpRequest('GET', '/api/v1/flow-runs?state_type=completed')
     expect(completedRuns.status).toBe(200)

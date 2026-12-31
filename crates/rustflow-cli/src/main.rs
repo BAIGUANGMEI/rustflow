@@ -43,6 +43,7 @@ role = "all" # "all" | "api" | "background"
 # role = "admin"
 # workspace = "default"
 # secret_key = "replace-with-master-encryption-key"
+# Per-slug HMAC-SHA256 secrets (`X-Rustflow-Webhook-Signature: sha256=<hex>`, alias `X-Rustflow-Signature-256`, or `X-Rustflow-Webhook-Token`):
 # [server.webhook_secrets]
 # deploy-trigger = "replace-with-webhook-secret"
 # allow_unauthenticated_webhooks = false

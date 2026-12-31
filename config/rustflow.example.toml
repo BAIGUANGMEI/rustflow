@@ -32,7 +32,8 @@ role = "all" # "all" | "api" | "background"
 # workspace = "default"
 # Master key for AES-256-GCM encryption of secret Variables and Block secret_fields:
 # secret_key = "replace-with-master-encryption-key"
-# Per-slug HMAC-SHA256 secrets for POST /webhooks/{slug} (`X-Rustflow-Signature-256: sha256=<hex>`):
+# Per-slug HMAC-SHA256 secrets for POST /webhooks/{slug}
+# (`X-Rustflow-Webhook-Signature: sha256=<hex>`, alias `X-Rustflow-Signature-256`, or `X-Rustflow-Webhook-Token`):
 # [server.webhook_secrets]
 # deploy-trigger = "replace-with-webhook-secret"
 # Allow unauthenticated requests to POST /webhooks/{slug} when auth is enabled (default: false):

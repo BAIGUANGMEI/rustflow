@@ -48,9 +48,9 @@ A shared `CancellationToken` drains SSE, `SubscribeEvents`, `StreamWork`, `Subsc
 | JSON | `TEXT` | Native `JSONB` |
 | Dynamic Filters | `sea-query` parameterized SQL + literal `LIKE ... ESCAPE '\'` | `sea-query` parameterized SQL + literal `LIKE ... ESCAPE '\'` |
 
-An identical 17-scenario conformance suite (`crates/rustflow-storage/tests/conformance.rs`) covering all 15 repository traits executes against SQLite `:memory:`, SQLite file WAL, and PostgreSQL 17.
+An identical 18-scenario conformance suite (`crates/rustflow-storage/tests/conformance.rs`) covering all 15 repository traits executes against SQLite `:memory:`, SQLite file WAL, and PostgreSQL 17.
 
-Through **M11 (`0010` migrations)**, both SQLite and PostgreSQL added `task_runs.upstream_task_run_ids(_json)` for DAG lineage, `artifacts`, `block_types`, `blocks`, `workspaces` (seeded with `default`), `api_keys` (SHA-256 hashed), `audit_logs`, `LogRepo::query_logs` (escaped `LIKE`), `AutomationRepo::delete_automation`, deployment `entrypoint`/`working_dir`/`pull_steps`/misfire policies, worker session tracking, and `automation_buckets.last_event_id` deduplication.
+Through **M11 (`0011` migrations)**, both SQLite and PostgreSQL added `task_runs.upstream_task_run_ids(_json)` for DAG lineage, `artifacts`, `block_types`, `blocks`, `workspaces` (seeded with `default`), `api_keys` (SHA-256 hashed), `audit_logs`, `LogRepo::query_logs` (escaped `LIKE`), `AutomationRepo::delete_automation`, deployment `entrypoint`/`working_dir`/`pull_steps`/misfire policies, worker session tracking, and `automation_event_dedup` (plus `automation_buckets.last_event_id`) event deduplication.
 
 ## Pure Orchestration Rule Pipeline
 

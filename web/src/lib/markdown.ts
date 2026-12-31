@@ -6,7 +6,7 @@ marked.setOptions({
   breaks: true,
 });
 
-const SAFE_URL_RE = /^(?:https?:\/\/|mailto:|\/|#)/i;
+const SAFE_URL_RE = /^(?:https?:\/\/|mailto:|\/(?!\/)|#)/i;
 
 /**
  * Renders GFM Markdown safely using marked + DOMPurify.

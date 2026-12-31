@@ -1256,9 +1256,16 @@ onUnmounted(() => {
               <span class="rf-mono strong">{{ art.data.progress }}%</span>
             </div>
             <div v-else-if="art.kind === 'link'">
-              <a :href="String(art.data.link)" target="_blank" rel="noopener" class="jump-link rf-mono">
+              <a
+                v-if="/^https?:\/\//i.test(String(art.data.link ?? '').trim())"
+                :href="String(art.data.link).trim()"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="jump-link rf-mono"
+              >
                 {{ art.data.link_text || art.data.link }} ↗
               </a>
+              <span v-else class="rf-mono muted">{{ art.data.link_text || art.data.link }}</span>
             </div>
             <pre v-else class="log-console rf-mono" style="min-height: auto">{{ JSON.stringify(art.data, null, 2) }}</pre>
           </article>

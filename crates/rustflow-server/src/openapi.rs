@@ -226,6 +226,63 @@ fn build_openapi_spec() -> Value {
         }),
     ];
 
+    let global_logs_params = vec![
+        json!({
+            "name": "flow_run_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter logs belonging to a specific flow run UUID.",
+            "schema": { "type": "string", "format": "uuid" }
+        }),
+        json!({
+            "name": "task_run_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter logs belonging to a specific task run UUID.",
+            "schema": { "type": "string", "format": "uuid" }
+        }),
+        json!({
+            "name": "level",
+            "in": "query",
+            "required": false,
+            "description": "Filter logs by level (e.g. DEBUG, INFO, WARN, ERROR).",
+            "schema": { "type": "string" }
+        }),
+        json!({
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive substring search across log messages.",
+            "schema": { "type": "string" }
+        }),
+        json!({
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Include logs at or after this RFC 3339 timestamp.",
+            "schema": { "type": "string", "format": "date-time" }
+        }),
+        json!({
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "description": "Include logs at or before this RFC 3339 timestamp.",
+            "schema": { "type": "string", "format": "date-time" }
+        }),
+        json!({
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "default": 200 }
+        }),
+        json!({
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0, "default": 0 }
+        }),
+    ];
+
     let concurrency_list_params = vec![
         json!({
             "name": "limit",
@@ -247,6 +304,7 @@ fn build_openapi_spec() -> Value {
         flow_runs_params,
         events_params,
         logs_params,
+        global_logs_params,
         concurrency_list_params,
         &std_errors,
     );
@@ -320,6 +378,7 @@ fn build_paths(
     flow_runs_params: Vec<Value>,
     events_params: Vec<Value>,
     logs_params: Vec<Value>,
+    global_logs_params: Vec<Value>,
     concurrency_list_params: Vec<Value>,
     std_errors: &Value,
 ) -> Value {
@@ -1003,7 +1062,7 @@ fn build_paths(
                 "operationId": "queryLogs",
                 "tags": ["Logs"],
                 "summary": "Search logs across flow/task runs",
-                "parameters": logs_params.clone(),
+                "parameters": global_logs_params,
                 "responses": ok_any.clone(),
             },
             "post": {
@@ -1016,9 +1075,9 @@ fn build_paths(
                             {
                                 "type": "object",
                                 "required": ["logs"],
-                                "properties": { "logs": { "type": "array", "items": schema_ref("LogEntry") } }
+                                "properties": { "logs": { "type": "array", "items": schema_ref("IngestLogItem") } }
                             },
-                            schema_ref("LogEntry")
+                            schema_ref("IngestLogItem")
                         ]
                     }),
                     json!({
@@ -1743,6 +1802,27 @@ fn build_paths(
                         "required": true,
                         "description": "Webhook endpoint identifier.",
                         "schema": { "type": "string", "minLength": 1 }
+                    },
+                    {
+                        "name": "X-Rustflow-Webhook-Signature",
+                        "in": "header",
+                        "required": false,
+                        "description": "Primary HMAC-SHA256 signature header (`sha256=<hex>`) when `[server.webhook_secrets]` is configured for this slug.",
+                        "schema": { "type": "string" }
+                    },
+                    {
+                        "name": "X-Rustflow-Signature-256",
+                        "in": "header",
+                        "required": false,
+                        "description": "Alias for `X-Rustflow-Webhook-Signature` (`sha256=<hex>`).",
+                        "schema": { "type": "string" }
+                    },
+                    {
+                        "name": "X-Rustflow-Webhook-Token",
+                        "in": "header",
+                        "required": false,
+                        "description": "Legacy shared-secret token header accepted when `[server.webhook_secrets]` is configured for this slug.",
+                        "schema": { "type": "string" }
                     }
                 ],
                 "requestBody": {
@@ -1937,6 +2017,21 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "message": { "type": "string" },
                 "logger_name": { "type": "string" },
                 "timestamp": { "type": "string", "format": "date-time" }
+            }
+        }),
+    );
+    map.insert(
+        "IngestLogItem".to_string(),
+        json!({
+            "type": "object",
+            "required": ["message"],
+            "properties": {
+                "flow_run_id": { "type": ["string", "null"], "format": "uuid" },
+                "task_run_id": { "type": ["string", "null"], "format": "uuid" },
+                "level": { "type": "string", "default": "INFO" },
+                "message": { "type": "string" },
+                "logger_name": { "type": "string", "default": "http" },
+                "timestamp": { "type": ["string", "null"], "format": "date-time" }
             }
         }),
     );
@@ -2529,6 +2624,17 @@ mod tests {
                             params.iter().any(|p| p["in"] == "path" && p["name"] == *ph),
                             "{method} {path} missing `in: path` parameter for `{{{ph}}}`"
                         );
+                    }
+                }
+                if let Some(params) = op["parameters"].as_array() {
+                    for p in params {
+                        if p["in"] == "path" {
+                            let pname = p["name"].as_str().unwrap_or("");
+                            assert!(
+                                path_placeholders.contains(&pname),
+                                "{method} {path} declares extraneous `in: path` parameter `{pname}` absent from template"
+                            );
+                        }
                     }
                 }
             }

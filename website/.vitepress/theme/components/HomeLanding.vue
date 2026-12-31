@@ -113,8 +113,8 @@ const features = computed(() => [
     badge: 'Dual Storage',
     title: isZh.value ? 'SQLite WAL / PostgreSQL 17' : 'Dual Storage Engines',
     desc: isZh.value
-      ? '本地采用单写池 + 并发只读池物理分离的 SQLite WAL；生产零改代码切换 PostgreSQL 17 与 FOR UPDATE SKIP LOCKED，15 个仓储 trait 共享 17 场景一致性套件。'
-      : 'SQLite WAL (physical single-writer + read-only pool split) locally, or PostgreSQL 17 (FOR UPDATE SKIP LOCKED) in production—15 repository traits verified by a 17-scenario suite.',
+      ? '本地采用单写池 + 并发只读池物理分离的 SQLite WAL；生产零改代码切换 PostgreSQL 17 与 FOR UPDATE SKIP LOCKED，15 个仓储 trait 共享 18 场景一致性套件。'
+      : 'SQLite WAL (physical single-writer + read-only pool split) locally, or PostgreSQL 17 (FOR UPDATE SKIP LOCKED) in production—15 repository traits verified by an 18-scenario suite.',
   },
   {
     badge: 'Zero I/O',
@@ -150,7 +150,7 @@ const quickSteps = computed(() => [
   {
     num: '01',
     title: isZh.value ? '初始化并启动控制面' : 'Init & Start Control Plane',
-    cmd: 'rustflow init-config && rustflow db migrate && rustflow server start',
+    cmd: 'rustflow init-config --output rustflow.toml && rustflow db migrate && rustflow server start',
     desc: isZh.value
       ? '几秒内拉起 SQLite WAL 数据库、调度器、gRPC 服务与内嵌 Web 控制台（默认 127.0.0.1:4200）。'
       : 'Brings up SQLite WAL, scheduler, gRPC server, and embedded Web UI on 127.0.0.1:4200 in seconds.',

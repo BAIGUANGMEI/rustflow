@@ -9,7 +9,7 @@ export interface StreamSseOptions {
   signal: AbortSignal;
   onOpen?: () => void;
   onMessage: (frame: SseFrame) => void;
-  onError?: (err: unknown, fatal: boolean) => void;
+  onError?: (err: unknown, fatal: boolean, status?: number) => void;
 }
 
 const BACKOFF_MS = [1000, 2000, 5000];
@@ -94,7 +94,7 @@ export async function streamSse(url: string, options: StreamSseOptions): Promise
       if (signal.aborted) return;
 
       if (resp.status === 401 || resp.status === 403) {
-        onError?.(new Error(`SSE auth rejected (${resp.status})`), true);
+        onError?.(new Error(`SSE auth rejected (${resp.status})`), true, resp.status);
         return;
       }
 
@@ -130,6 +130,7 @@ export async function streamSse(url: string, options: StreamSseOptions): Promise
           onMessage(frame);
         }
       }
+      onError?.(new Error('SSE stream closed'), false);
     } catch (err) {
       if (signal.aborted) return;
       onError?.(err, false);

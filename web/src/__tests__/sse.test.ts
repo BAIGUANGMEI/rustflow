@@ -85,7 +85,48 @@ describe('streamSse', () => {
     });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledWith(expect.any(Error), true);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), true, 401);
+    fetchSpy.mockRestore();
+  });
+
+  it('passes 403 status on fatal rejection and reports non-fatal error on clean EOF', async () => {
+    const c403 = new AbortController();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+    const onError403 = vi.fn();
+
+    await streamSse('/api/v1/events/stream', {
+      signal: c403.signal,
+      onMessage: () => {},
+      onError: onError403,
+    });
+    expect(onError403).toHaveBeenCalledWith(expect.any(Error), true, 403);
+
+    const cEof = new AbortController();
+    const eofStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"ok":true}\n\n'));
+        controller.close();
+      },
+    });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(eofStream, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    );
+    const onErrorEof = vi.fn(() => {
+      cEof.abort();
+    });
+    const received: string[] = [];
+    await streamSse('/api/v1/events/stream', {
+      signal: cEof.signal,
+      onMessage: (f) => received.push(f.data),
+      onError: onErrorEof,
+    });
+    expect(received).toEqual(['{"ok":true}']);
+    expect(onErrorEof).toHaveBeenCalledWith(expect.any(Error), false);
     fetchSpy.mockRestore();
   });
 

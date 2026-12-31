@@ -176,25 +176,35 @@ export function DeploymentsView() {
       setPreviewErr('');
       return;
     }
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       setPreviewLoading(true);
       try {
         const res = await api.previewSchedules(valid, 5);
+        if (cancelled) return;
         setPreviewOcc(res.occurrences || []);
         setPreviewErr('');
       } catch (err) {
+        if (cancelled) return;
         setPreviewOcc([]);
         setPreviewErr((err as Error).message);
       } finally {
-        setPreviewLoading(false);
+        if (!cancelled) setPreviewLoading(false);
       }
     }, 400);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [dSchedules, depModalOpen]);
 
   const saveDepMut = useMutation({
     mutationFn: async () => {
-      const parameters = JSON.parse(dParamsRaw || '{}') as Record<string, unknown>;
+      const parsedParams = JSON.parse(dParamsRaw || '{}') as unknown;
+      if (!parsedParams || typeof parsedParams !== 'object' || Array.isArray(parsedParams)) {
+        throw new Error('Parameters must be a JSON object');
+      }
+      const parameters = parsedParams as Record<string, unknown>;
       for (const s of dSchedules) {
         if (s.kind === 'interval' && s.value.trim() !== '') {
           const secs = Number(s.value);
@@ -313,7 +323,11 @@ export function DeploymentsView() {
 
   const backfillMut = useMutation({
     mutationFn: async () => {
-      const parameters = JSON.parse(bfParams || '{}') as Record<string, unknown>;
+      const parsedParams = JSON.parse(bfParams || '{}') as unknown;
+      if (!parsedParams || typeof parsedParams !== 'object' || Array.isArray(parsedParams)) {
+        throw new Error('Backfill parameters must be a JSON object');
+      }
+      const parameters = parsedParams as Record<string, unknown>;
       return api.backfillDeployment(backfillDep!.id, {
         start_time: bfStart.trim(),
         end_time: bfEnd.trim(),
@@ -331,7 +345,11 @@ export function DeploymentsView() {
 
   const saveFlowMut = useMutation({
     mutationFn: async () => {
-      const labels = JSON.parse(fLabels || '{}') as Record<string, unknown>;
+      const parsedLabels = JSON.parse(fLabels || '{}') as unknown;
+      if (!parsedLabels || typeof parsedLabels !== 'object' || Array.isArray(parsedLabels)) {
+        throw new Error('Flow labels must be a JSON object');
+      }
+      const labels = parsedLabels as Record<string, unknown>;
       return api.upsertFlow({ namespace: fNs.trim(), name: fName.trim(), labels });
     },
     onSuccess: () => {

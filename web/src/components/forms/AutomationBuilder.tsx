@@ -72,6 +72,97 @@ function defaultAction(kind: ActionSpec['kind'], deployments: Deployment[]): Act
   return { kind: 'log_alert', level: 'warn', message: 'Automation triggered' };
 }
 
+const VALID_TRIGGER_KINDS = new Set(['reactive', 'proactive']);
+const VALID_ACTION_KINDS = new Set([
+  'log_alert',
+  'webhook',
+  'trigger_deployment',
+  'cancel_flow_run',
+]);
+
+function WebhookHeadersEditor({
+  headers,
+  onChange,
+  addLabel,
+}: {
+  headers: Record<string, string>;
+  onChange: (next: Record<string, string>) => void;
+  addLabel: string;
+}) {
+  const [rows, setRows] = useState<Array<[string, string]>>(() => Object.entries(headers));
+  const lastSerializedRef = useRef<string>(JSON.stringify(headers));
+
+  useEffect(() => {
+    const incoming = JSON.stringify(headers);
+    if (incoming !== lastSerializedRef.current) {
+      lastSerializedRef.current = incoming;
+      setRows(Object.entries(headers));
+    }
+  }, [headers]);
+
+  const commitRows = (nextRows: Array<[string, string]>) => {
+    setRows(nextRows);
+    const nextObj: Record<string, string> = {};
+    for (const [k, v] of nextRows) {
+      const trimmed = k.trim();
+      if (trimmed) nextObj[trimmed] = v;
+    }
+    lastSerializedRef.current = JSON.stringify(nextObj);
+    onChange(nextObj);
+  };
+
+  return (
+    <div className="flex flex-col gap-1">
+      {rows.map(([hk, hv], hIdx) => (
+        <div key={hIdx} className="flex gap-1.5">
+          <input
+            className="rf-input font-mono-code"
+            value={hk}
+            placeholder="Header"
+            onChange={(e) => {
+              const nextRows = rows.map((row, idx): [string, string] =>
+                idx === hIdx ? [e.target.value, row[1]] : row
+              );
+              commitRows(nextRows);
+            }}
+          />
+          <input
+            className="rf-input font-mono-code"
+            value={hv}
+            placeholder="Value"
+            onChange={(e) => {
+              const nextRows = rows.map((row, idx): [string, string] =>
+                idx === hIdx ? [row[0], e.target.value] : row
+              );
+              commitRows(nextRows);
+            }}
+          />
+          <button
+            type="button"
+            className="rf-btn rf-btn-ghost rf-btn-xs"
+            onClick={() => commitRows(rows.filter((_, idx) => idx !== hIdx))}
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        className="rf-btn rf-btn-ghost rf-btn-xs self-start"
+        onClick={() => {
+          const existing = new Set(rows.map(([k]) => k));
+          let n = 1;
+          while (existing.has(`X-Custom-${n}`)) n += 1;
+          commitRows([...rows, [`X-Custom-${n}`, '']]);
+        }}
+      >
+        <Plus className="h-3 w-3" />
+        <span>{addLabel}</span>
+      </button>
+    </div>
+  );
+}
+
 export function AutomationBuilder({
   trigger,
   actions,
@@ -141,16 +232,36 @@ export function AutomationBuilder({
     setRawTrigger(nextTrig);
     setRawActions(nextActs);
     try {
-      const tp = JSON.parse(nextTrig) as TriggerSpec;
-      const ap = JSON.parse(nextActs) as ActionSpec[];
-      if (!tp || typeof tp !== 'object' || !Array.isArray(ap)) {
-        setJsonErr(t('label.invalidJson'));
+      const tp = JSON.parse(nextTrig) as unknown;
+      const ap = JSON.parse(nextActs) as unknown;
+      if (
+        !tp ||
+        typeof tp !== 'object' ||
+        Array.isArray(tp) ||
+        !VALID_TRIGGER_KINDS.has(String((tp as Record<string, unknown>).kind))
+      ) {
+        setJsonErr('Trigger must be a JSON object with kind "reactive" or "proactive"');
+        return;
+      }
+      if (
+        !Array.isArray(ap) ||
+        ap.some(
+          (a) =>
+            !a ||
+            typeof a !== 'object' ||
+            Array.isArray(a) ||
+            !VALID_ACTION_KINDS.has(String((a as Record<string, unknown>).kind))
+        )
+      ) {
+        setJsonErr(
+          'Actions must be an array of objects with kind in log_alert, webhook, trigger_deployment, cancel_flow_run'
+        );
         return;
       }
       setJsonErr('');
       skipNextSync.current = true;
-      onChangeTrigger(tp);
-      onChangeActions(ap);
+      onChangeTrigger(tp as TriggerSpec);
+      onChangeActions(ap as ActionSpec[]);
     } catch {
       setJsonErr(t('label.invalidJson'));
     }
@@ -425,60 +536,11 @@ export function AutomationBuilder({
                         placeholder="https://hooks.slack.com/..."
                         onChange={(e) => updateAction(idx, { ...act, url: e.target.value })}
                       />
-                      <div className="flex flex-col gap-1">
-                        {Object.entries(act.headers ?? {}).map(([hk, hv], hIdx) => (
-                          <div key={hIdx} className="flex gap-1.5">
-                            <input
-                              className="rf-input font-mono-code"
-                              value={hk}
-                              placeholder="Header"
-                              onChange={(e) => {
-                                const entries = Object.entries(act.headers ?? {});
-                                entries[hIdx] = [e.target.value, hv];
-                                updateAction(idx, { ...act, headers: Object.fromEntries(entries) });
-                              }}
-                            />
-                            <input
-                              className="rf-input font-mono-code"
-                              value={hv}
-                              placeholder="Value"
-                              onChange={(e) => {
-                                updateAction(idx, {
-                                  ...act,
-                                  headers: { ...(act.headers ?? {}), [hk]: e.target.value },
-                                });
-                              }}
-                            />
-                            <button
-                              type="button"
-                              className="rf-btn rf-btn-ghost rf-btn-xs"
-                              onClick={() => {
-                                const nextH = { ...(act.headers ?? {}) };
-                                delete nextH[hk];
-                                updateAction(idx, { ...act, headers: nextH });
-                              }}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          className="rf-btn rf-btn-ghost rf-btn-xs self-start"
-                          onClick={() => {
-                            const existing = act.headers ?? {};
-                            let n = 1;
-                            while (`X-Custom-${n}` in existing) n += 1;
-                            updateAction(idx, {
-                              ...act,
-                              headers: { ...existing, [`X-Custom-${n}`]: '' },
-                            });
-                          }}
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>{t('btn.addHeader')}</span>
-                        </button>
-                      </div>
+                      <WebhookHeadersEditor
+                        headers={act.headers ?? {}}
+                        onChange={(nextHeaders) => updateAction(idx, { ...act, headers: nextHeaders })}
+                        addLabel={t('btn.addHeader')}
+                      />
                     </div>
                   )}
 

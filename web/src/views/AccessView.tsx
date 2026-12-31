@@ -41,11 +41,6 @@ export function AccessView() {
   const [confirmDeleteWs, setConfirmDeleteWs] = useState<string | null>(null);
   const [confirmRevokeKey, setConfirmRevokeKey] = useState<{ id: string; name: string } | null>(null);
 
-  useEffect(() => {
-    setSuppressAutoAuthModal(Boolean(createdKey));
-    return () => setSuppressAutoAuthModal(false);
-  }, [createdKey, setSuppressAutoAuthModal]);
-
   const whoamiQ = useQuery({ queryKey: ['whoami'], queryFn: api.whoami });
   const wsQ = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces });
   const keysQ = useQuery({ queryKey: ['api-keys'], queryFn: api.listApiKeys, retry: false });
@@ -82,12 +77,23 @@ export function AccessView() {
   const createKeyMut = useMutation({
     mutationFn: () =>
       api.createApiKey({ name: keyName.trim(), role: keyRole, workspace: keyWs.trim() || 'default' }),
+    onMutate: () => {
+      setSuppressAutoAuthModal(true);
+    },
     onSuccess: (res) => {
       setKeyOpen(false);
       setCreatedKey({ apiKey: res.api_key, role: res.record.role, workspace: res.record.workspace });
     },
-    onError: (err) => toast((err as Error).message, 'bad'),
+    onError: (err) => {
+      setSuppressAutoAuthModal(false);
+      toast((err as Error).message, 'bad');
+    },
   });
+
+  useEffect(() => {
+    setSuppressAutoAuthModal(createKeyMut.isPending || Boolean(createdKey));
+    return () => setSuppressAutoAuthModal(false);
+  }, [createKeyMut.isPending, createdKey, setSuppressAutoAuthModal]);
 
   const closeCreatedKeyModal = () => {
     setCreatedKey(null);

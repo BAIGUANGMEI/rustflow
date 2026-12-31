@@ -11,7 +11,7 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import { api, buildAuthHeaders } from '../lib/api';
+import { api, buildAuthHeaders, shouldPausePoll } from '../lib/api';
 import { streamSse } from '../lib/sse';
 import {
   classifyRunPhase,
@@ -47,7 +47,7 @@ type DrawerTab = 'tasks' | 'logs' | 'artifacts' | 'transitions' | 'details';
 export function RunDrawer() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { drawerRunId, closeRunDrawer, openRunDrawer, auth, toast, resolvedTimeZone } =
+  const { drawerRunId, closeRunDrawer, openRunDrawer, auth, authModalOpen, toast, resolvedTimeZone } =
     useWorkbench();
 
   const [tab, setTab] = useState<DrawerTab>('tasks');
@@ -72,6 +72,8 @@ export function RunDrawer() {
     setLiveLogsActive(false);
     setStreamedLogs([]);
     setCancelOpen(false);
+    setArtifactModalOpen(false);
+    setConfirmDeleteArtId(null);
   }, [drawerRunId]);
 
   const detailQ = useQuery({
@@ -79,6 +81,7 @@ export function RunDrawer() {
     queryFn: () => api.getFlowRun(drawerRunId!),
     enabled: Boolean(drawerRunId),
     refetchInterval: (query) => {
+      if (shouldPausePoll(authModalOpen, query.state.error)) return false;
       const st = query.state.data?.flow_run.state_type;
       return st && !TERMINAL_STATES.has(st) ? 2500 : false;
     },
@@ -95,6 +98,7 @@ export function RunDrawer() {
     queryFn: () => api.getFlowRunLogs(drawerRunId!, { limit: 500 }),
     enabled: Boolean(drawerRunId) && tab === 'logs',
     refetchInterval: (query) => {
+      if (shouldPausePoll(authModalOpen, query.state.error)) return false;
       const st = detailQ.data?.flow_run.state_type;
       return !liveLogsActive && st && !TERMINAL_STATES.has(st) && query.state.status !== 'error'
         ? 2500

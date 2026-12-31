@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
-import { ApiError, api } from '../lib/api';
+import { api, shouldPausePoll } from '../lib/api';
 import {
   classifyRunPhase,
   formatDurationMs,
@@ -158,13 +158,8 @@ export function FlowRunsView() {
         limit,
         offset,
       }),
-    refetchInterval: (query) => {
-      const err = query.state.error;
-      if (authModalOpen || (err instanceof ApiError && (err.status === 401 || err.status === 403))) {
-        return false;
-      }
-      return refreshMs || false;
-    },
+    refetchInterval: (query) =>
+      shouldPausePoll(authModalOpen, query.state.error) ? false : refreshMs || false,
     placeholderData: keepPreviousData,
   });
 

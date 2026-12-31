@@ -23,7 +23,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { ApiError, api } from '../lib/api';
+import { api, shouldPausePoll } from '../lib/api';
 import { buildTimeZoneOptions } from '../lib/timezone';
 import { useI18n, type TranslationKey } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -88,13 +88,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const statsQuery = useQuery({
     queryKey: ['stats'],
     queryFn: api.stats,
-    refetchInterval: (query) => {
-      const err = query.state.error;
-      if (authModalOpen || (err instanceof ApiError && (err.status === 401 || err.status === 403))) {
-        return false;
-      }
-      return refreshMs || false;
-    },
+    refetchInterval: (query) =>
+      shouldPausePoll(authModalOpen, query.state.error) ? false : refreshMs || false,
     staleTime: 2500,
   });
 

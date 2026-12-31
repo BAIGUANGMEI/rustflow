@@ -119,7 +119,7 @@ rustflow worker start \
 - **RBAC 权限模型（`viewer` / `operator` / `admin`）**：启用鉴权后，`/api/v1/*` 与所有 gRPC 服务均执行常量时间校验（支持 `Authorization: Bearer`、`x-api-key`、`Authorization: Basic` 与 SSE `?api_key=`）。`viewer` 只读；`operator` 可执行运维写入；`admin` 管理 API Key、Workspaces 与审计日志。
 - **作用域静态密钥与 Basic Auth**：支持配置 `server.scoped_keys` 与 `server.basic_auth`，也可通过 `POST /api/v1/auth/keys` 或 `rustflow auth key create` 签发可吊销的 SHA-256 哈希 DB Key（`rf_*`）。
 - **Workspace 范围与审计日志**：`X-Rustflow-Workspace: <name>`（默认 `default`）当前隔离治理接口；业务数据表在 M12 行级多租户隔离落地前仍于单实例内共享，开启 `server.strict_workspace_isolation = true` 可立即阻断跨租户绕过共享业务路由。所有变更与治理操作自动写入 `audit_logs`（`GET /api/v1/audit-logs`）。
-- **Webhook 鉴权与签名**：支持在 `[server.webhook_secrets]` 中配置按 slug 生效的 HMAC-SHA256 密钥（校验 `X-Rustflow-Signature-256: sha256=<hex>`）；启用鉴权后若未设置 `server.allow_unauthenticated_webhooks = true`，未签名请求同样需要携带凭据。
+- **Webhook 鉴权与签名**：支持在 `[server.webhook_secrets]` 中配置按 slug 生效的 HMAC-SHA256 密钥（校验 `X-Rustflow-Webhook-Signature: sha256=<hex>`，兼容别名 `X-Rustflow-Signature-256` 与 `X-Rustflow-Webhook-Token`）；启用鉴权后若未设置 `server.allow_unauthenticated_webhooks = true`，未签名请求同样需要携带凭据。
 - **静态密钥加密**：配置 `server.secret_key` 后，`is_secret = true` 的变量及 Block 的 `secret_fields` 自动使用 AES-256-GCM 加密存储。
 - **多活进程角色**：使用 `--role api` 部署无状态 API 副本，使用 `--role background` 部署调度/回收/自动化后台副本；取消信号通过 `EventBroker` 跨节点中继。
 

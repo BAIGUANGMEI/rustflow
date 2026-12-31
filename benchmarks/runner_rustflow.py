@@ -100,14 +100,21 @@ log_format = "json"
             encoding="utf-8",
         )
 
+        os.environ.setdefault("NO_PROXY", "127.0.0.1,localhost")
+        os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
+        child_env = os.environ.copy()
+        child_env["NO_PROXY"] = "127.0.0.1,localhost"
+        child_env["no_proxy"] = "127.0.0.1,localhost"
         t_boot = time.perf_counter()
         proc = subprocess.Popen(
             [args.rustflow_bin, "server", "start", "--config", str(cfg_path)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=child_env,
         )
         peak_rss = 0.0
         stop_monitor = threading.Event()
+        no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
         def _monitor_rss() -> None:
             nonlocal peak_rss
@@ -119,7 +126,7 @@ log_format = "json"
             deadline = time.time() + 15.0
             while time.time() < deadline:
                 try:
-                    with urllib.request.urlopen(f"{api_url}/readyz", timeout=2) as resp:
+                    with no_proxy_opener.open(f"{api_url}/readyz", timeout=2) as resp:
                         if resp.status == 200:
                             break
                 except Exception:

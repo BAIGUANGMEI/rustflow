@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Server, Trash2 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, shouldPausePoll } from '../lib/api';
 import { formatRelTime } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -36,7 +36,7 @@ const POOL_PRESETS: Record<string, Record<string, unknown>> = {
 export function WorkPoolsView() {
   const { t, lang } = useI18n();
   const queryClient = useQueryClient();
-  const { refreshMs, navigate, toast } = useWorkbench();
+  const { refreshMs, authModalOpen, navigate, toast } = useWorkbench();
 
   const poolsQ = useQuery({
     queryKey: ['work-pools'],
@@ -49,14 +49,24 @@ export function WorkPoolsView() {
     queries: pools.map((p) => ({
       queryKey: ['workers', p.id],
       queryFn: () => api.listWorkers(p.id),
-      refetchInterval: refreshMs ? Math.max(refreshMs * 2, 10_000) : false,
+      refetchInterval: (query: { state: { error: unknown } }) =>
+        shouldPausePoll(authModalOpen, query.state.error)
+          ? false
+          : refreshMs
+            ? Math.max(refreshMs * 2, 10_000)
+            : false,
     })),
   });
   const queueQueries = useQueries({
     queries: pools.map((p) => ({
       queryKey: ['work-queues', p.id],
       queryFn: () => api.listWorkQueues(p.id),
-      refetchInterval: refreshMs ? Math.max(refreshMs * 2, 10_000) : false,
+      refetchInterval: (query: { state: { error: unknown } }) =>
+        shouldPausePoll(authModalOpen, query.state.error)
+          ? false
+          : refreshMs
+            ? Math.max(refreshMs * 2, 10_000)
+            : false,
     })),
   });
 
@@ -89,7 +99,11 @@ export function WorkPoolsView() {
 
   const savePoolMut = useMutation({
     mutationFn: async () => {
-      const base_job_template = JSON.parse(pTemplate || '{}') as Record<string, unknown>;
+      const parsed = JSON.parse(pTemplate || '{}') as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Base job template must be a JSON object');
+      }
+      const base_job_template = parsed as Record<string, unknown>;
       return api.upsertWorkPool({
         name: pName.trim(),
         pool_type: pType,
@@ -121,16 +135,33 @@ export function WorkPoolsView() {
   });
 
   const saveQueueMut = useMutation({
-    mutationFn: (vars: {
+    mutationFn: async (vars: {
       poolId: string;
-      payload: {
-        name: string;
-        priority: number;
-        concurrency_limit: number | null;
-        paused: boolean;
-        description: string | null;
-      };
-    }) => api.upsertWorkQueue(vars.poolId, vars.payload),
+      name: string;
+      priority: number;
+      capRaw: string;
+      paused: boolean;
+      description: string | null;
+    }) => {
+      if (!Number.isInteger(vars.priority) || vars.priority < 1) {
+        throw new Error('Queue priority must be an integer >= 1');
+      }
+      let concurrency_limit: number | null = null;
+      if (vars.capRaw.trim() !== '') {
+        const cap = Number(vars.capRaw);
+        if (!Number.isInteger(cap) || cap < 0) {
+          throw new Error('Queue concurrency limit must be a non-negative integer');
+        }
+        concurrency_limit = cap;
+      }
+      return api.upsertWorkQueue(vars.poolId, {
+        name: vars.name,
+        priority: vars.priority,
+        concurrency_limit,
+        paused: vars.paused,
+        description: vars.description,
+      });
+    },
     onSuccess: (_res, vars) => {
       toast(t('label.saved'), 'ok');
       queryClient.invalidateQueries({ queryKey: ['work-queues', vars.poolId] });
@@ -477,13 +508,11 @@ export function WorkPoolsView() {
                 if (!queuePool) return;
                 saveQueueMut.mutate({
                   poolId: queuePool.id,
-                  payload: {
-                    name: qName.trim(),
-                    priority: qPriority,
-                    concurrency_limit: qCap.trim() === '' ? null : Number(qCap),
-                    paused: qPaused,
-                    description: qDesc.trim() || null,
-                  },
+                  name: qName.trim(),
+                  priority: qPriority,
+                  capRaw: qCap,
+                  paused: qPaused,
+                  description: qDesc.trim() || null,
                 });
               }}
             >

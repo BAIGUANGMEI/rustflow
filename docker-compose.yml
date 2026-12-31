@@ -69,6 +69,8 @@ services:
     ports:
       - "${RUSTFLOW_PORT:-4200}:4200"
 
+  # Note: the default image is a minimal process-worker runtime (no Docker CLI, kubectl, or Python SDK preinstalled).
+  # Mount/extend the image for Python, Docker, or Kubernetes workers as needed.
   rustflow-bootstrap:
     build:
       context: .
@@ -79,6 +81,8 @@ services:
     depends_on:
       rustflow-server:
         condition: service_healthy
+    environment:
+      RUSTFLOW_API_KEY: ${RUSTFLOW_API_KEY:-}
     command:
       [
         "work-pool",
@@ -103,6 +107,8 @@ services:
         condition: service_healthy
       rustflow-bootstrap:
         condition: service_completed_successfully
+    environment:
+      RUSTFLOW_API_KEY: ${RUSTFLOW_API_KEY:-}
     command:
       [
         "worker",

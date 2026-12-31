@@ -43,7 +43,7 @@ export function BlocksView() {
     for (const [k, spec] of Object.entries(schemaProps)) {
       const info = resolveSchemaProp(spec, schema);
       if (info.type === 'object' || info.type === 'array' || info.type === 'any') {
-        const val = data[k] !== undefined ? data[k] : info.defaultValue;
+        const val = data[k];
         texts[k] = val !== undefined ? JSON.stringify(val, null, 2) : '';
       }
     }
@@ -79,7 +79,6 @@ export function BlocksView() {
           .then((res) => {
             if (editReqSeq.current !== reqId) return;
             const full = res.block.data ?? {};
-            setRevealed((prev) => ({ ...prev, [`${doc.block_type_slug}/${doc.name}`]: full }));
             setFormData({ ...full });
             seedJsonTexts(full, btSchema);
             setLoadingEdit(false);
@@ -306,10 +305,22 @@ export function BlocksView() {
         open={modalOpen}
         title={editing ? `${t('blocks.modalEdit')}: ${slug}/${editing.name}` : t('blocks.modalCreate')}
         wide
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          editReqSeq.current += 1;
+          setLoadingEdit(false);
+          setModalOpen(false);
+        }}
         footer={
           <>
-            <button type="button" className="rf-btn rf-btn-ghost" onClick={() => setModalOpen(false)}>
+            <button
+              type="button"
+              className="rf-btn rf-btn-ghost"
+              onClick={() => {
+                editReqSeq.current += 1;
+                setLoadingEdit(false);
+                setModalOpen(false);
+              }}
+            >
               {t('btn.close')}
             </button>
             <button
@@ -363,9 +374,9 @@ export function BlocksView() {
             const info = resolveSchemaProp(spec, activeType?.schema);
             const isSec = secretFields.has(k);
             const req = required.has(k);
-            const val = formData[k] !== undefined ? formData[k] : (info.defaultValue ?? '');
+            const val = formData[k];
             if (info.enumValues) {
-              const serialized = formData[k] !== undefined ? JSON.stringify(formData[k]) : info.defaultValue !== undefined ? JSON.stringify(info.defaultValue) : '';
+              const serialized = val !== undefined ? JSON.stringify(val) : '';
               const valid = info.enumValues.some((ev) => JSON.stringify(ev) === serialized);
               return (
                 <div key={k}>
@@ -416,7 +427,7 @@ export function BlocksView() {
               const rawText =
                 jsonTexts[k] !== undefined
                   ? jsonTexts[k]
-                  : val !== '' && val !== undefined
+                  : val !== undefined
                     ? JSON.stringify(val, null, 2)
                     : '';
               return (

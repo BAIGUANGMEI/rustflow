@@ -45,7 +45,7 @@ Inspired by Prefect's code-first ergonomics—engineered for both **single-binar
 | Capability | Details |
 | --- | --- |
 | **Single Binary, Single Port** | Serves gRPC (`OrchestrationService`, `WorkerService`, `EventService` over `h2c`), HTTP/JSON REST, SSE streams, Prometheus `/metrics`, OpenAPI `/docs`, and the embedded Web UI on one TCP port |
-| **Dual Storage Engines** | **SQLite WAL** (physical single-writer + concurrent read-only pool split) and **PostgreSQL 17** (native `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`), sharing a 17-scenario conformance suite |
+| **Dual Storage Engines** | **SQLite WAL** (physical single-writer + concurrent read-only pool split) and **PostgreSQL 17** (native `UUID`/`JSONB`/`TIMESTAMPTZ` + `FOR UPDATE SKIP LOCKED`), sharing an 18-scenario conformance suite |
 | **Sub-Microsecond Rule Pipeline** | Pure, I/O-free `RulePipeline` enforcing terminal-state guards, cancellation propagation, cache hits, concurrency gates, and exponential retry backoff—verified with `proptest` |
 | **Scheduling, Queues & Decay** | Cron (`chrono-tz`), anchored Interval, and RRule schedules; multi-schedule deployments with `concurrency_limit`, collision strategies (`enqueue` / `cancel_new` / `cancel_old`), `misfire_policy` (`skip` / `catch_up_latest` / `catch_up_all`), and late-run expiration; priority **Work Queues**; fractional token-bucket `slot_decay_per_second`; JSON Schema parameter validation |
 | **Python Closed Loop (M8–M9)** | PyO3 `flow.deploy()` (no daemon required), atomic concurrent `flow.serve()`, `python -m rustflow execute`, declarative `pull_steps` (`git_clone`, `s3_pull`, `http_archive`, `set_working_directory`), and real-time Worker child `stdout`/`stderr` log streaming over gRPC `StreamLogs` |

@@ -11,7 +11,7 @@ import { QueryErrorBanner, SegmentedControl } from '../components/ui/Primitives'
 
 export function GlobalLogsView() {
   const { t } = useI18n();
-  const { auth, openRunDrawer, toast } = useWorkbench();
+  const { auth, authVersion, openRunDrawer, toast } = useWorkbench();
 
   const [mode, setMode] = useState<'history' | 'live'>('history');
   const [level, setLevel] = useState('ALL');
@@ -37,8 +37,6 @@ export function GlobalLogsView() {
     setLiveLogs([]);
     const controller = new AbortController();
     const qs = new URLSearchParams();
-    if (applied.level !== 'ALL') qs.set('level', applied.level);
-    if (applied.q.trim()) qs.set('q', applied.q.trim());
     if (applied.runId.trim()) qs.set('flow_run_id', applied.runId.trim());
 
     void streamSse(`/api/v1/logs/stream${qs.toString() ? `?${qs.toString()}` : ''}`, {
@@ -62,7 +60,7 @@ export function GlobalLogsView() {
       },
     });
     return () => controller.abort();
-  }, [applied, auth, mode, toast]);
+  }, [applied.runId, auth, authVersion, mode, toast]);
 
   const applySearch = () => setApplied({ level, q, runId });
 

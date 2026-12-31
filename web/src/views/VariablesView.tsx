@@ -34,6 +34,7 @@ export function VariablesView() {
   const [descInput, setDescInput] = useState('');
   const [isSecret, setIsSecret] = useState(false);
   const [valDirty, setValDirty] = useState(false);
+  const [openedUnrevealedSecret, setOpenedUnrevealedSecret] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   const openModal = (v: Variable | null) => {
@@ -42,10 +43,15 @@ export function VariablesView() {
     setDescInput(v?.description ?? '');
     setIsSecret(v?.is_secret ?? false);
     setValDirty(false);
+    const unrevealed = Boolean(v && v.is_secret && revealed[v.key] === undefined);
+    setOpenedUnrevealedSecret(unrevealed);
     if (!v) {
       setValInput('');
     } else if (v.is_secret) {
-      setValInput(revealed[v.key] !== undefined ? JSON.stringify(revealed[v.key], null, 2) : '');
+      const rv = revealed[v.key];
+      setValInput(
+        rv !== undefined ? (typeof rv === 'string' ? rv : JSON.stringify(rv, null, 2)) : ''
+      );
     } else {
       setValInput(typeof v.value === 'string' ? v.value : JSON.stringify(v.value, null, 2));
     }
@@ -72,7 +78,11 @@ export function VariablesView() {
   const saveMut = useMutation({
     mutationFn: async () => {
       let parsed: unknown;
-      if (editing && editing.is_secret && !valDirty && valInput === '') {
+      if (
+        editing &&
+        editing.is_secret &&
+        (openedUnrevealedSecret ? valInput === '' : !valDirty)
+      ) {
         if (revealed[editing.key] !== undefined) {
           parsed = revealed[editing.key];
         } else {

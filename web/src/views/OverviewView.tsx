@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { Activity, CalendarClock, CheckCircle2, Layers, Server, Webhook, Zap } from 'lucide-react';
-import { ApiError, api } from '../lib/api';
+import { api, shouldPausePoll } from '../lib/api';
 import {
   classifyRunPhase,
   formatClock,
@@ -38,8 +38,7 @@ export function OverviewView() {
   const [windowKey, setWindowKey] = useState<TimeWindow>('all');
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  const pausePoll = (error: unknown) =>
-    authModalOpen || (error instanceof ApiError && (error.status === 401 || error.status === 403));
+  const pausePoll = (error: unknown) => shouldPausePoll(authModalOpen, error);
 
   const statsQ = useQuery({
     queryKey: ['stats'],
@@ -79,7 +78,8 @@ export function OverviewView() {
     queries: pools.map((p) => ({
       queryKey: ['workers', p.id],
       queryFn: () => api.listWorkers(p.id),
-      refetchInterval: refreshMs ? Math.max(refreshMs * 2, 10_000) : false,
+      refetchInterval: (query: { state: { error: unknown } }) =>
+        pausePoll(query.state.error) ? false : refreshMs ? Math.max(refreshMs * 2, 10_000) : false,
     })),
   });
 

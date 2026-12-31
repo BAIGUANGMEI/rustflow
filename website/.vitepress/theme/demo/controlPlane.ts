@@ -1759,10 +1759,23 @@ export class VirtualControlPlane {
       return finish(200, this.renderPrometheusMetrics(), 'text/plain; version=0.0.4')
     }
     if (upperMethod === 'GET' && pathname === '/api/v1/stats') {
+      const c = this.counters
       return finish(200, {
         storage_backend: 'sqlite (simulated)',
         messaging_broker: 'in_memory',
-        counters: { ...this.counters },
+        metrics: {
+          flow_runs_created: c.flowRunsCreated,
+          flow_runs_completed: c.flowRunsCompleted,
+          flow_runs_failed: c.flowRunsFailed,
+          flow_runs_cancelled: c.flowRunsCancelled,
+          flow_runs_crashed: c.flowRunsCrashed,
+          task_runs_created: c.taskRunsCreated,
+          task_runs_completed: c.taskRunsCompleted,
+          task_runs_failed: c.taskRunsFailed,
+          events_ingested: c.eventsIngested,
+          automations_triggered: c.automationsTriggered,
+          webhook_requests: c.webhookRequests,
+        },
       })
     }
 

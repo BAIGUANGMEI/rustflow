@@ -42,6 +42,13 @@ export class ApiError extends Error {
   }
 }
 
+export function shouldPausePoll(authModalOpen: boolean, error: unknown): boolean {
+  return (
+    authModalOpen ||
+    (error instanceof ApiError && (error.status === 401 || error.status === 403))
+  );
+}
+
 export function utf8ToBase64(input: string): string {
   const bytes = new TextEncoder().encode(input);
   let binary = '';

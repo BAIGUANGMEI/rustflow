@@ -90,6 +90,7 @@ interface WorkbenchContextValue {
   theme: Theme;
   toggleTheme: () => void;
   auth: AuthConfig;
+  authVersion: number;
   setAuth: (next: AuthConfig) => void;
   refreshMs: number;
   setRefreshMs: (ms: number) => void;
@@ -427,10 +428,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       headers: buildAuthHeaders(auth),
       signal: controller.signal,
       onOpen: () => setSseStatus('live'),
-      onError: (_err, fatal) => {
+      onError: (_err, fatal, status) => {
         if (fatal) {
           setSseStatus('error');
-          if (!authPromptedRef.current) {
+          if (status === 401 && !suppressAutoAuthRef.current && !authPromptedRef.current) {
             authPromptedRef.current = true;
             setAuthModalOpen(true);
           }
@@ -439,14 +440,15 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         }
       },
       onMessage: (frame) => {
-        if (eventsPausedRef.current) return;
         try {
           const ev = JSON.parse(frame.data) as EventRecord;
           if (!ev || !ev.id) return;
-          setLiveEvents((prev) => {
-            if (prev.some((x) => x.id === ev.id)) return prev;
-            return [ev, ...prev].slice(0, 300);
-          });
+          if (!eventsPausedRef.current) {
+            setLiveEvents((prev) => {
+              if (prev.some((x) => x.id === ev.id)) return prev;
+              return [ev, ...prev].slice(0, 300);
+            });
+          }
           scheduleInvalidation(ev);
         } catch {
           // ignore malformed frames
@@ -467,6 +469,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       theme,
       toggleTheme,
       auth,
+      authVersion,
       setAuth,
       refreshMs,
       setRefreshMs,
@@ -504,6 +507,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       auth,
+      authVersion,
       authModalOpen,
       clearLiveEvents,
       clearRunsPreset,

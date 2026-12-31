@@ -34,12 +34,17 @@ describe('renderSafeMarkdown', () => {
       '<img src="x" onerror="alert(2)">',
       '',
       '[bad](javascript:alert(3))',
+      '',
+      '[proto](//evil.example/phish)',
+      '',
+      '[local](/docs)',
     ].join('\n');
 
     const html = renderSafeMarkdown(dirty);
     expect(html).not.toContain('<script');
     expect(html).not.toContain('onerror');
-    expect(html).not.toContain('href=');
     expect(html).not.toContain('javascript:');
+    expect(html).not.toContain('//evil.example');
+    expect(html).toContain('href="/docs"');
   });
 });

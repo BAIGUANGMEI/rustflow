@@ -42,7 +42,7 @@ export function SchemaParamForm({
             if (fieldErrors[k]) {
               next[k] = prev[k] ?? '';
             } else {
-              const cur = value[k] !== undefined ? value[k] : info.defaultValue;
+              const cur = value[k];
               next[k] = cur !== undefined ? JSON.stringify(cur, null, 2) : '';
             }
           }
@@ -143,7 +143,7 @@ export function SchemaParamForm({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {entries.map(([key, spec]) => {
             const info = resolveSchemaProp(spec, schema);
-            const cur = value[key] !== undefined ? value[key] : info.defaultValue;
+            const cur = value[key];
             const isReq = required.has(key);
 
             if (info.enumValues) {

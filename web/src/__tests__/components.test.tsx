@@ -1368,4 +1368,120 @@ describe('WebUI interactive components', () => {
     window.location.hash = '';
     fetchSpy.mockRestore();
   });
+
+  it('SchemaParamForm clears an optional defaulted field without snapping back', () => {
+    const fetchSpy = mockJsonFetch({});
+    const schema = {
+      type: 'object',
+      properties: {
+        region: { type: 'string', default: 'us-east-1' },
+      },
+    };
+    function Harness() {
+      const [val, setVal] = React.useState<Record<string, unknown>>({ region: 'us-east-1' });
+      return (
+        <>
+          <SchemaParamForm schema={schema} value={val} onChange={setVal} />
+          <span data-testid="param-json">{JSON.stringify(val)}</span>
+        </>
+      );
+    }
+    withProviders(<Harness />);
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    expect(input.value).toBe('us-east-1');
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input.value).toBe('');
+    expect(screen.getByTestId('param-json')).toHaveTextContent('{}');
+    fetchSpy.mockRestore();
+  });
+
+  it('VariablesView preserves unrevealed secret when field is edited and cleared back to empty', async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) return pendingSseResponse(init?.signal);
+      if (url.includes('/api/v1/events?')) {
+        return new Response(JSON.stringify({ events: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (init?.method === 'POST' && url.endsWith('/api/v1/variables')) {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        sentBodies.push(body);
+        return new Response(JSON.stringify({ variable: { ...body, created_at: '', updated_at: '' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/variables/api_token')) {
+        return new Response(
+          JSON.stringify({
+            variable: {
+              key: 'api_token',
+              value: 'kept-secret-value',
+              is_secret: true,
+              description: 'old',
+              created_at: '',
+              updated_at: '',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          variables: [
+            {
+              key: 'api_token',
+              value: '********',
+              is_secret: true,
+              description: 'old',
+              created_at: '',
+              updated_at: '',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+
+    withProviders(<VariablesView />);
+    await screen.findByText('api_token');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const textarea = await screen.findByLabelText('Value');
+    fireEvent.change(textarea, { target: { value: 'temp' } });
+    fireEvent.change(textarea, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(sentBodies[0].value).toBe('kept-secret-value');
+    fetchSpy.mockRestore();
+  });
+
+  it('WorkbenchContext does not auto-open AuthModal when SSE rejects with HTTP 403', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events/stream')) {
+        return new Response('forbidden', { status: 403 });
+      }
+      return new Response(JSON.stringify({ events: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    function Probe() {
+      const { authModalOpen, sseStatus } = useWorkbench();
+      return (
+        <>
+          <span data-testid="sse-status">{sseStatus}</span>
+          <span data-testid="auth-open">{String(authModalOpen)}</span>
+        </>
+      );
+    }
+    withProviders(<Probe />);
+    await waitFor(() => expect(screen.getByTestId('sse-status')).toHaveTextContent('error'));
+    expect(screen.getByTestId('auth-open')).toHaveTextContent('false');
+    fetchSpy.mockRestore();
+  });
 });
