@@ -1,9 +1,12 @@
 """Exercise the published CLI and Python wheel together on the current platform."""
 
 import argparse
+import gzip
+import http.client
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -47,6 +50,43 @@ def unpack_cli(archive: Path, work: Path) -> Path:
     return cli
 
 
+def check_embedded_ui(port: int) -> None:
+    """Follow the packaged HTML and JS references without a checkout or Node."""
+    chunk = re.compile(rb"chunk-[A-Za-z0-9_-]+-[A-Za-z0-9_-]{12}\.js")
+    pending = ["/", "/docs", "/assets/app.js", "/assets/app.css"]
+    checked = set()
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        while pending:
+            path = pending.pop()
+            if path in checked:
+                continue
+            headers = {"Accept-Encoding": "gzip"}
+            conn.request("GET", path, headers=headers)
+            with conn.getresponse() as response:
+                require(response.status == 200, f"missing embedded asset: {path}")
+                require(response.getheader("Content-Encoding") == "gzip", f"gzip missing: {path}")
+                tag = response.getheader("ETag")
+                require(bool(tag), f"ETag missing: {path}")
+                cache = response.getheader("Cache-Control", "")
+                if path.startswith("/assets/chunk-"):
+                    require("immutable" in cache, f"chunk is not cacheable: {path}")
+                else:
+                    require(cache == "no-cache", f"entry must revalidate: {path}")
+                body = gzip.decompress(response.read())
+                require(bool(body), f"empty embedded asset: {path}")
+                if path == "/" or path.endswith(".js"):
+                    pending.extend("/assets/" + name.decode("ascii") for name in chunk.findall(body))
+            conn.request("GET", path, headers={**headers, "If-None-Match": tag})
+            with conn.getresponse() as response:
+                require(response.status == 304 and not response.read(), f"cache miss: {path}")
+            checked.add(path)
+    finally:
+        conn.close()
+    require(len(checked) > 4, "workbench has no referenced chunks")
+    print(f"Verified {len(checked)} embedded assets with gzip and conditional GET")
+
+
 def run_smoke(folder: Path, work: Path, version: str) -> None:
     target, platform = PLATFORMS[sys.platform]
     cli = unpack_cli(select(folder, f"rustflow-*-{target}"), work)
@@ -87,6 +127,8 @@ def run_smoke(folder: Path, work: Path, version: str) -> None:
             raise SystemExit("server readiness timed out")
         with opener.open(url + "/openapi.json", timeout=5) as response:
             require(json.load(response)["info"]["version"] == version, "incorrect API version")
+        if tuple(map(int, version.split("-")[0].split("."))) >= (0, 3, 2):
+            check_embedded_ui(port)
         flow = Path(__file__).resolve().with_name("release_flow.py")
         subprocess.run([sys.executable, "-I", "-S", flow, url, version], check=True, cwd=work,
                        env=env, timeout=45)
