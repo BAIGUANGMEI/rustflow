@@ -116,46 +116,89 @@ def _execution_directory(working_dir: str | Path | None) -> Iterator[Path]:
     base = Path(working_dir).resolve() if working_dir is not None else previous_dir
     if not base.is_dir():
         raise RustflowError(f"invalid working directory: {base}")
-    previous_paths = sys.path[:]
     try:
         if working_dir is not None:
             os.chdir(base)
         yield base
     finally:
-        sys.path[:] = previous_paths
         os.chdir(previous_dir)
 
 
-def load_flow_from_entrypoint(entrypoint: str, working_dir: Optional[str] = None) -> Any:
-    """Loads a `@flow` callable from a file path or dotted Python module entrypoint."""
+def _local_module_names(directories: list[Path]) -> set[str]:
+    """Find importable Python names without unloading the SDK or standard library."""
+    names = set()
+    for directory in directories:
+        for entry in directory.iterdir():
+            if entry.suffix == ".py" and entry.stem.isidentifier():
+                names.add(entry.stem)
+            elif entry.name.isidentifier() and entry.is_dir():
+                # A directory without __init__.py may contribute to a
+                # namespace package. It cannot shadow a regular host package.
+                existing = sys.modules.get(entry.name)
+                if not getattr(existing, "__file__", None) or (entry / "__init__.py").is_file():
+                    names.add(entry.name)
+    return names - sys.stdlib_module_names - {"rustflow", "__main__"}
+
+
+@contextmanager
+def _loaded_entrypoint(entrypoint: str, base: Path) -> Iterator[Any]:
+    """Keep local imports available for the entire call, including lazy imports."""
     target, attr = parse_entrypoint(entrypoint)
-    base_dir = Path(working_dir).resolve() if working_dir else Path.cwd().resolve()
-
-    sys.path.insert(0, str(base_dir))
-
-    is_file = target.endswith(".py") or "/" in target or "\\" in target
-    if is_file:
-        path = Path(target)
-        if not path.is_absolute():
-            path = (base_dir / path).resolve()
+    directories = [base]
+    path = None
+    if target.endswith(".py") or "/" in target or "\\" in target:
+        path = (base / target).resolve()
         if not path.is_file():
             raise RustflowError(f"entrypoint file not found: {path}")
-        parent = str(path.parent)
-        if parent != str(base_dir):
-            sys.path.insert(0, parent)
-        module_name = f"_rustflow_ep_{abs(hash(str(path)))}"
-        spec = importlib.util.spec_from_file_location(module_name, path)
-        if spec is None or spec.loader is None:
-            raise RustflowError(f"failed to load Python module spec from {path}")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[module_name] = module
-        spec.loader.exec_module(module)
-    else:
-        module = importlib.import_module(target)
+        if path.parent != base:
+            directories.insert(0, path.parent)
 
-    if not hasattr(module, attr):
-        raise RustflowError(f"entrypoint attribute `{attr}` not found in `{target}`")
-    return getattr(module, attr)
+    local = _local_module_names(directories)
+    module_name = target
+    if path is not None:
+        module_name = f"_rustflow_ep_{abs(hash(str(path)))}"
+        local.add(module_name)
+
+    # sys.modules takes precedence over sys.path. Temporarily set aside local
+    # names, including cached submodules of packages shadowed by this run.
+    previous_paths = sys.path[:]
+    previous_importers = set(sys.path_importer_cache)
+    saved = {
+        key: value for key, value in sys.modules.copy().items()
+        if key.partition(".")[0] in local
+    }
+    try:
+        sys.path[:0] = [str(directory) for directory in directories]
+        for key in saved:
+            sys.modules.pop(key, None)
+        if path is not None:
+            spec = importlib.util.spec_from_file_location(module_name, path)
+            if spec is None or spec.loader is None:
+                raise RustflowError(f"failed to load Python module spec from {path}")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = module
+            spec.loader.exec_module(module)
+        else:
+            module = importlib.import_module(target)
+        if not hasattr(module, attr):
+            raise RustflowError(f"entrypoint attribute {attr!r} not found in {target!r}")
+        yield getattr(module, attr)
+    finally:
+        sys.path[:] = previous_paths
+        for key in tuple(sys.modules):
+            if key.partition(".")[0] in local:
+                sys.modules.pop(key, None)
+        sys.modules.update(saved)
+        for key in set(sys.path_importer_cache) - previous_importers:
+            if isinstance(key, str) and any(Path(key).is_relative_to(root) for root in directories):
+                sys.path_importer_cache.pop(key, None)
+
+
+def load_flow_from_entrypoint(entrypoint: str, working_dir: Optional[str] = None) -> Any:
+    """Import a flow from a file or dotted module without retaining its search path."""
+    with _entrypoint_lock, _execution_directory(working_dir) as base:
+        with _loaded_entrypoint(entrypoint, base) as target:
+            return target
 
 
 def _coerce_value(value: Any, annotation: Any) -> Any:
@@ -279,7 +322,7 @@ def execute_entrypoint(
                 workspace=resolved_ws,
             )
         base = resources.enter_context(_execution_directory(directory))
-        target_flow = load_flow_from_entrypoint(entrypoint, working_dir=str(base))
+        target_flow = resources.enter_context(_loaded_entrypoint(entrypoint, base))
         kwargs = coerce_flow_parameters(target_flow, params)
 
         params_json = json.dumps(params, default=str)

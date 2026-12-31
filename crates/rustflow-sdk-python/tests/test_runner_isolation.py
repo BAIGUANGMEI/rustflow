@@ -93,3 +93,71 @@ def test_nested_calls_restore_the_outer_working_directory(tmp_path):
         encoding="utf-8",
     )
     assert run_in(tmp_path, "outer.py:run") == (inner.resolve(), tmp_path.resolve())
+
+
+@pytest.mark.parametrize("target", ["rf_fixture.job:run", "rf_fixture/job.py:run"])
+def test_same_names_in_separate_deployments_never_reuse_code(tmp_path, target):
+    for name in ("north", "south"):
+        root = tmp_path / name
+        pkg = root / "rf_fixture"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        (pkg / "job.py").write_text(
+            "import rf_support\n"
+            "def run():\n"
+            "    from rf_fixture import lazy\n"
+            f"    return {name!r}, rf_support.VALUE, lazy.VALUE\n",
+            encoding="utf-8",
+        )
+        for mod in (root / "rf_support.py", pkg / "lazy.py"):
+            mod.write_text(f"VALUE = {name!r}\n", encoding="utf-8")
+        assert run_in(root, target) == (name, name, name)
+    assert "rf_support" not in sys.modules
+    assert not any(k == "rf_fixture" or k.startswith("rf_fixture.") for k in sys.modules)
+
+
+def test_import_failure_leaves_no_synthetic_or_helper_module(tmp_path):
+    previous = {k for k in sys.modules if k.startswith("_rustflow_ep_")}
+    (tmp_path / "rf_failed_import.py").write_text("MARKER = True", encoding="utf-8")
+    (tmp_path / "bad.py").write_text(
+        "import rf_failed_import\nraise RuntimeError('import failed')", encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match="import failed"):
+        run_in(tmp_path, "bad.py:run")
+    assert "rf_failed_import" not in sys.modules
+    assert {k for k in sys.modules if k.startswith("_rustflow_ep_")} == previous
+
+
+def test_dotted_target_and_sibling_import_temporarily_shadow_host(tmp_path, monkeypatch):
+    import types
+
+    host = types.ModuleType("rf_target")
+    host.run = lambda: "host"
+    helper = types.ModuleType("rf_cached_helper")
+    helper.VALUE = "host"
+    monkeypatch.setitem(sys.modules, "rf_target", host)
+    monkeypatch.setitem(sys.modules, "rf_cached_helper", helper)
+    (tmp_path / "rf_target.py").write_text(
+        "import rf_cached_helper\ndef run(): return rf_cached_helper.VALUE", encoding="utf-8"
+    )
+    (tmp_path / "rf_cached_helper.py").write_text("VALUE = 'local'", encoding="utf-8")
+    assert run_in(tmp_path, "rf_target:run") == "local"
+    assert sys.modules["rf_target"] is host
+    assert sys.modules["rf_cached_helper"] is helper
+
+
+def test_namespace_package_lazy_import_and_finder_are_local(tmp_path):
+    roots = [tmp_path / "red", tmp_path / "blue"]
+    for root in roots:
+        pkg = root / "rf_namespace_without_init"
+        pkg.mkdir(parents=True)
+        (pkg / "lazy.py").write_text(f"VALUE = {root.name!r}\n", encoding="utf-8")
+        (root / "job.py").write_text(
+            "def run():\n    from rf_namespace_without_init.lazy import VALUE\n    return VALUE",
+            encoding="utf-8",
+        )
+        assert run_in(root, "job.py:run") == root.name
+        assert str(root.resolve()) not in sys.path_importer_cache
+        assert str(pkg.resolve()) not in sys.path_importer_cache
+    assert "rf_namespace_without_init.lazy" not in sys.modules
+    assert "rf_namespace_without_init" not in sys.modules
