@@ -145,13 +145,68 @@ rustflow/
 
 ## Quickstart
 
-### 1. Single-Binary Local Mode (SQLite WAL)
+### 1. Install & Run Single-Binary Local Mode (SQLite WAL)
+
+Download a pre-built `v0.1.0` single binary from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.0) (bundles the embedded Web UI, SQLite/PostgreSQL, Redis/NATS, and Process/Docker/Kubernetes drivers—zero external dependencies):
+
+**Linux (`x86_64`)**
+
+```bash
+VERSION=v0.1.0
+TARGET=x86_64-unknown-linux-gnu
+curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
+curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
+sha256sum -c "rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
+tar -xzf "rustflow-${VERSION}-${TARGET}.tar.gz"
+sudo install -m 0755 rustflow /usr/local/bin/rustflow
+```
+
+**macOS (`aarch64` / Apple Silicon)**
+
+```bash
+VERSION=v0.1.0
+TARGET=aarch64-apple-darwin
+curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
+curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
+shasum -a 256 -c "rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
+tar -xzf "rustflow-${VERSION}-${TARGET}.tar.gz"
+# If Gatekeeper flags the unsigned binary: xattr -d com.apple.quarantine ./rustflow
+sudo install -m 0755 rustflow /usr/local/bin/rustflow
+```
+
+**Windows (`x64` / PowerShell)**
+
+```powershell
+$Version = "v0.1.0"
+$Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
+Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
+Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip.sha256" -OutFile "$Zip.sha256"
+$Expected = (Get-Content "$Zip.sha256").Split(" ")[0].ToLower()
+$Actual = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
+if ($Expected -ne $Actual) { throw "SHA256 mismatch: $Actual != $Expected" }
+Expand-Archive -Path $Zip -DestinationPath "$HOME\.local\bin" -Force
+# Add $HOME\.local\bin to PATH, then verify with: rustflow version
+```
+
+Start the server:
+
+```bash
+rustflow version
+rustflow init-config --output rustflow.toml
+rustflow db migrate --config rustflow.toml
+rustflow server start --config rustflow.toml
+```
+
+<details>
+<summary><b>Or build from source (Rust 1.95+)</b></summary>
 
 ```bash
 cargo run -p rustflow-cli -- init-config --output rustflow.toml
 cargo run -p rustflow-cli -- db migrate --config rustflow.toml
 cargo run -p rustflow-cli -- server start --config rustflow.toml
 ```
+
+</details>
 
 Endpoints on the single port:
 - Web UI: `http://127.0.0.1:4200/`
@@ -162,6 +217,17 @@ Endpoints on the single port:
 
 ### 2. Run Your First Workflow with the Python SDK
 
+Install the pre-built `abi3-py311` wheel (Python `>= 3.11`, **no Rust toolchain required**) downloaded from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.0):
+
+```bash
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+pip install ./rustflow-0.1.0-cp311-abi3-*.whl
+```
+
+<details>
+<summary><b>Or build the Python SDK from source</b></summary>
+
 ```bash
 cargo build -p rustflow-cli
 cd crates/rustflow-sdk-python
@@ -170,6 +236,8 @@ source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
 pip install maturin pytest
 maturin develop
 ```
+
+</details>
 
 ```python
 from rustflow import flow, task, get_run_logger

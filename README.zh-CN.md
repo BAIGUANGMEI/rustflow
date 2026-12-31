@@ -145,13 +145,68 @@ rustflow/
 
 ## 快速开始
 
-### 1. 单二进制本地启动（SQLite WAL）
+### 1. 安装并启动单二进制本地模式（SQLite WAL）
+
+从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.0) 下载 `v0.1.0` 预编译单二进制（已内置 Web UI、SQLite/PostgreSQL、Redis/NATS 与 Process/Docker/Kubernetes 驱动，零外部依赖）：
+
+**Linux（`x86_64`）**
+
+```bash
+VERSION=v0.1.0
+TARGET=x86_64-unknown-linux-gnu
+curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
+curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
+sha256sum -c "rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
+tar -xzf "rustflow-${VERSION}-${TARGET}.tar.gz"
+sudo install -m 0755 rustflow /usr/local/bin/rustflow
+```
+
+**macOS（`aarch64` / Apple Silicon）**
+
+```bash
+VERSION=v0.1.0
+TARGET=aarch64-apple-darwin
+curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
+curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
+shasum -a 256 -c "rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
+tar -xzf "rustflow-${VERSION}-${TARGET}.tar.gz"
+# 如遇 macOS 未签名隔离提示：xattr -d com.apple.quarantine ./rustflow
+sudo install -m 0755 rustflow /usr/local/bin/rustflow
+```
+
+**Windows（`x64` / PowerShell）**
+
+```powershell
+$Version = "v0.1.0"
+$Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
+Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
+Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip.sha256" -OutFile "$Zip.sha256"
+$Expected = (Get-Content "$Zip.sha256").Split(" ")[0].ToLower()
+$Actual = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
+if ($Expected -ne $Actual) { throw "SHA256 mismatch: $Actual != $Expected" }
+Expand-Archive -Path $Zip -DestinationPath "$HOME\.local\bin" -Force
+# 将 $HOME\.local\bin 加入 PATH 后运行 rustflow version 验证
+```
+
+启动本地控制面：
+
+```bash
+rustflow version
+rustflow init-config --output rustflow.toml
+rustflow db migrate --config rustflow.toml
+rustflow server start --config rustflow.toml
+```
+
+<details>
+<summary><b>或从源码编译运行（需要 Rust 1.95+）</b></summary>
 
 ```bash
 cargo run -p rustflow-cli -- init-config --output rustflow.toml
 cargo run -p rustflow-cli -- db migrate --config rustflow.toml
 cargo run -p rustflow-cli -- server start --config rustflow.toml
 ```
+
+</details>
 
 启动后可直接访问：
 - Web UI：`http://127.0.0.1:4200/`
@@ -162,6 +217,17 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 
 ### 2. 用 Python SDK 运行第一个工作流
 
+从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.0) 下载对应平台的 `abi3-py311` 预编译 `.whl`（要求 Python `>= 3.11`，**无需安装 Rust 工具链**）：
+
+```bash
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+pip install ./rustflow-0.1.0-cp311-abi3-*.whl
+```
+
+<details>
+<summary><b>或从源码构建 Python SDK</b></summary>
+
 ```bash
 cargo build -p rustflow-cli
 cd crates/rustflow-sdk-python
@@ -170,6 +236,8 @@ source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
 pip install maturin pytest
 maturin develop
 ```
+
+</details>
 
 ```python
 from rustflow import flow, task, get_run_logger

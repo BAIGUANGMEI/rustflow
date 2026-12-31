@@ -2,7 +2,20 @@
 
 Python SDK（`crates/rustflow-sdk-python/`）通过 **PyO3 0.30 (`abi3-py311`)** 封装 `rustflow-sdk-core`，使 gRPC I/O、租约续期与日志批处理在释放 GIL 的原生 Rust 线程中运行。
 
-## 本地安装构建
+## 安装方式
+
+### 预编译 Wheel（`v0.1.0`，推荐，无需 Rust 环境）
+
+要求 **Python `>= 3.11`**。从 [GitHub Releases（`v0.1.0`）](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.1.0) 下载对应平台（`linux x86_64`、`macos arm64`、`windows x64`）的 `abi3-py311` `.whl` 文件后直接安装：
+
+```bash
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+pip install ./rustflow-0.1.0-cp311-abi3-*.whl
+python -c "import rustflow; print(rustflow.__file__)"
+```
+
+### 从源码构建（开发环境）
 
 ```bash
 cargo build -p rustflow-cli
