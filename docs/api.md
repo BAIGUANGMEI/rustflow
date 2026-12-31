@@ -144,6 +144,8 @@ Supported `schedule` variants (`Schedule` tagged enum):
 - `{"kind": "interval", "seconds": 3600, "anchor_time": null}`
 - `{"kind": "rrule", "rrule": "FREQ=DAILY;BYHOUR=9", "timezone": "UTC"}`
 
+The API accepts the historical `r_rule` spelling as input and returns `rrule`. Both databases retain the original encoding for compatibility with earlier servers. Upgrade every API server before using `rrule` clients in a rolling deployment.
+
 ```bash
 curl -X POST "http://127.0.0.1:4200/api/v1/deployments/<DEPLOYMENT_ID>/run" \
   -H "Content-Type: application/json" \

@@ -125,6 +125,26 @@ loaded = PostgresConnector.load("analytics-dw", api_url="http://127.0.0.1:4200")
 
 Upgrade the server before upgrading Python workers. On a shared pool, each `flow.serve()` instance leaves runs for other deployments in the queue. If the server lacks `PollDeploymentWork`, the SDK stops before claiming any work. Ordinary pool workers can still serve every deployment in the pool.
 
+### Passing Python arguments
+
+Use the Python parameter name for a positional-only argument and an array for `*args`. For this function, a request with `{"seed": 0, "tags": ["a", "b"], "enabled": false}` passes `0` as the first argument, keeps the default for `factor`, and passes both tags.
+
+```python
+from rustflow import flow
+
+@flow
+def score(seed: int, /, factor: int = 2, *tags: str, enabled: bool = True):
+    return (seed * factor if enabled else seed), tags
+```
+
+Run history records explicit positional arguments by name. Use an enum member's value in JSON. Pydantic v2 models use their JSON aliases and keep their nested definitions. The worker restores typed values inside lists and dictionaries. If conversion fails, it reports the affected parameter before calling the flow.
+
+### Loading deployed code
+
+A direct `execute_entrypoint()` call uses `working_dir` for imports and relative files. It restores the prior directory, import paths and local modules when the call ends, including on exceptions. Python shares this state across threads, so direct calls in one process are serialized. Use process workers for parallel execution of separate code directories.
+
+For `pull_steps`, the SDK infers a path relative to the project directory, accounting for final `set_working_directory_step()` calls. If the source lies outside that directory, it uses the filename. Specify `entrypoint` explicitly when the remote layout differs. The path is relative to the directory returned by the last pull step. Existing deployments must be registered again to update saved paths and parameter schemas.
+
 ## Deployment Closed Loop, `pull_steps` & Live Worker Streaming (M8–M9)
 
 Register a deployment without keeping the script alive via `flow.deploy(...)`. Rust workers run `python -m rustflow execute` against `entrypoint` after executing declarative `pull_steps`, stream child `stdout`/`stderr` live over gRPC `StreamLogs` into SSE & Run Logs (persisting startup tracebacks before reporting crashes), and terminate running subprocesses immediately on cancel signals.

@@ -123,6 +123,26 @@ loaded = PostgresConnector.load("analytics-dw", api_url="http://127.0.0.1:4200")
 
 请先升级服务端，再升级 Python Worker。多个部署共用工作池时，每个 `flow.serve()` 实例会把其他部署的任务留在队列中。如果服务端不支持 `PollDeploymentWork`，SDK 会在领取任务前退出。普通工作池 Worker 仍可领取池内任意部署的任务。
 
+### 传入 Python 参数
+
+仅限位置的参数按名称提交，`*args` 使用数组。下面的函数收到 `{"seed": 0, "tags": ["a", "b"], "enabled": false}` 时，会把 `0` 传给第一个参数，保留 `factor` 的默认值，并将两个标签传入 `tags`。
+
+```python
+from rustflow import flow
+
+@flow
+def score(seed: int, /, factor: int = 2, *tags: str, enabled: bool = True):
+    return (seed * factor if enabled else seed), tags
+```
+
+运行历史按参数名保存显式传入的位置参数。JSON 中用枚举成员的值，Pydantic v2 模型使用 JSON 字段别名并保留嵌套定义。Worker 会还原列表和字典里的枚举与模型。转换失败时会在调用函数前报告出错的参数名。
+
+### 加载部署代码
+
+直接调用 `execute_entrypoint()` 时，导入模块和打开相对路径都以 `working_dir` 为准。执行完成或抛出异常后，SDK 会恢复原工作目录、导入路径和本地模块。由于 Python 多个线程会共享这些状态，同一进程内的直接调用按顺序执行。需要并行运行不同目录的代码时，请使用进程 Worker。
+
+配置 `pull_steps` 后，SDK 从注册时的项目目录推断相对路径，并考虑末尾的 `set_working_directory_step()`。若源文件在该目录外，默认采用文件名。远端目录结构不同时，请显式设置 `entrypoint`，路径以最后一步返回的目录为准。旧部署需重新注册才能更新已保存的路径和参数定义。
+
 ## 部署闭环、`pull_steps` 与 Worker 实时日志流（M8–M9）
 
 通过 `flow.deploy(...)` 免常驻注册部署；Rust Worker 按声明式 `pull_steps` 拉取最新代码后执行 `python -m rustflow execute`，实时将子进程 `stdout`/`stderr` 通过 gRPC `StreamLogs` 推入 SSE 与运行日志（启动崩溃堆栈优先落盘），并在收到取消信号时强杀运行中子进程。
