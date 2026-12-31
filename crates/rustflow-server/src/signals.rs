@@ -55,12 +55,18 @@ impl SignalHub {
         }
     }
 
-    #[cfg(test)]
-    pub fn channel_count(&self) -> usize {
+    /// Returns the number of currently tracked per-run signal channels.
+    #[must_use]
+    pub fn active_channel_count(&self) -> usize {
         self.channels
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .len()
+    }
+
+    #[cfg(test)]
+    pub fn channel_count(&self) -> usize {
+        self.active_channel_count()
     }
 }
 

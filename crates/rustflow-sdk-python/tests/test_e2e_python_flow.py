@@ -994,7 +994,12 @@ def test_python_m9_pull_steps_and_worker_live_stdout_stderr(rustflow_server: str
             res = execute_entrypoint(
                 "pkg_flow.py:zip_fn",
                 parameters={"x": 2},
-                pull_steps=[http_archive_step(f"http://127.0.0.1:{port}/bundle.zip")],
+                pull_steps=[
+                    http_archive_step(
+                        f"http://127.0.0.1:{port}/bundle.zip",
+                        allow_private_network=True,
+                    )
+                ],
                 api_url=rustflow_server,
             )
             assert res == 42
@@ -1002,7 +1007,12 @@ def test_python_m9_pull_steps_and_worker_live_stdout_stderr(rustflow_server: str
             with pytest.raises(RustflowError, match="escapes target dir"):
                 execute_entrypoint(
                     "escape.py:noop",
-                    pull_steps=[http_archive_step(f"http://127.0.0.1:{port}/evil.zip")],
+                    pull_steps=[
+                        http_archive_step(
+                            f"http://127.0.0.1:{port}/evil.zip",
+                            allow_private_network=True,
+                        )
+                    ],
                     api_url=rustflow_server,
                 )
         finally:

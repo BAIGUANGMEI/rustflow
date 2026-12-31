@@ -5,8 +5,9 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
@@ -30,7 +31,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::{ApiAuth, http_auth_middleware};
+use crate::auth::{ApiAuth, constant_time_eq, http_auth_middleware, verify_hmac_sha256_hex};
 use crate::coordinator::OrchestrationCoordinator;
 use crate::http_m7;
 use crate::log_hub::LogHub;
@@ -43,6 +44,7 @@ const EMBEDDED_UI_CSS: &str = include_str!("ui/app.css");
 const EMBEDDED_UI_JS: &str = include_str!("ui/app.js");
 const EMBEDDED_DOCS_HTML: &str = include_str!("ui/docs.html");
 const SSE_BUFFER: usize = 128;
+const MAX_WEBHOOK_BODY_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug)]
 pub(crate) struct HttpState {
@@ -53,6 +55,9 @@ pub(crate) struct HttpState {
     pub(crate) events: Arc<EventIngestor>,
     pub(crate) metrics: Arc<MetricsRegistry>,
     pub(crate) cipher: SecretCipher,
+    pub(crate) auth: ApiAuth,
+    pub(crate) webhook_secrets: Arc<std::collections::BTreeMap<String, String>>,
+    pub(crate) allow_unauthenticated_webhooks: bool,
     pub(crate) shutdown: CancellationToken,
 }
 
@@ -256,7 +261,10 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(prometheus_metrics))
-        .route("/webhooks/{slug}", post(receive_webhook))
+        .route(
+            "/webhooks/{slug}",
+            post(receive_webhook).layer(DefaultBodyLimit::max(MAX_WEBHOOK_BODY_BYTES)),
+        )
         .with_state(state.clone());
 
     let protected_routes = Router::new()
@@ -1650,13 +1658,123 @@ async fn stream_events(
 async fn receive_webhook(
     State(state): State<HttpState>,
     Path(slug): Path<String>,
-    body: Option<Json<serde_json::Value>>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     if slug.trim().is_empty() {
         return error_response(RustflowError::InvalidInput(
             "webhook slug must not be empty".to_string(),
         ));
     }
+
+    let req_path = format!("/webhooks/{slug}");
+    let configured_secret = state
+        .webhook_secrets
+        .get(&slug)
+        .or_else(|| state.webhook_secrets.get("*"));
+
+    if let Some(secret) = configured_secret {
+        let sig_ok = headers
+            .get("x-rustflow-webhook-signature")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|sig| verify_hmac_sha256_hex(secret.as_bytes(), &body, sig));
+        let token_ok = headers
+            .get("x-rustflow-webhook-token")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| {
+                headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|raw| {
+                        raw.trim()
+                            .strip_prefix("Bearer ")
+                            .or_else(|| raw.trim().strip_prefix("bearer "))
+                            .map(str::trim)
+                    })
+            })
+            .is_some_and(|tok| constant_time_eq(tok.as_bytes(), secret.as_bytes()));
+        if !sig_ok && !token_ok {
+            state
+                .auth
+                .record_audit(
+                    "webhook-caller".to_string(),
+                    "none".to_string(),
+                    "default".to_string(),
+                    "POST".to_string(),
+                    req_path,
+                    StatusCode::UNAUTHORIZED,
+                    Some("missing or invalid webhook signature/token".to_string()),
+                )
+                .await;
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "invalid or missing webhook signature or token" })),
+            )
+                .into_response();
+        }
+    } else if !state.allow_unauthenticated_webhooks {
+        match state.auth.is_any_auth_enabled().await {
+            Ok(true) => {
+                let Some(principal) = state.auth.authenticate_http_headers(&headers).await else {
+                    state
+                        .auth
+                        .record_audit(
+                            "unauthenticated".to_string(),
+                            "none".to_string(),
+                            "default".to_string(),
+                            "POST".to_string(),
+                            req_path,
+                            StatusCode::UNAUTHORIZED,
+                            Some("missing or invalid webhook credentials".to_string()),
+                        )
+                        .await;
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "error": "webhook authentication required" })),
+                    )
+                        .into_response();
+                };
+                if !principal.role.allows(rustflow_core::Role::Operator) {
+                    let msg = "forbidden: webhook ingestion requires operator or admin role";
+                    state
+                        .auth
+                        .record_audit(
+                            principal.actor,
+                            principal.role.as_str().to_string(),
+                            "default".to_string(),
+                            "POST".to_string(),
+                            req_path,
+                            StatusCode::FORBIDDEN,
+                            Some(msg.to_string()),
+                        )
+                        .await;
+                    return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+                }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                tracing::error!(error = %err, "failed to verify webhook authentication state");
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "error": "authentication backend unavailable" })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    let payload = if body.is_empty() {
+        default_empty_obj()
+    } else {
+        match serde_json::from_slice::<serde_json::Value>(&body) {
+            Ok(val) => val,
+            Err(err) => {
+                return error_response(RustflowError::InvalidInput(format!(
+                    "invalid webhook JSON body: {err}"
+                )));
+            }
+        }
+    };
 
     state.metrics.inc_webhook_requests();
     let now = now_utc();
@@ -1665,7 +1783,7 @@ async fn receive_webhook(
         name: format!("rustflow.webhook.{slug}"),
         resource_id: slug,
         resource_kind: "webhook".to_string(),
-        payload: body.map_or_else(default_empty_obj, |Json(val)| val),
+        payload,
         occurred_at: now,
         received_at: now,
     };

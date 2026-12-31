@@ -159,10 +159,19 @@ pub trait FlowRunRepo: Send + Sync {
         run_id: Uuid,
     ) -> Result<Vec<StateTransition>>;
 
-    /// Lists active (`pending` or `running`) flow runs belonging to a deployment, ordered oldest first.
+    /// Lists active (`pending`, `running`, or `cancelling`) flow runs belonging to a deployment, ordered oldest first.
     async fn list_active_runs_by_deployment(
         &self,
         deployment_id: DeploymentId,
+    ) -> Result<Vec<FlowRun>>;
+
+    /// Lists due `Scheduled` flow runs belonging to a deployment whose `scheduled_start_time`
+    /// is null or `<= cutoff`, ordered oldest first.
+    async fn list_due_scheduled_runs_by_deployment(
+        &self,
+        deployment_id: DeploymentId,
+        cutoff: DateTime<Utc>,
+        limit: u32,
     ) -> Result<Vec<FlowRun>>;
 
     /// Atomically claims up to `limit` ready `Scheduled` flow runs belonging to
@@ -518,6 +527,9 @@ pub trait GovernanceRepo: Send + Sync {
     async fn list_api_keys(&self) -> Result<Vec<ApiKeyRecord>>;
     async fn find_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKeyRecord>>;
     async fn has_active_api_keys(&self) -> Result<bool>;
+    /// Returns `true` if any API key row exists (including revoked or expired rows),
+    /// ensuring auth does not silently fail open when the last active key expires or is revoked.
+    async fn has_any_api_keys(&self) -> Result<bool>;
     async fn revoke_api_key(&self, id: ApiKeyId) -> Result<bool>;
     async fn insert_audit_log(&self, entry: &AuditLogEntry) -> Result<()>;
     async fn list_audit_logs(

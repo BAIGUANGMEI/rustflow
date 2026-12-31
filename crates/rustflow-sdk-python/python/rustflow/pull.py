@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
 import os
 import re
+import socket
 import subprocess
-import sys
 import tarfile
 import urllib.error
 import urllib.parse
@@ -18,6 +19,11 @@ from typing import Any, Optional
 
 from .blocks import AwsCredentials, S3Bucket, SecretCredential
 from .exceptions import RustflowError
+
+MAX_ARCHIVE_DOWNLOAD_BYTES = 100 * 1024 * 1024
+MAX_ARCHIVE_EXTRACTED_BYTES = 512 * 1024 * 1024
+MAX_ARCHIVE_FILES = 10_000
+_DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
 
 def git_clone_step(
@@ -65,12 +71,18 @@ def http_archive_step(
     *,
     credentials_block: Optional[str] = None,
     directory: Optional[str] = None,
+    allow_private_network: bool = False,
+    max_bytes: Optional[int] = None,
 ) -> dict[str, Any]:
     step: dict[str, Any] = {"kind": "http_archive", "url": url}
     if credentials_block:
         step["credentials_block"] = credentials_block
     if directory:
         step["directory"] = directory
+    if allow_private_network:
+        step["allow_private_network"] = True
+    if max_bytes is not None:
+        step["max_bytes"] = int(max_bytes)
     return step
 
 
@@ -88,11 +100,100 @@ def _resolve_within(root: Path, rel: str) -> Path:
     return candidate
 
 
-def _safe_extract_zip(data: bytes, target_dir: Path) -> None:
+def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv4Address):
+        o = ip.packed
+        return (
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_unspecified
+            or ip.is_multicast
+            or ip.is_reserved
+            or o[0] == 0
+            or (o[0] == 100 and (o[1] & 0xC0) == 64)
+            or (o[0] == 192 and o[1] == 0 and o[2] == 0)
+            or (o[0] == 192 and o[1] == 0 and o[2] == 2)
+            or (o[0] == 198 and (o[1] & 0xFE) == 18)
+            or (o[0] == 198 and o[1] == 51 and o[2] == 100)
+            or (o[0] == 203 and o[1] == 0 and o[2] == 113)
+            or o[0] >= 240
+        )
+    if ip.ipv4_mapped is not None:
+        return _is_disallowed_ip(ip.ipv4_mapped)
+    packed = ip.packed
+    s = [int.from_bytes(packed[i : i + 2], "big") for i in range(0, 16, 2)]
+    return (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_site_local
+        or s[:6] == [0, 0, 0, 0, 0, 0]
+        or (s[0] == 0x0064 and s[1] == 0xFF9B and s[2:6] == [0, 0, 0, 0])
+        or (s[0] == 0x0064 and s[1] == 0xFF9B and s[2] == 0x0001)
+        or (s[:4] == [0, 0, 0, 0] and s[4] == 0xFFFF and s[5] == 0)
+        or s[0] == 0x2002
+        or (s[0] == 0x2001 and s[1] == 0x0000)
+        or (s[0] == 0x0100 and s[1:4] == [0, 0, 0])
+        or (s[0] & 0xFFC0) == 0xFEC0
+        or (s[0] == 0x2001 and s[1] == 0x0DB8)
+    )
+
+
+def _validate_pull_url(url: str, *, allow_private: bool) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise RustflowError(f"http_archive requires http/https URL, got {url!r}")
+    host = parsed.hostname
+    if not host:
+        raise RustflowError(f"http_archive URL missing host: {url!r}")
+    if allow_private:
+        return
+    bare = host.strip("[]")
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _is_disallowed_ip(ip):
+            raise RustflowError(f"http_archive target IP {ip} is blocked by SSRF policy")
+        return
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(bare, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise RustflowError(f"http_archive DNS lookup failed for {bare!r}: {exc}") from exc
+    if not infos:
+        raise RustflowError(f"http_archive host {bare!r} resolved to no addresses")
+    for info in infos:
+        addr_str = info[4][0].split("%", 1)[0]
+        resolved_ip = ipaddress.ip_address(addr_str)
+        if _is_disallowed_ip(resolved_ip):
+            raise RustflowError(
+                f"http_archive target IP {resolved_ip} is blocked by SSRF policy"
+            )
+
+
+def _safe_extract_zip(
+    data: bytes,
+    target_dir: Path,
+    *,
+    max_files: int = MAX_ARCHIVE_FILES,
+    max_extracted_bytes: int = MAX_ARCHIVE_EXTRACTED_BYTES,
+) -> None:
     target_resolved = target_dir.resolve()
     target_resolved.mkdir(parents=True, exist_ok=True)
+    total_bytes = 0
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        for member in zf.infolist():
+        members = zf.infolist()
+        if len(members) > max_files:
+            raise RustflowError(
+                f"zip archive exceeds maximum file count ({len(members)} > {max_files})"
+            )
+        for member in members:
             dest = (target_resolved / member.filename).resolve()
             try:
                 dest.relative_to(target_resolved)
@@ -100,14 +201,44 @@ def _safe_extract_zip(data: bytes, target_dir: Path) -> None:
                 raise RustflowError(
                     f"unsafe archive member escapes target dir: {member.filename!r}"
                 ) from exc
-        zf.extractall(target_resolved)
+            # Reject symlinks encoded in Unix file mode bits.
+            if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                raise RustflowError(
+                    f"unsafe symlink archive member rejected: {member.filename!r}"
+                )
+            if member.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src, dest.open("wb") as out:
+                while True:
+                    chunk = src.read(_DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_extracted_bytes:
+                        raise RustflowError(
+                            f"zip archive exceeds maximum extracted size ({max_extracted_bytes} bytes)"
+                        )
+                    out.write(chunk)
 
 
-def _safe_extract_tar(data: bytes, target_dir: Path) -> None:
+def _safe_extract_tar(
+    data: bytes,
+    target_dir: Path,
+    *,
+    max_files: int = MAX_ARCHIVE_FILES,
+    max_extracted_bytes: int = MAX_ARCHIVE_EXTRACTED_BYTES,
+) -> None:
     target_resolved = target_dir.resolve()
     target_resolved.mkdir(parents=True, exist_ok=True)
+    total_bytes = 0
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
         members = tf.getmembers()
+        if len(members) > max_files:
+            raise RustflowError(
+                f"tar archive exceeds maximum file count ({len(members)} > {max_files})"
+            )
         for member in members:
             dest = (target_resolved / member.name).resolve()
             try:
@@ -125,10 +256,24 @@ def _safe_extract_tar(data: bytes, target_dir: Path) -> None:
                     f"unsafe special file archive member rejected: {member.name!r}"
                 )
             member.mode &= ~0o7000
-        if sys.version_info >= (3, 12):
-            tf.extractall(target_resolved, members=members, filter="data")
-        else:
-            tf.extractall(target_resolved, members=members)
+            if member.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            src = tf.extractfile(member)
+            if src is None:
+                continue
+            with src, dest.open("wb") as out:
+                while True:
+                    chunk = src.read(_DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_extracted_bytes:
+                        raise RustflowError(
+                            f"tar archive exceeds maximum extracted size ({max_extracted_bytes} bytes)"
+                        )
+                    out.write(chunk)
 
 
 def _extract_archive_bytes(data: bytes, hint: str, target_dir: Path) -> bool:
@@ -245,13 +390,18 @@ def _exec_git_clone(
 
 
 class _SameOriginAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, *, allow_private: bool = False) -> None:
+        super().__init__()
+        self._allow_private = allow_private
+
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        _validate_pull_url(newurl, allow_private=self._allow_private)
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected is None:
             return None
         old_p = urllib.parse.urlparse(req.full_url)
         new_p = urllib.parse.urlparse(newurl)
-        if (old_p.scheme, old_p.netloc) != (new_p.scheme, new_p.netloc):
+        if (old_p.scheme.lower(), old_p.netloc.lower()) != (new_p.scheme.lower(), new_p.netloc.lower()):
             for hdr_name in ("Authorization", "authorization"):
                 redirected.headers.pop(hdr_name, None)
                 redirected.unredirected_hdrs.pop(hdr_name, None)
@@ -266,8 +416,14 @@ def _exec_http_archive(
     api_key: Optional[str],
 ) -> Path:
     url = str(step.get("url") or "").strip()
-    if not url.lower().startswith(("http://", "https://")):
-        raise RustflowError(f"http_archive requires http/https URL, got {url!r}")
+    allow_private = bool(step.get("allow_private_network")) or (
+        os.environ.get("RUSTFLOW_ALLOW_PRIVATE_PULL") == "1"
+    )
+    _validate_pull_url(url, allow_private=allow_private)
+    max_download_bytes = int(step.get("max_bytes") or MAX_ARCHIVE_DOWNLOAD_BYTES)
+    if max_download_bytes <= 0:
+        raise RustflowError("http_archive max_bytes must be > 0")
+
     directory = step.get("directory")
     creds_block = step.get("credentials_block")
     dest = _resolve_within(root, directory) if directory else cwd
@@ -279,19 +435,30 @@ def _exec_http_archive(
         secret = _load_secret_value(str(creds_block), api_url, api_key)
         if "\r" in secret or "\n" in secret:
             raise RustflowError("http_archive credentials secret must not contain newlines")
-        req.add_unredirected_header("Authorization", f"Bearer {secret}")
+        req.add_header("Authorization", f"Bearer {secret}")
 
-    opener = urllib.request.build_opener(_SameOriginAuthRedirectHandler())
+    opener = urllib.request.build_opener(
+        _SameOriginAuthRedirectHandler(allow_private=allow_private)
+    )
+    buf = bytearray()
     try:
         with opener.open(req, timeout=120) as resp:
-            payload = resp.read()
+            while True:
+                chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > max_download_bytes:
+                    raise RustflowError(
+                        f"http_archive download exceeds maximum size ({max_download_bytes} bytes)"
+                    )
     except urllib.error.HTTPError as exc:
         msg = f"HTTP {exc.code} fetching archive {url}"
         if secret:
             msg = msg.replace(secret, "***")
         raise RustflowError(msg) from exc
 
-    if not _extract_archive_bytes(payload, url, dest):
+    if not _extract_archive_bytes(bytes(buf), url, dest):
         raise RustflowError(f"unsupported archive format for {url!r} (expected .zip or .tar.gz/.tgz)")
     return dest
 

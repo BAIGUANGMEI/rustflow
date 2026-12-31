@@ -30,12 +30,20 @@ struct M11TestServer {
     addr: SocketAddr,
     storage: Arc<dyn StorageBackend>,
     work_hub: Arc<rustflow_server::WorkNotifyHub>,
+    signals: Arc<rustflow_server::SignalHub>,
     shutdown: CancellationToken,
     task: JoinHandle<()>,
 }
 
 impl M11TestServer {
     async fn start() -> Self {
+        Self::start_with(|s| s).await
+    }
+
+    async fn start_with<F>(configure: F) -> Self
+    where
+        F: FnOnce(ServerState) -> ServerState,
+    {
         let temp_dir = TempDir::new().expect("temp dir");
         let db_path = temp_dir.path().join("rustflow_m11.db");
         let storage: Arc<dyn StorageBackend> = Arc::new(
@@ -48,8 +56,9 @@ impl M11TestServer {
         let addr = listener.local_addr().expect("local addr");
         let shutdown = CancellationToken::new();
 
-        let state = ServerState::new(storage.clone()).with_background_services(false);
+        let state = configure(ServerState::new(storage.clone()).with_background_services(false));
         let work_hub = state.work_hub.clone();
+        let signals = state.signals.clone();
         let task_shutdown = shutdown.clone();
         let task = tokio::spawn(async move {
             rustflow_server::serve(listener, state, task_shutdown)
@@ -62,6 +71,7 @@ impl M11TestServer {
             addr,
             storage,
             work_hub,
+            signals,
             shutdown,
             task,
         }
@@ -1056,4 +1066,217 @@ async fn m11_worker_session_fencing_and_stream_backpressure() {
     assert_eq!(ev_err.code(), Code::FailedPrecondition);
 
     srv.stop().await;
+}
+
+#[tokio::test]
+async fn m11_auth_fail_closed_first_last_admin_strict_workspace_and_signal_cleanup() {
+    use rustflow_core::CreateApiKeyRecord;
+    use rustflow_proto::v1;
+    use rustflow_proto::v1::orchestration_service_client::OrchestrationServiceClient;
+    use rustflow_server::auth::hash_api_key;
+    use tonic::Code;
+
+    async fn send_raw(
+        addr: SocketAddr,
+        method: Method,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> (StatusCode, Value) {
+        let stream = TcpStream::connect(addr).await.expect("tcp connect");
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = http1::handshake(io).await.expect("http1 handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", addr.to_string());
+        for (k, v) in extra_headers {
+            builder = builder.header(*k, *v);
+        }
+        let req = builder
+            .body(Full::new(Bytes::from(body)))
+            .expect("build request");
+        let resp = sender.send_request(req).await.expect("send");
+        let status = resp.status();
+        let raw = resp.into_body().collect().await.expect("body").to_bytes();
+        let json: Value = serde_json::from_slice(&raw)
+            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&raw) }));
+        (status, json)
+    }
+
+    // 1. Open mode: first key cannot be non-admin; cannot revoke last active admin key without static admin.
+    let srv_open = M11TestServer::start().await;
+    let (bad_st, _) = srv_open
+        .http_json(
+            Method::POST,
+            "/api/v1/auth/keys",
+            Some(json!({ "name": "first-op", "role": "operator", "workspace": "default" })),
+        )
+        .await;
+    assert_eq!(bad_st, StatusCode::BAD_REQUEST);
+
+    let (ok_st, admin_json) = srv_open
+        .http_json(
+            Method::POST,
+            "/api/v1/auth/keys",
+            Some(json!({ "name": "first-admin", "role": "admin", "workspace": "*" })),
+        )
+        .await;
+    assert_eq!(ok_st, StatusCode::CREATED);
+    let admin_key = admin_json["api_key"].as_str().unwrap().to_string();
+    let admin_id = admin_json["record"]["id"].as_str().unwrap().to_string();
+    let auth_hdr = format!("Bearer {admin_key}");
+
+    let (rev_st, _) = send_raw(
+        srv_open.addr,
+        Method::DELETE,
+        &format!("/api/v1/auth/keys/{admin_id}"),
+        &[("authorization", &auth_hdr)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(rev_st, StatusCode::CONFLICT);
+    srv_open.stop().await;
+
+    // 2. Expired sole DB key MUST fail closed (401), never fall back to anonymous admin.
+    let srv_expired = M11TestServer::start().await;
+    srv_expired
+        .storage
+        .governance()
+        .create_api_key(CreateApiKeyRecord {
+            name: "expired-admin".to_string(),
+            key_prefix: "rf_expired".to_string(),
+            key_hash: hash_api_key("rf_expired_secret"),
+            role: rustflow_core::Role::Admin,
+            workspace: "*".to_string(),
+            expires_at: Some(now_utc() - chrono::Duration::seconds(60)),
+        })
+        .await
+        .unwrap();
+    let (st, _) = srv_expired.http_json(Method::GET, "/api/v1/flows", None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    srv_expired.stop().await;
+
+    // 3. subscribe_signals on nonexistent run cleans up SignalHub entry immediately.
+    let srv_sig = M11TestServer::start().await;
+    let mut oc = OrchestrationServiceClient::connect(srv_sig.api_url())
+        .await
+        .unwrap();
+    let missing = FlowRunId::new();
+    let err = oc
+        .subscribe_signals(v1::SubscribeSignalsRequest {
+            flow_run_id: missing.to_string(),
+        })
+        .await
+        .expect_err("nonexistent flow run must return NotFound");
+    assert_eq!(err.code(), Code::NotFound);
+    assert_eq!(
+        srv_sig.signals.active_channel_count(),
+        0,
+        "SignalHub leaked channel after failed subscribe_signals"
+    );
+    srv_sig.stop().await;
+
+    // 4. Webhook auth (HMAC + 401 + 413 body cap) and strict_workspace_isolation.
+    let mut wh_secrets = std::collections::BTreeMap::new();
+    wh_secrets.insert("deploy".to_string(), "top-hook-secret".to_string());
+    let srv_sec = M11TestServer::start_with(move |s| {
+        s.with_api_keys(vec!["root-key".to_string()])
+            .with_scoped_keys(vec![rustflow_core::ScopedApiKeyConfig {
+                name: "staging-admin".to_string(),
+                key: "staging-key".to_string(),
+                role: rustflow_core::Role::Admin,
+                workspace: "staging".to_string(),
+            }])
+            .with_strict_workspace_isolation(true)
+            .with_webhook_secrets(wh_secrets)
+    })
+    .await;
+
+    let (ws_blocked_st, _) = send_raw(
+        srv_sec.addr,
+        Method::GET,
+        "/api/v1/variables",
+        &[
+            ("authorization", "Bearer staging-key"),
+            ("x-rustflow-workspace", "staging"),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(ws_blocked_st, StatusCode::FORBIDDEN);
+    let (ws_gov_st, _) = send_raw(
+        srv_sec.addr,
+        Method::GET,
+        "/api/v1/auth/whoami",
+        &[
+            ("authorization", "Bearer staging-key"),
+            ("x-rustflow-workspace", "staging"),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(ws_gov_st, StatusCode::OK);
+
+    // Webhook without configured secret rejects unauthenticated when server auth is enabled.
+    let (wh_unauth_st, _) = send_raw(
+        srv_sec.addr,
+        Method::POST,
+        "/webhooks/other-slug",
+        &[("content-type", "application/json")],
+        br#"{"ok":true}"#.to_vec(),
+    )
+    .await;
+    assert_eq!(wh_unauth_st, StatusCode::UNAUTHORIZED);
+
+    // Configured slug rejects invalid signature, accepts valid HMAC-SHA256, rejects >256 KiB.
+    let (wh_bad_sig_st, _) = send_raw(
+        srv_sec.addr,
+        Method::POST,
+        "/webhooks/deploy",
+        &[
+            ("x-rustflow-webhook-signature", "sha256=deadbeef"),
+            ("content-type", "application/json"),
+        ],
+        br#"{"x":1}"#.to_vec(),
+    )
+    .await;
+    assert_eq!(wh_bad_sig_st, StatusCode::UNAUTHORIZED);
+
+    let payload = br#"{"env":"prod"}"#;
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"top-hook-secret");
+    let tag = ring::hmac::sign(&key, payload);
+    let hex_sig: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let sig_hdr = format!("sha256={hex_sig}");
+    let (wh_ok_st, _) = send_raw(
+        srv_sec.addr,
+        Method::POST,
+        "/webhooks/deploy",
+        &[
+            ("x-rustflow-webhook-signature", &sig_hdr),
+            ("content-type", "application/json"),
+        ],
+        payload.to_vec(),
+    )
+    .await;
+    assert_eq!(wh_ok_st, StatusCode::ACCEPTED);
+
+    let oversized = format!(r#"{{"pad":"{}"}}"#, "a".repeat(300 * 1024));
+    let (wh_big_st, _) = send_raw(
+        srv_sec.addr,
+        Method::POST,
+        "/webhooks/deploy",
+        &[
+            ("x-rustflow-webhook-token", "top-hook-secret"),
+            ("content-type", "application/json"),
+        ],
+        oversized.into_bytes(),
+    )
+    .await;
+    assert_eq!(wh_big_st, StatusCode::PAYLOAD_TOO_LARGE);
+
+    srv_sec.stop().await;
 }

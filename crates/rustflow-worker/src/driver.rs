@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use rustflow_core::Result;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
 /// Output stream originating from a running job subprocess or container.
@@ -33,8 +33,8 @@ pub struct LogLine {
     pub line: String,
 }
 
-/// Unbounded channel sender carrying live driver output lines back to the worker.
-pub type LogLineSender = UnboundedSender<LogLine>;
+/// Bounded channel sender carrying live driver output lines back to the worker.
+pub type LogLineSender = Sender<LogLine>;
 
 /// Concrete infrastructure job rendered from a work pool's `base_job_template`.
 #[derive(Clone, Debug, PartialEq, Eq)]

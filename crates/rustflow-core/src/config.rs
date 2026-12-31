@@ -220,6 +220,10 @@ pub struct ServerConfig {
     #[serde(default)]
     pub role: ServerRole,
     #[serde(default)]
+    pub require_auth: bool,
+    #[serde(default)]
+    pub strict_workspace_isolation: bool,
+    #[serde(default)]
     pub api_keys: Vec<String>,
     #[serde(default)]
     pub scoped_keys: Vec<ScopedApiKeyConfig>,
@@ -227,6 +231,10 @@ pub struct ServerConfig {
     pub basic_auth: Vec<BasicUserConfig>,
     #[serde(default)]
     pub secret_key: Option<String>,
+    #[serde(default)]
+    pub webhook_secrets: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub allow_unauthenticated_webhooks: bool,
     #[serde(default)]
     pub allow_private_webhooks: bool,
 }
@@ -238,10 +246,14 @@ impl Default for ServerConfig {
             port: 4200,
             graceful_shutdown_secs: 30,
             role: ServerRole::All,
+            require_auth: false,
+            strict_workspace_isolation: false,
             api_keys: Vec::new(),
             scoped_keys: Vec::new(),
             basic_auth: Vec::new(),
             secret_key: None,
+            webhook_secrets: std::collections::BTreeMap::new(),
+            allow_unauthenticated_webhooks: false,
             allow_private_webhooks: false,
         }
     }
@@ -359,6 +371,39 @@ impl RustflowConfig {
         if self.server.api_keys.iter().any(|k| k.trim().is_empty()) {
             return Err(RustflowError::Config(
                 "server.api_keys entries must not be empty or whitespace".to_string(),
+            ));
+        }
+        if self
+            .server
+            .scoped_keys
+            .iter()
+            .any(|k| k.name.trim().is_empty() || k.key.trim().is_empty() || k.workspace.trim().is_empty())
+        {
+            return Err(RustflowError::Config(
+                "server.scoped_keys entries must have non-empty name, key, and workspace"
+                    .to_string(),
+            ));
+        }
+        if self
+            .server
+            .basic_auth
+            .iter()
+            .any(|u| u.username.trim().is_empty() || u.password.trim().is_empty() || u.workspace.trim().is_empty())
+        {
+            return Err(RustflowError::Config(
+                "server.basic_auth entries must have non-empty username, password, and workspace"
+                    .to_string(),
+            ));
+        }
+        if self
+            .server
+            .webhook_secrets
+            .iter()
+            .any(|(slug, secret)| slug.trim().is_empty() || secret.trim().is_empty())
+        {
+            return Err(RustflowError::Config(
+                "server.webhook_secrets entries must have non-empty slug keys and secret values"
+                    .to_string(),
             ));
         }
         if let Some(ref key) = self.server.secret_key
@@ -623,6 +668,31 @@ log_format = "json"
         let mut bad_reaper = RustflowConfig::default();
         bad_reaper.reaper.worker_stale_after_secs = 0;
         assert!(bad_reaper.validate().is_err());
+
+        let mut bad_scoped = RustflowConfig::default();
+        bad_scoped.server.scoped_keys.push(ScopedApiKeyConfig {
+            name: " ".to_string(),
+            key: "k".to_string(),
+            role: Role::Viewer,
+            workspace: "default".to_string(),
+        });
+        assert!(bad_scoped.validate().is_err());
+
+        let mut bad_basic = RustflowConfig::default();
+        bad_basic.server.basic_auth.push(BasicUserConfig {
+            username: "alice".to_string(),
+            password: "".to_string(),
+            role: Role::Operator,
+            workspace: "default".to_string(),
+        });
+        assert!(bad_basic.validate().is_err());
+
+        let mut bad_wh = RustflowConfig::default();
+        bad_wh
+            .server
+            .webhook_secrets
+            .insert("deploy".to_string(), "   ".to_string());
+        assert!(bad_wh.validate().is_err());
     }
 
     #[test]

@@ -9,6 +9,7 @@ use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use ring::digest::{SHA256, digest};
+use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustflow_core::{
     AuditLogEntry, AuditLogId, BasicUserConfig, Role, ScopedApiKeyConfig, now_utc,
@@ -68,6 +69,34 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
+/// Constant-time byte slice equality check.
+#[must_use]
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    ct_eq(a, b)
+}
+
+/// Verifies an HMAC-SHA256 hex signature (`sha256=<hex>` or raw `<hex>`) in constant time.
+#[must_use]
+pub fn verify_hmac_sha256_hex(secret: &[u8], body: &[u8], signature_header: &str) -> bool {
+    let trimmed = signature_header.trim();
+    let hex_sig = trimmed
+        .strip_prefix("sha256=")
+        .or_else(|| trimmed.strip_prefix("SHA256="))
+        .unwrap_or(trimmed);
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    let tag = hmac::sign(&key, body);
+    let expected_hex = hex_encode(tag.as_ref());
+    let provided_lower = hex_sig.to_ascii_lowercase();
+    ct_eq(provided_lower.as_bytes(), expected_hex.as_bytes())
+}
+
+fn is_governance_path(path: &str) -> bool {
+    path.starts_with("/api/v1/auth/")
+        || path == "/api/v1/auth"
+        || path.starts_with("/api/v1/workspaces")
+        || path == "/api/v1/audit-logs"
+}
+
 /// Shared authenticator supporting static keys, scoped keys, Basic Auth, and DB-backed keys.
 #[derive(Clone, Debug, Default)]
 pub struct ApiAuth {
@@ -75,6 +104,8 @@ pub struct ApiAuth {
     scoped_keys: Arc<Vec<ScopedApiKeyConfig>>,
     basic_users: Arc<Vec<BasicUserConfig>>,
     storage: Option<Arc<dyn StorageBackend>>,
+    require_auth: bool,
+    strict_workspace_isolation: bool,
 }
 
 impl ApiAuth {
@@ -91,7 +122,29 @@ impl ApiAuth {
             scoped_keys: Arc::new(Vec::new()),
             basic_users: Arc::new(Vec::new()),
             storage: None,
+            require_auth: false,
+            strict_workspace_isolation: false,
         }
+    }
+
+    #[must_use]
+    pub fn with_require_auth(mut self, require: bool) -> Self {
+        self.require_auth = require;
+        self
+    }
+
+    #[must_use]
+    pub fn with_strict_workspace_isolation(mut self, strict: bool) -> Self {
+        self.strict_workspace_isolation = strict;
+        self
+    }
+
+    /// Returns `true` if at least one static admin credential exists in config.
+    #[must_use]
+    pub fn has_static_admin(&self) -> bool {
+        !self.static_keys.is_empty()
+            || self.scoped_keys.iter().any(|k| k.role == Role::Admin)
+            || self.basic_users.iter().any(|u| u.role == Role::Admin)
     }
 
     #[must_use]
@@ -120,20 +173,71 @@ impl ApiAuth {
         self
     }
 
-    /// Returns `true` when any static credential source is configured.
+    /// Returns `true` when any static credential source is configured or `require_auth` is set.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
-        !self.static_keys.is_empty() || !self.scoped_keys.is_empty() || !self.basic_users.is_empty()
+        self.require_auth
+            || !self.static_keys.is_empty()
+            || !self.scoped_keys.is_empty()
+            || !self.basic_users.is_empty()
     }
 
-    async fn is_any_auth_enabled(&self) -> rustflow_core::Result<bool> {
+    pub async fn is_any_auth_enabled(&self) -> rustflow_core::Result<bool> {
         if self.is_enabled() {
             return Ok(true);
         }
         if let Some(ref storage) = self.storage {
-            return storage.governance().has_active_api_keys().await;
+            return storage.governance().has_any_api_keys().await;
         }
         Ok(false)
+    }
+
+    /// Authenticates HTTP request headers against static keys, Basic Auth, and DB API keys.
+    pub async fn authenticate_http_headers(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Option<AuthPrincipal> {
+        let basic_hit = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|hdr| self.authenticate_basic(hdr));
+        let token = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(extract_bearer)
+            .map(str::to_string)
+            .or_else(|| {
+                headers
+                    .get("x-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_string())
+            });
+        self.authenticate_credentials(basic_hit, token).await
+    }
+
+    pub(crate) async fn record_audit(
+        &self,
+        actor: String,
+        role: String,
+        workspace: String,
+        method: String,
+        path: String,
+        status: StatusCode,
+        detail: Option<String>,
+    ) {
+        write_audit_best_effort(
+            self.storage.as_ref(),
+            AuditEvent {
+                actor,
+                role,
+                workspace,
+                method,
+                path,
+                status,
+                detail,
+            },
+        )
+        .await;
     }
 
     /// Synchronously verifies a token against static & scoped keys (used by unit tests & gRPC).
@@ -499,6 +603,27 @@ pub async fn http_auth_middleware(
         return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
     }
 
+    if auth.strict_workspace_isolation && principal.workspace != "*" && !is_governance_path(&path) {
+        let msg = format!(
+            "forbidden: strict_workspace_isolation rejects non-wildcard workspace key `{}` on unscoped endpoint `{path}`",
+            principal.workspace
+        );
+        write_audit_best_effort(
+            auth.storage.as_ref(),
+            AuditEvent {
+                actor: principal.actor,
+                role: principal.role.as_str().to_string(),
+                workspace: req_workspace,
+                method: method.to_string(),
+                path,
+                status: StatusCode::FORBIDDEN,
+                detail: Some(msg.clone()),
+            },
+        )
+        .await;
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+    }
+
     let actor = principal.actor.clone();
     let role_str = principal.role.as_str().to_string();
     let effective_ws = if req_workspace.is_empty() {
@@ -658,6 +783,27 @@ pub async fn grpc_auth_middleware(
         return grpc_error_response("7", &msg);
     }
 
+    if auth.strict_workspace_isolation && principal.workspace != "*" {
+        let msg = format!(
+            "strict_workspace_isolation rejects non-wildcard workspace key `{}` on gRPC plane",
+            principal.workspace
+        );
+        write_audit_best_effort(
+            auth.storage.as_ref(),
+            AuditEvent {
+                actor: principal.actor,
+                role: principal.role.as_str().to_string(),
+                workspace: req_workspace,
+                method: "GRPC".to_string(),
+                path,
+                status: StatusCode::FORBIDDEN,
+                detail: Some(msg.clone()),
+            },
+        )
+        .await;
+        return grpc_error_response("7", &msg);
+    }
+
     req.extensions_mut().insert(principal);
     next.run(req).await
 }
@@ -767,5 +913,26 @@ mod tests {
             .metadata_mut()
             .insert("authorization", "Basic YWxpY2U6cHc=".parse().unwrap());
         assert!(interceptor.call(basic_req).is_ok());
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc_4231_test_vector_2() {
+        // RFC 4231 Test Case 2: Key = "Jefe", Data = "what do ya want for nothing?"
+        let expected = "sha256=5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+        assert!(verify_hmac_sha256_hex(
+            b"Jefe",
+            b"what do ya want for nothing?",
+            expected
+        ));
+        assert!(verify_hmac_sha256_hex(
+            b"Jefe",
+            b"what do ya want for nothing?",
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        ));
+        assert!(!verify_hmac_sha256_hex(
+            b"Jefe",
+            b"tampered",
+            expected
+        ));
     }
 }

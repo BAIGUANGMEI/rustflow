@@ -552,6 +552,8 @@ pub struct FlowRunFilter {
     pub scheduled_before: Option<DateTime<Utc>>,
 }
 
+pub const MAX_PAGE_LIMIT: u32 = 1_000;
+
 /// Offset-based pagination parameters.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pagination {
@@ -571,7 +573,17 @@ impl Default for Pagination {
 impl Pagination {
     #[must_use]
     pub const fn new(limit: u32, offset: u32) -> Self {
-        Self { limit, offset }
+        let clamped = if limit < 1 {
+            1
+        } else if limit > MAX_PAGE_LIMIT {
+            MAX_PAGE_LIMIT
+        } else {
+            limit
+        };
+        Self {
+            limit: clamped,
+            offset,
+        }
     }
 }
 
@@ -1239,5 +1251,13 @@ mod tests {
         let decoded_filter: EventFilter =
             serde_json::from_str(&encoded_filter).expect("deserialize filter");
         assert_eq!(decoded_filter, filter);
+    }
+
+    #[test]
+    fn pagination_clamps_to_bounds() {
+        assert_eq!(Pagination::new(0, 5).limit, 1);
+        assert_eq!(Pagination::new(0, 5).offset, 5);
+        assert_eq!(Pagination::new(50, 10).limit, 50);
+        assert_eq!(Pagination::new(u32::MAX, 0).limit, MAX_PAGE_LIMIT);
     }
 }

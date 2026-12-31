@@ -166,6 +166,14 @@ impl GovernanceRepo for PostgresStorage {
         Ok(row.get::<i64, _>("cnt") > 0)
     }
 
+    async fn has_any_api_keys(&self) -> Result<bool> {
+        let row = sqlx::query("SELECT COUNT(1) AS cnt FROM api_keys")
+            .fetch_one(self.pool())
+            .await
+            .map_err(map_pg_err)?;
+        Ok(row.get::<i64, _>("cnt") > 0)
+    }
+
     async fn revoke_api_key(&self, id: ApiKeyId) -> Result<bool> {
         let res = sqlx::query("UPDATE api_keys SET revoked = TRUE WHERE id = $1")
             .bind(id.into_uuid())

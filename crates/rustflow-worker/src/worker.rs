@@ -485,7 +485,7 @@ async fn execute_assignment(
     assignment: v1::WorkAssignment,
     cancel: CancellationToken,
 ) {
-    let mut client = WorkerServiceClient::new(unary_channel);
+    let mut client = WorkerServiceClient::new(unary_channel.clone());
     let Some(flow_run) = assignment.flow_run else {
         tracing::warn!("received WorkAssignment without flow_run payload");
         return;
@@ -517,7 +517,13 @@ async fn execute_assignment(
             return;
         }
     };
-    if let Some(ref key) = api_key {
+    let target_url = rendered
+        .env
+        .get("RUSTFLOW_API_URL")
+        .map(|s| s.trim().trim_end_matches('/'));
+    let configured_url = api_url.trim().trim_end_matches('/');
+    let same_api_server = target_url.is_none_or(|u| u == configured_url);
+    if same_api_server && let Some(ref key) = api_key {
         rendered
             .env
             .entry("RUSTFLOW_API_KEY".to_string())
@@ -530,18 +536,20 @@ async fn execute_assignment(
             .or_insert_with(|| ws.clone());
     }
 
+    let program_name = rendered.command.first().map_or("<empty>", String::as_str);
     report_event(
         &mut client,
         &worker_id,
         &session_id,
         &flow_run_id,
         "process_started",
-        format!("spawning {:?}", rendered.command),
+        format!("spawning `{program_name}`"),
         &headers,
     )
     .await;
 
     let cancelled_by_signal = Arc::new(AtomicBool::new(false));
+    let mut orch_unary_client = OrchestrationServiceClient::new(unary_channel.clone());
     let mut orch_client = OrchestrationServiceClient::new(stream_channel);
     let signal_req = auth_req(
         v1::SubscribeSignalsRequest {
@@ -556,7 +564,7 @@ async fn execute_assignment(
         .map(tonic::Response::into_inner);
 
     // Check run state AFTER subscribing so a cancel issued right before spawn is never missed.
-    if let Ok(resp) = orch_client
+    if let Ok(resp) = orch_unary_client
         .get_flow_run(auth_req(
             v1::GetFlowRunRequest {
                 flow_run_id: flow_run_id.clone(),
@@ -632,11 +640,11 @@ async fn execute_assignment(
         }
     });
 
-    let mut orch_log_client = orch_client.clone();
+    let mut orch_log_client = OrchestrationServiceClient::new(unary_channel);
     let log_headers = headers.clone();
     let log_flow_run_id = flow_run_id.clone();
     let logger_name = format!("worker.{}", driver.driver_type());
-    let (log_tx, mut log_rx) = tokio::sync::mpsc::unbounded_channel::<LogLine>();
+    let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<LogLine>(2_048);
     let log_forwarder = tokio::spawn(async move {
         let mut batch: Vec<v1::LogEntryMessage> = Vec::with_capacity(32);
         let mut flush_tick = tokio::time::interval(Duration::from_millis(100));
@@ -693,7 +701,12 @@ async fn execute_assignment(
         .await;
     signal_stop.cancel();
     signal_handle.abort();
-    let _ = log_forwarder.await;
+    if tokio::time::timeout(Duration::from_secs(5), log_forwarder)
+        .await
+        .is_err()
+    {
+        tracing::warn!(flow_run_id = %flow_run_id, "timed out waiting for worker log forwarder to flush");
+    }
 
     if cancelled_by_signal.load(Ordering::SeqCst) {
         report_event(

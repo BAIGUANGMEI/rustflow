@@ -740,6 +740,14 @@ enum WorkerCommands {
         #[arg(long, default_value = "default")]
         namespace: String,
 
+        /// Kubernetes Secret name providing `RUSTFLOW_API_KEY` via `secretKeyRef` (avoids plaintext in Pod specs).
+        #[arg(long, env = "RUSTFLOW_K8S_API_KEY_SECRET_NAME")]
+        api_key_secret_name: Option<String>,
+
+        /// Key inside the Kubernetes Secret holding the API key.
+        #[arg(long, env = "RUSTFLOW_K8S_API_KEY_SECRET_KEY", default_value = "api-key")]
+        api_key_secret_key: String,
+
         /// Seconds to wait for in-flight runs to finish on SIGTERM/Ctrl+C before cancelling them.
         #[arg(long, env = "RUSTFLOW_WORKER_DRAIN_TIMEOUT_SECS", default_value_t = 30)]
         drain_timeout_secs: u64,
@@ -1035,10 +1043,14 @@ async fn run() -> Result<()> {
                 let state = ServerState::new(storage.clone())
                     .with_broker(broker.clone())
                     .with_role(cfg.server.role)
+                    .with_require_auth(cfg.server.require_auth)
+                    .with_strict_workspace_isolation(cfg.server.strict_workspace_isolation)
                     .with_api_keys(cfg.server.api_keys.clone())
                     .with_scoped_keys(cfg.server.scoped_keys.clone())
                     .with_basic_auth(cfg.server.basic_auth.clone())
                     .with_secret_key(cfg.server.secret_key.clone())
+                    .with_webhook_secrets(cfg.server.webhook_secrets.clone())
+                    .with_allow_unauthenticated_webhooks(cfg.server.allow_unauthenticated_webhooks)
                     .with_allow_private_webhooks(cfg.server.allow_private_webhooks)
                     .with_scheduler_config(sched_cfg)
                     .with_reaper_config(reaper_cfg)
@@ -1097,6 +1109,8 @@ async fn run() -> Result<()> {
                 driver,
                 default_image,
                 namespace,
+                api_key_secret_name,
+                api_key_secret_key,
                 drain_timeout_secs,
             } => {
                 init_tracing(&ObservabilityConfig::default());
@@ -1134,16 +1148,23 @@ async fn run() -> Result<()> {
                     "kubernetes" => {
                         #[cfg(feature = "kubernetes")]
                         {
+                            if resolved_api_key.is_some() && api_key_secret_name.is_none() {
+                                tracing::warn!(
+                                    "kubernetes driver running with RUSTFLOW_API_KEY and no --api-key-secret-name; Job specs will contain plaintext API keys in etcd"
+                                );
+                            }
                             let cfg = rustflow_worker::KubernetesDriverConfig {
                                 default_namespace: namespace,
                                 default_image,
+                                api_key_secret_name,
+                                api_key_secret_key,
                                 ..rustflow_worker::KubernetesDriverConfig::default()
                             };
                             Arc::new(rustflow_worker::KubernetesDriver::connect_default(cfg).await?)
                         }
                         #[cfg(not(feature = "kubernetes"))]
                         {
-                            let _ = (default_image, namespace);
+                            let _ = (default_image, namespace, api_key_secret_name, api_key_secret_key);
                             return Err(RustflowError::Config(
                                 "kubernetes driver requires compiling with `--features kubernetes`"
                                     .to_string(),

@@ -75,7 +75,7 @@ fn parse_concurrency_spec(details: &serde_json::Value) -> Option<ConcurrencySpec
         .get("concurrency_ttl_ms")
         .and_then(serde_json::Value::as_i64)
         .unwrap_or(DEFAULT_CONCURRENCY_TTL_MS)
-        .max(100);
+        .clamp(100, rustflow_core::MAX_LEASE_TTL_MS);
     let retry_after_ms = details
         .get("concurrency_retry_after_ms")
         .and_then(serde_json::Value::as_u64)

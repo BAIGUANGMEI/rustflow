@@ -61,10 +61,14 @@ pub struct ServerState {
     pub metrics: Arc<MetricsRegistry>,
     pub start_background_services: bool,
     pub role: ServerRole,
+    pub require_auth: bool,
+    pub strict_workspace_isolation: bool,
     pub api_keys: Vec<String>,
     pub scoped_keys: Vec<ScopedApiKeyConfig>,
     pub basic_auth: Vec<BasicUserConfig>,
     pub secret_key: Option<String>,
+    pub webhook_secrets: std::collections::BTreeMap<String, String>,
+    pub allow_unauthenticated_webhooks: bool,
     pub allow_private_webhooks: bool,
     pub scheduler_config: SchedulerConfig,
     pub reaper_config: ReaperConfig,
@@ -93,10 +97,14 @@ impl ServerState {
             metrics,
             start_background_services: true,
             role: ServerRole::All,
+            require_auth: false,
+            strict_workspace_isolation: false,
             api_keys: Vec::new(),
             scoped_keys: Vec::new(),
             basic_auth: Vec::new(),
             secret_key: None,
+            webhook_secrets: std::collections::BTreeMap::new(),
+            allow_unauthenticated_webhooks: false,
             allow_private_webhooks: false,
             scheduler_config: SchedulerConfig::default(),
             reaper_config: ReaperConfig::default(),
@@ -170,6 +178,33 @@ impl ServerState {
     }
 
     #[must_use]
+    pub fn with_require_auth(mut self, require: bool) -> Self {
+        self.require_auth = require;
+        self
+    }
+
+    #[must_use]
+    pub fn with_strict_workspace_isolation(mut self, strict: bool) -> Self {
+        self.strict_workspace_isolation = strict;
+        self
+    }
+
+    #[must_use]
+    pub fn with_webhook_secrets(
+        mut self,
+        secrets: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        self.webhook_secrets = secrets;
+        self
+    }
+
+    #[must_use]
+    pub fn with_allow_unauthenticated_webhooks(mut self, allow: bool) -> Self {
+        self.allow_unauthenticated_webhooks = allow;
+        self
+    }
+
+    #[must_use]
     pub fn with_scheduler_config(mut self, config: SchedulerConfig) -> Self {
         self.scheduler_config = config;
         self
@@ -211,6 +246,8 @@ pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToke
     let auth = ApiAuth::new(state.api_keys.clone())
         .with_scoped_keys(state.scoped_keys.clone())
         .with_basic_auth(state.basic_auth.clone())
+        .with_require_auth(state.require_auth)
+        .with_strict_workspace_isolation(state.strict_workspace_isolation)
         .with_storage(state.storage.clone());
     let cipher = SecretCipher::from_optional_key(state.secret_key.as_deref());
     let http_router = http::build_http_router(
@@ -222,6 +259,9 @@ pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToke
             events: state.events.clone(),
             metrics: state.metrics.clone(),
             cipher,
+            auth: auth.clone(),
+            webhook_secrets: Arc::new(state.webhook_secrets.clone()),
+            allow_unauthenticated_webhooks: state.allow_unauthenticated_webhooks,
             shutdown: shutdown.child_token(),
         },
         auth.clone(),

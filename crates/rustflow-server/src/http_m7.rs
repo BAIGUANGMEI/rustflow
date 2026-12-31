@@ -740,6 +740,12 @@ pub(crate) async fn create_api_key(
         ));
     }
     if let Some(Extension(ref p)) = principal {
+        if p.is_anonymous && req.role != Role::Admin {
+            return error_response(RustflowError::InvalidInput(
+                "the first API key in open mode must have role `admin` to avoid admin lockout"
+                    .to_string(),
+            ));
+        }
         if !p.role.allows(req.role) {
             return (
                 StatusCode::FORBIDDEN,
@@ -793,29 +799,56 @@ pub(crate) async fn revoke_api_key(
             )));
         }
     };
-    if let Some(Extension(ref p)) = principal
-        && p.workspace != "*"
+    match state
+        .coordinator
+        .storage()
+        .governance()
+        .list_api_keys()
+        .await
     {
-        match state
-            .coordinator
-            .storage()
-            .governance()
-            .list_api_keys()
-            .await
-        {
-            Ok(keys) => {
-                if let Some(target) = keys.into_iter().find(|k| k.id == key_id)
-                    && target.workspace != p.workspace
-                {
-                    return (
-                        StatusCode::FORBIDDEN,
-                        Json(json!({ "error": format!("forbidden: principal restricted to workspace `{}`", p.workspace) })),
-                    )
-                        .into_response();
+        Ok(keys) => {
+            if let Some(Extension(ref p)) = principal
+                && p.workspace != "*"
+                && let Some(target) = keys.iter().find(|k| k.id == key_id)
+                && target.workspace != p.workspace
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": format!("forbidden: principal restricted to workspace `{}`", p.workspace) })),
+                )
+                    .into_response();
+            }
+            if !state.auth.has_static_admin() {
+                let now = rustflow_core::now_utc();
+                let target_is_active_admin = keys.iter().any(|k| {
+                    k.id == key_id
+                        && k.role == Role::Admin
+                        && !k.revoked
+                        && k.expires_at.is_none_or(|exp| exp > now)
+                });
+                if target_is_active_admin {
+                    let remaining_admins = keys
+                        .iter()
+                        .filter(|k| {
+                            k.id != key_id
+                                && k.role == Role::Admin
+                                && !k.revoked
+                                && k.expires_at.is_none_or(|exp| exp > now)
+                        })
+                        .count();
+                    if remaining_admins == 0 {
+                        return (
+                            StatusCode::CONFLICT,
+                            Json(json!({
+                                "error": "cannot revoke the last active admin API key without static admin credentials configured"
+                            })),
+                        )
+                            .into_response();
+                    }
                 }
             }
-            Err(err) => return error_response(err),
         }
+        Err(err) => return error_response(err),
     }
     match state
         .coordinator

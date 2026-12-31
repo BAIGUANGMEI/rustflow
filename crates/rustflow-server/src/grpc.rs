@@ -594,15 +594,36 @@ impl OrchestrationService for OrchestrationGrpcService {
         let flow_run_id: FlowRunId = parse_id(&request.into_inner().flow_run_id, "flow_run_id")?;
 
         // Subscribe BEFORE inspecting DB state so concurrent cancellation signals are never lost.
-        let mut rx = self.coordinator.signals().subscribe(flow_run_id);
+        struct SignalCleanupGuard {
+            signals: Arc<crate::signals::SignalHub>,
+            flow_run_id: FlowRunId,
+        }
+        impl Drop for SignalCleanupGuard {
+            fn drop(&mut self) {
+                self.signals.cleanup_if_unused(self.flow_run_id);
+            }
+        }
 
-        let run = self
+        let mut rx = self.coordinator.signals().subscribe(flow_run_id);
+        let cleanup_guard = SignalCleanupGuard {
+            signals: self.coordinator.signals().clone(),
+            flow_run_id,
+        };
+
+        let run = match self
             .coordinator
             .storage()
             .flow_runs()
             .get_flow_run(flow_run_id)
             .await
-            .map_err(map_err_to_status)?;
+        {
+            Ok(run) => run,
+            Err(err) => {
+                drop(rx);
+                drop(cleanup_guard);
+                return Err(map_err_to_status(err));
+            }
+        };
 
         let (tx, stream_rx) = mpsc::channel(32);
 
@@ -620,8 +641,8 @@ impl OrchestrationService for OrchestrationGrpcService {
         }
 
         let shutdown = self.shutdown.clone();
-        let signals = self.coordinator.signals().clone();
         tokio::spawn(async move {
+            let _cleanup_guard = cleanup_guard;
             loop {
                 tokio::select! {
                     () = shutdown.cancelled() => break,
@@ -640,7 +661,6 @@ impl OrchestrationService for OrchestrationGrpcService {
                 }
             }
             drop(rx);
-            signals.cleanup_if_unused(flow_run_id);
         });
 
         Ok(Response::new(ReceiverStream::new(stream_rx)))

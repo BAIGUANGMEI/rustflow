@@ -2549,6 +2549,10 @@ async fn conformance_artifacts_dag_logs_blocks_governance(backend: Arc<dyn Stora
             .expect("revoke key")
     );
     assert!(!backend.governance().has_active_api_keys().await.unwrap());
+    assert!(
+        backend.governance().has_any_api_keys().await.unwrap(),
+        "has_any_api_keys must remain true after revoking sole key to prevent fail-open auth"
+    );
 
     backend
         .governance()
@@ -2770,6 +2774,108 @@ async fn conformance_resilience_recovery_queries(backend: Arc<dyn StorageBackend
             .iter()
             .any(|r| r.id == run_a.id)
     );
+
+    // Verify list_due_scheduled_runs_by_deployment returns only due Scheduled runs for that deployment.
+    let due_dep = backend
+        .deployments()
+        .upsert_deployment(UpsertDeployment::new(flow.id, "due-query-dep"))
+        .await
+        .expect("due dep");
+    let due_run = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: Some(due_dep.id),
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "due-now".to_string(),
+            initial_state: RunState::scheduled(Some(now - chrono::Duration::seconds(5))),
+            parameters: json!({}),
+            idempotency_key: None,
+            skip_late_expiration: false,
+        })
+        .await
+        .expect("due run");
+    let _future_run = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun {
+            flow_id: flow.id,
+            deployment_id: Some(due_dep.id),
+            work_pool_id: Some(pool.id),
+            work_queue_id: None,
+            parent_task_run_id: None,
+            root_flow_run_id: None,
+            name: "future-later".to_string(),
+            initial_state: RunState::scheduled(Some(now + chrono::Duration::seconds(60))),
+            parameters: json!({}),
+            idempotency_key: None,
+            skip_late_expiration: false,
+        })
+        .await
+        .expect("future run");
+    let due_list = backend
+        .flow_runs()
+        .list_due_scheduled_runs_by_deployment(due_dep.id, now, 10)
+        .await
+        .expect("list due");
+    assert_eq!(due_list.len(), 1);
+    assert_eq!(due_list[0].id, due_run.id);
+
+    // Verify storage-layer acquire_lease and renew_lease reject TTLs > MAX_LEASE_TTL_MS.
+    backend
+        .leases()
+        .upsert_concurrency_limit(UpsertConcurrencyLimit {
+            tag: "ttl-bound-tag".to_string(),
+            max_slots: 2,
+            slot_decay_per_second: 0.0,
+            active: true,
+        })
+        .await
+        .expect("upsert limit");
+    let err = backend
+        .leases()
+        .acquire_lease(
+            AcquireLeaseRequest {
+                tag: "ttl-bound-tag".to_string(),
+                holder_id: "h1".to_string(),
+                slots: 1,
+                ttl_ms: rustflow_core::MAX_LEASE_TTL_MS + 1,
+            },
+            now,
+        )
+        .await
+        .expect_err("oversized acquire_lease ttl must fail");
+    assert!(matches!(err, RustflowError::InvalidInput(_)));
+
+    let acquired = backend
+        .leases()
+        .acquire_lease(
+            AcquireLeaseRequest {
+                tag: "ttl-bound-tag".to_string(),
+                holder_id: "h1".to_string(),
+                slots: 1,
+                ttl_ms: 5_000,
+            },
+            now,
+        )
+        .await
+        .expect("valid acquire_lease");
+    let AcquireLeaseOutcome::Acquired(lease) = acquired else {
+        panic!("expected acquired lease");
+    };
+    let renew_err = backend
+        .leases()
+        .renew_lease(
+            lease.id,
+            now + chrono::Duration::milliseconds(rustflow_core::MAX_LEASE_TTL_MS + 1_000),
+            now,
+        )
+        .await
+        .expect_err("oversized renew_lease ttl must fail");
+    assert!(matches!(renew_err, RustflowError::InvalidInput(_)));
+    let _ = backend.leases().release_lease(lease.id).await;
 }
 
 #[tokio::test]

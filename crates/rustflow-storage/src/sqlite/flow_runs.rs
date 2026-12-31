@@ -502,6 +502,37 @@ impl FlowRunRepo for SqliteStorage {
         rows.iter().map(row_to_flow_run).collect()
     }
 
+    async fn list_due_scheduled_runs_by_deployment(
+        &self,
+        deployment_id: DeploymentId,
+        cutoff: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<FlowRun>> {
+        let limit = limit.clamp(1, rustflow_core::MAX_PAGE_LIMIT);
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
+                name, state_type, state_name, state_message, state_data_ref, state_details_json, parameters_json,
+                idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
+            FROM flow_runs
+            WHERE deployment_id = ?1
+              AND state_type = 'scheduled'
+              AND (scheduled_start_time IS NULL OR scheduled_start_time <= ?2)
+            ORDER BY COALESCE(scheduled_start_time, created_at) ASC, id ASC
+            LIMIT ?3
+            "#,
+        )
+        .bind(encode_uuid(deployment_id.into_uuid()))
+        .bind(encode_ts(cutoff))
+        .bind(i64::from(limit))
+        .fetch_all(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_flow_run).collect()
+    }
+
     async fn claim_pending_flow_runs_for_worker_session(
         &self,
         work_pool_id: WorkPoolId,

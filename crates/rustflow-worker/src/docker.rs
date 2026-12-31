@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::driver::{ExecutionReport, InfraDriver, LogLine, LogLineSender, LogStream, RenderedJob};
 
 const OUTPUT_TAIL_LIMIT_BYTES: usize = 4_096;
+const MAX_LINE_BYTES: usize = 64 * 1024;
 
 fn append_tail(buf: &mut Vec<u8>, bytes: &[u8]) {
     buf.extend_from_slice(bytes);
@@ -38,15 +39,32 @@ fn push_line_chunk(
     let Some(tx) = log_tx else {
         return;
     };
-    pending.extend_from_slice(chunk);
-    while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
-        let mut raw_line = pending.drain(..=pos).collect::<Vec<u8>>();
-        raw_line.pop();
-        if raw_line.last() == Some(&b'\r') {
-            raw_line.pop();
+    let mut rest = chunk;
+    while !rest.is_empty() {
+        let space = MAX_LINE_BYTES.saturating_sub(pending.len());
+        let nl_pos = rest.iter().position(|&b| b == b'\n');
+        match nl_pos {
+            Some(pos) if pos <= space => {
+                pending.extend_from_slice(&rest[..pos]);
+                if pending.last() == Some(&b'\r') {
+                    pending.pop();
+                }
+                let line = String::from_utf8_lossy(pending).into_owned();
+                let _ = tx.try_send(LogLine { stream, line });
+                pending.clear();
+                rest = &rest[pos + 1..];
+            }
+            _ => {
+                let take = rest.len().min(space);
+                pending.extend_from_slice(&rest[..take]);
+                rest = &rest[take..];
+                if pending.len() >= MAX_LINE_BYTES {
+                    let line = String::from_utf8_lossy(pending).into_owned();
+                    let _ = tx.try_send(LogLine { stream, line });
+                    pending.clear();
+                }
+            }
         }
-        let line = String::from_utf8_lossy(&raw_line).into_owned();
-        let _ = tx.send(LogLine { stream, line });
     }
 }
 
@@ -59,7 +77,7 @@ fn flush_pending_line(pending: &mut Vec<u8>, stream: LogStream, log_tx: Option<&
             pending.pop();
         }
         let line = String::from_utf8_lossy(pending).into_owned();
-        let _ = tx.send(LogLine { stream, line });
+        let _ = tx.try_send(LogLine { stream, line });
     }
     pending.clear();
 }
@@ -288,5 +306,26 @@ impl InfraDriver for DockerDriver {
             stderr_tail,
             success: exit_code == Some(0),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_line_chunk_caps_newline_free_output_at_max_line_bytes() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let mut pending = Vec::new();
+        let mut tail = Vec::new();
+        let huge = vec![b'x'; MAX_LINE_BYTES + 123];
+        push_line_chunk(&mut pending, &mut tail, &huge, LogStream::Stdout, Some(&tx));
+        assert_eq!(pending.len(), 123);
+        let first = rx.try_recv().expect("flushed capped line");
+        assert_eq!(first.line.len(), MAX_LINE_BYTES);
+        flush_pending_line(&mut pending, LogStream::Stdout, Some(&tx));
+        let second = rx.try_recv().expect("flushed remainder");
+        assert_eq!(second.line.len(), 123);
+        assert!(pending.is_empty());
     }
 }

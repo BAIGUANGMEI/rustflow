@@ -38,8 +38,11 @@ fn is_disallowed_ipv4(v4: Ipv4Addr) -> bool {
         || v4.is_unspecified()
         || v4.is_multicast()
         || v4.is_broadcast()
+        || o[0] == 0
         || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
         || (o[0] == 192 && o[1] == 0 && o[2] == 2)
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)
         || (o[0] == 198 && o[1] == 51 && o[2] == 100)
         || (o[0] == 203 && o[1] == 0 && o[2] == 113)
         || o[0] >= 240
@@ -56,8 +59,21 @@ fn is_disallowed_ip(ip: IpAddr) -> bool {
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
+                // Deprecated IPv4-compatible ::/96
+                || s[0..6] == [0, 0, 0, 0, 0, 0]
+                // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0])
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001)
+                // IPv4-translated ::ffff:0:0:0/96
+                || (s[0..4] == [0, 0, 0, 0] && s[4] == 0xffff && s[5] == 0)
+                // 6to4 2002::/16, Teredo 2001::/32, discard 100::/64
+                || s[0] == 0x2002
+                || (s[0] == 0x2001 && s[1] == 0x0000)
+                || (s[0] == 0x0100 && s[1..4] == [0, 0, 0])
+                // ULA fc00::/7, link-local fe80::/10, site-local fec0::/10, documentation 2001:db8::/32
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
                 || (s[0] == 0x2001 && s[1] == 0x0db8)
         }
     }
@@ -410,11 +426,18 @@ impl ActionExecutor for DefaultActionExecutor {
                             CollisionStrategy::CancelOld => {
                                 let to_cancel = (active.len() as i64 + 1 - limit).max(0) as usize;
                                 for old_run in active.into_iter().take(to_cancel) {
+                                    if old_run.state_type == StateType::Cancelling {
+                                        continue;
+                                    }
                                     let reason = format!(
                                         "superseded by automation `{}` (collision_strategy=cancel_old)",
                                         ctx.automation_name
                                     );
-                                    let target_state = if old_run.state_type == StateType::Running {
+                                    let is_active = matches!(
+                                        old_run.state_type,
+                                        StateType::Pending | StateType::Running
+                                    );
+                                    let target_state = if is_active {
                                         RunState::cancelling().with_message(&reason)
                                     } else {
                                         RunState::cancelled().with_message(&reason)
@@ -431,7 +454,9 @@ impl ActionExecutor for DefaultActionExecutor {
                                         .await
                                     {
                                         Ok(_) => {
-                                            if let Some(ref handler) = self.cancel_handler {
+                                            if is_active
+                                                && let Some(ref handler) = self.cancel_handler
+                                            {
                                                 handler(old_run.id, reason);
                                             }
                                         }
@@ -770,5 +795,128 @@ mod tests {
             .unwrap();
         let created = runs.iter().find(|r| r.name == "auto-guarded-dep").unwrap();
         assert_eq!(created.state_type, StateType::Cancelled);
+    }
+
+    #[test]
+    fn ssrf_filter_blocks_additional_reserved_and_embedded_ipv6_ranges() {
+        for raw in [
+            "0.0.0.1",
+            "192.0.0.1",
+            "198.18.0.1",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b:1::10.0.0.1",
+            "::127.0.0.1",
+            "::ffff:0:127.0.0.1",
+            "2002:7f00:0001::",
+            "2001::1",
+            "100::1",
+            "fec0::1",
+        ] {
+            let ip: IpAddr = raw.parse().expect("valid ip");
+            assert!(is_disallowed_ip(ip), "expected {raw} to be blocked");
+        }
+        let public_v4: IpAddr = "93.184.216.34".parse().unwrap();
+        let public_v6: IpAddr = "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap();
+        assert!(!is_disallowed_ip(public_v4));
+        assert!(!is_disallowed_ip(public_v6));
+    }
+
+    #[tokio::test]
+    async fn trigger_deployment_cancel_old_transitions_pending_and_preserves_cancelling() {
+        use rustflow_core::{UpsertDeployment, UpsertFlow, UpsertWorkPool};
+        use rustflow_storage::SqliteStorage;
+        use std::sync::atomic::Ordering;
+
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("ns", "action-co"))
+            .await
+            .unwrap();
+        let pool = storage
+            .work_pools()
+            .upsert_work_pool(UpsertWorkPool::new("pool-action-co", "process"))
+            .await
+            .unwrap();
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                flow_id: flow.id,
+                work_pool_id: Some(pool.id),
+                name: "co-action-dep".to_string(),
+                concurrency_limit: Some(1),
+                collision_strategy: CollisionStrategy::CancelOld,
+                ..UpsertDeployment::new(flow.id, "co-action-dep")
+            })
+            .await
+            .unwrap();
+
+        let pending = storage
+            .flow_runs()
+            .create_flow_run(CreateFlowRun {
+                flow_id: flow.id,
+                deployment_id: Some(dep.id),
+                work_pool_id: Some(pool.id),
+                work_queue_id: None,
+                parent_task_run_id: None,
+                root_flow_run_id: None,
+                name: "old-pending".to_string(),
+                initial_state: RunState::pending(),
+                parameters: json!({}),
+                idempotency_key: None,
+                skip_late_expiration: false,
+            })
+            .await
+            .unwrap();
+
+        let cancels = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cancels_cb = cancels.clone();
+        let exec =
+            DefaultActionExecutor::new(storage.clone()).with_cancel_handler(Arc::new(move |_, _| {
+                cancels_cb.fetch_add(1, Ordering::SeqCst);
+            }));
+        let ctx = sample_context();
+
+        exec.execute(
+            &ActionSpec::TriggerDeployment {
+                deployment_id: dep.id,
+                parameters: json!({}),
+                name_prefix: Some("t1".to_string()),
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(pending.id)
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Cancelling
+        );
+        assert_eq!(cancels.load(Ordering::SeqCst), 1);
+
+        exec.execute(
+            &ActionSpec::TriggerDeployment {
+                deployment_id: dep.id,
+                parameters: json!({}),
+                name_prefix: Some("t2".to_string()),
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            storage
+                .flow_runs()
+                .get_flow_run(pending.id)
+                .await
+                .unwrap()
+                .state_type,
+            StateType::Cancelling
+        );
+        assert_eq!(cancels.load(Ordering::SeqCst), 1);
     }
 }

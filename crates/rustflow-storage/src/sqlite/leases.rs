@@ -232,10 +232,11 @@ impl LeaseRepo for SqliteStorage {
                 "lease slots must be > 0".to_string(),
             ));
         }
-        if req.ttl_ms <= 0 {
-            return Err(RustflowError::InvalidInput(
-                "lease ttl_ms must be > 0".to_string(),
-            ));
+        if req.ttl_ms <= 0 || req.ttl_ms > rustflow_core::MAX_LEASE_TTL_MS {
+            return Err(RustflowError::InvalidInput(format!(
+                "lease ttl_ms must be within 1..={}",
+                rustflow_core::MAX_LEASE_TTL_MS
+            )));
         }
         let expires_at_dt = Duration::try_milliseconds(req.ttl_ms)
             .and_then(|d| now.checked_add_signed(d))
@@ -355,6 +356,13 @@ impl LeaseRepo for SqliteStorage {
         new_expires_at: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<ConcurrencyLease> {
+        let ttl_ms = (new_expires_at - now).num_milliseconds();
+        if new_expires_at <= now || ttl_ms > rustflow_core::MAX_LEASE_TTL_MS {
+            return Err(RustflowError::InvalidInput(format!(
+                "renewed lease expiry must be within 1..={}ms from now",
+                rustflow_core::MAX_LEASE_TTL_MS
+            )));
+        }
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
         let lease_id_str = encode_uuid(lease_id.into_uuid());
         let now_us = encode_ts(now);

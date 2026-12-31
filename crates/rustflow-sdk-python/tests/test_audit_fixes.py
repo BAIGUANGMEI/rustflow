@@ -226,6 +226,7 @@ def test_http_archive_strips_auth_on_cross_origin_redirect_and_extracts_presigne
                     url=f"{api_url}/download.tar.gz?sig=abc",
                     credentials_block="archive-tok",
                     directory="extracted",
+                    allow_private_network=True,
                 )
             ],
             base_dir=tmp_path,
@@ -616,7 +617,12 @@ def test_execute_entrypoint_chdir_inside_pulled_dir_and_restores_cwd(
     try:
         res = execute_entrypoint(
             "job.py:main",
-            pull_steps=[http_archive_step(f"http://127.0.0.1:{port}/bundle.tar.gz")],
+            pull_steps=[
+                http_archive_step(
+                    f"http://127.0.0.1:{port}/bundle.tar.gz",
+                    allow_private_network=True,
+                )
+            ],
             api_url=rustflow_server,
         )
         assert res == "hello-from-relative-cwd"
@@ -722,3 +728,89 @@ def test_flow_serve_sends_offline_heartbeat_on_exit(rustflow_server: str) -> Non
     _, workers_resp = _http_json("GET", f"{rustflow_server}/api/v1/work-pools/{pool_id}/workers")
     w = next(w for w in workers_resp["workers"] if w["name"] == "serve-hb-worker")
     assert w["status"] == "offline"
+
+
+def test_http_archive_blocks_private_ips_by_default_and_enforces_caps(tmp_path: Path) -> None:
+    import zipfile
+
+    for blocked in (
+        "http://127.0.0.1:4200/a.zip",
+        "http://169.254.169.254/latest/meta-data/a.zip",
+        "http://[64:ff9b::169.254.169.254]/a.zip",
+    ):
+        with pytest.raises(RustflowError, match="SSRF policy"):
+            execute_pull_steps([http_archive_step(blocked)], base_dir=tmp_path)
+
+    # Same-origin redirect must preserve Authorization header while download cap rejects oversized body.
+    seen_auth: list[str | None] = []
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("big.txt", b"A" * 4096)
+    zip_bytes = zbuf.getvalue()
+
+    class SameOriginHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/api/v1/blocks/secret-credential/same-tok"):
+                body = json.dumps({"block": {"name": "same-tok", "data": {"value": "tok-123"}}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            seen_auth.append(self.headers.get("Authorization"))
+            if self.path == "/redir.zip":
+                self.send_response(302)
+                self.send_header("Location", "/final.zip")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(len(zip_bytes)))
+            self.end_headers()
+            self.wfile.write(zip_bytes)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SameOriginHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        execute_pull_steps(
+            [
+                http_archive_step(
+                    f"{base}/redir.zip",
+                    credentials_block="same-tok",
+                    directory="same-out",
+                    allow_private_network=True,
+                )
+            ],
+            base_dir=tmp_path,
+            api_url=base,
+        )
+        assert seen_auth == ["Bearer tok-123", "Bearer tok-123"]
+        assert (tmp_path / "same-out" / "big.txt").read_bytes() == b"A" * 4096
+
+        with pytest.raises(RustflowError, match="maximum size"):
+            execute_pull_steps(
+                [
+                    http_archive_step(
+                        f"{base}/final.zip",
+                        allow_private_network=True,
+                        max_bytes=16,
+                    )
+                ],
+                base_dir=tmp_path,
+            )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # Zip-bomb guard must enforce actual decompressed byte budget.
+    from rustflow.pull import _safe_extract_zip
+
+    with pytest.raises(RustflowError, match="maximum extracted size"):
+        _safe_extract_zip(zip_bytes, tmp_path / "bomb", max_extracted_bytes=100)
