@@ -10,7 +10,7 @@ repository.workspace = true
 [features]
 default = ["docker"]
 docker = ["dep:bollard"]
-kubernetes = ["dep:kube", "dep:k8s-openapi"]
+kubernetes = ["dep:kube", "dep:k8s-openapi", "tokio-util/compat"]
 
 [lints]
 workspace = true
@@ -31,3 +31,6 @@ tokio-util.workspace = true
 tonic.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

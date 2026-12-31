@@ -13,17 +13,15 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::Client;
 use kube::api::{Api, DeleteParams, ListParams, LogParams, PostParams};
 use rustflow_core::{Result, RustflowError};
+use tokio::io::AsyncReadExt;
+use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::driver::{ExecutionReport, InfraDriver, RenderedJob};
+use crate::driver::{ExecutionReport, InfraDriver, LogStream, RenderedJob};
+use crate::output::OutputCapture;
 
-const OUTPUT_TAIL_LIMIT_BYTES: usize = 4_096;
-
-fn tail_string(bytes: &[u8]) -> String {
-    let start = bytes.len().saturating_sub(OUTPUT_TAIL_LIMIT_BYTES);
-    String::from_utf8_lossy(&bytes[start..]).into_owned()
-}
+const LOG_WINDOW_BYTES: i64 = 64 * 1024;
 
 fn sanitize_label_value(raw: &str) -> String {
     let cleaned: String = raw
@@ -237,26 +235,29 @@ impl KubernetesDriver {
         Self { client, config }
     }
 
-    async fn fetch_job_logs(&self, namespace: &str, job_name: &str) -> String {
+    async fn fetch_job_logs(&self, namespace: &str, job_name: &str, output: &mut OutputCapture) {
         let pods: Api<Pod> = Api::namespaced(self.client.clone(), namespace);
         let lp = ListParams::default().labels(&format!("job-name={job_name}"));
         let Ok(list) = pods.list(&lp).await else {
-            return String::new();
+            return;
         };
         let Some(pod_name) = list.items.first().and_then(|p| p.metadata.name.as_deref()) else {
-            return String::new();
+            return;
         };
         let log_params = LogParams {
             container: Some("flow-run".to_string()),
             tail_lines: Some(200),
-            limit_bytes: Some(64 * 1024),
+            limit_bytes: Some(LOG_WINDOW_BYTES),
             ..Default::default()
         };
-        match pods.logs(pod_name, &log_params).await {
-            Ok(text) => tail_string(text.as_bytes()),
+        match pods.log_stream(pod_name, &log_params).await {
+            Ok(reader) => {
+                output
+                    .read(reader.compat().take(LOG_WINDOW_BYTES as u64))
+                    .await
+            }
             Err(err) => {
                 tracing::debug!(%pod_name, %namespace, error = %err, "failed to fetch kubernetes pod logs");
-                String::new()
             }
         }
     }
@@ -359,26 +360,17 @@ impl InfraDriver for KubernetesDriver {
             }
         };
 
-        let logs = self.fetch_job_logs(&namespace, &job_name).await;
-        if let Some(ref tx) = log_tx {
-            let stream_kind = if outcome {
-                crate::driver::LogStream::Stdout
-            } else {
-                crate::driver::LogStream::Stderr
-            };
-            for line in logs.lines() {
-                if tx
-                    .try_send(crate::driver::LogLine {
-                        stream: stream_kind,
-                        line: line.to_string(),
-                    })
-                    .is_err()
-                {
-                    tracing::warn!(%job_name, "kubernetes log stream channel full or closed; dropping remaining lines");
-                    break;
-                }
-            }
-        }
+        // Pod logs are a combined stream. Preserve the outcome-based level,
+        // but forward the fetched window before limiting the report to 4 KiB.
+        let stream = if outcome {
+            LogStream::Stdout
+        } else {
+            LogStream::Stderr
+        };
+        let mut output = OutputCapture::new(stream, log_tx);
+        self.fetch_job_logs(&namespace, &job_name, &mut output)
+            .await;
+        let logs = output.finish();
         if self.config.cleanup_on_finish {
             self.delete_job_best_effort(&namespace, &job_name).await;
         }
