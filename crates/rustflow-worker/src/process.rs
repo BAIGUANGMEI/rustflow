@@ -78,12 +78,18 @@ async fn kill_process_tree(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
         #[cfg(unix)]
         {
-            let _ = Command::new("kill")
-                .args(["-9", &format!("-{pid}")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await;
+            use rustix::process::{Pid, Signal, kill_process_group};
+
+            // process_group(0) made this unreaped child its own group leader.
+            // Exclude 0 and 1, which have special semantics for kill(2).
+            if let Ok(raw) = i32::try_from(pid)
+                && raw > 1
+                && let Some(group) = Pid::from_raw(raw)
+                && let Err(err) = kill_process_group(group, Signal::KILL)
+                && err != rustix::io::Errno::SRCH
+            {
+                tracing::warn!(pid, error = %err, "failed to stop the job process group");
+            }
         }
         #[cfg(windows)]
         {

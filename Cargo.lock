@@ -2903,6 +2903,7 @@ dependencies = [
  "minijinja",
  "rustflow-core",
  "rustflow-proto",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

@@ -47,6 +47,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["rt", "time"] }
 futures-util = "0.3"
 async-trait = "0.1"
+rustix = { version = "1", features = ["process"] }
 
 # Serialization, errors, IDs, time
 serde = { version = "1.0", features = ["derive"] }
