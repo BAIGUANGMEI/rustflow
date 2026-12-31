@@ -126,6 +126,8 @@ impl OrchestrationRule for ConcurrencyGateRule {
     }
 }
 
+const MAX_RETRY_DELAY_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+
 /// Converts eligible `Running -> Failed` transitions into `AwaitingRetry` with exponential backoff.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct RetryPolicyRule;
@@ -147,9 +149,11 @@ impl OrchestrationRule for RetryPolicyRule {
             return RuleVerdict::Continue;
         }
 
-        let delay_ms = policy.compute_delay_ms(ctx.attempt);
-        let clamped_ms = i64::try_from(delay_ms).unwrap_or(i64::MAX);
-        let retry_at = ctx.now + Duration::milliseconds(clamped_ms);
+        let delay_ms = policy.compute_delay_ms(ctx.attempt).min(MAX_RETRY_DELAY_MS);
+        let clamped_ms = i64::try_from(delay_ms).unwrap_or(MAX_RETRY_DELAY_MS as i64);
+        let retry_at = Duration::try_milliseconds(clamped_ms)
+            .and_then(|d| ctx.now.checked_add_signed(d))
+            .unwrap_or(ctx.now);
         let next_attempt = ctx.attempt.saturating_add(1);
 
         let mut replacement = RunState::awaiting_retry(Some(retry_at));
@@ -164,5 +168,41 @@ impl OrchestrationRule for RetryPolicyRule {
             replacement,
             reason: "scheduled for retry".to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustflow_core::{RunKind, RunState, StateType, TransitionDecision, now_utc};
+    use uuid::Uuid;
+
+    use crate::{RetryPolicy, RulePipeline, TransitionContext};
+
+    #[test]
+    fn retry_policy_clamps_extreme_delay_without_panicking() {
+        let now = now_utc();
+        let mut ctx = TransitionContext::new(
+            RunKind::Task,
+            Uuid::now_v7(),
+            StateType::Running,
+            RunState::failed("boom"),
+            now,
+        );
+        ctx.attempt = 1;
+        ctx.retry_policy = Some(RetryPolicy::new(3, u64::MAX, u64::MAX));
+
+        let outcome = RulePipeline::default_pipeline().evaluate(&mut ctx);
+        match outcome.decision {
+            TransitionDecision::Reject { replacement, .. } => {
+                assert_eq!(replacement.state_type, StateType::AwaitingRetry);
+                let scheduled = replacement.scheduled_time.expect("scheduled_time set");
+                assert!(scheduled >= now);
+                assert_eq!(
+                    replacement.details["retry_delay_ms"].as_u64(),
+                    Some(super::MAX_RETRY_DELAY_MS)
+                );
+            }
+            other => panic!("expected Reject(AwaitingRetry), got {other:?}"),
+        }
     }
 }
