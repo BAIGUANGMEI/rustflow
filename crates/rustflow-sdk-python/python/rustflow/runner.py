@@ -201,6 +201,17 @@ def load_flow_from_entrypoint(entrypoint: str, working_dir: Optional[str] = None
             return target
 
 
+def parameter_json_default(value: Any) -> Any:
+    """Match enum values and model field aliases to the generated JSON schema."""
+    if isinstance(value, enum.Enum):
+        return value.value
+    if callable(getattr(type(value), "model_validate", None)) and callable(
+        getattr(value, "model_dump", None)
+    ):
+        return value.model_dump(mode="json", by_alias=True)
+    return str(value)
+
+
 def _coerce_value(value: Any, annotation: Any) -> Any:
     if value is None or annotation is inspect.Parameter.empty:
         return value
@@ -355,7 +366,7 @@ def execute_entrypoint(
         target_flow = resources.enter_context(_loaded_entrypoint(entrypoint, base))
         call = coerce_flow_parameters(target_flow, params)
 
-        params_json = json.dumps(params, default=str)
+        params_json = json.dumps(params, default=parameter_json_default)
         override_tok = None
         if resolved_run_id or api_url is not None or api_key is not None or workspace is not None:
             override_tok = _attach_flow_override.set(

@@ -40,7 +40,10 @@ from .context import (
 )
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
 from .results import LocalResultStore, ResultStore, default_result_store
-from .runner import FlowCall, attach_logging_bridge, coerce_flow_parameters, parse_parameters_json
+from .runner import (
+    FlowCall, attach_logging_bridge, coerce_flow_parameters, parameter_json_default,
+    parse_parameters_json,
+)
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -188,7 +191,9 @@ def build_parameter_schema(fn: Callable[..., Any]) -> dict[str, Any]:
         if param.default is inspect.Parameter.empty:
             required.append(param_name)
         else:
-            if isinstance(param.default, (str, int, float, bool, list, dict)) or param.default is None:
+            if isinstance(param.default, enum.Enum):
+                prop["default"] = param.default.value
+            elif isinstance(param.default, (str, int, float, bool, list, dict)) or param.default is None:
                 prop["default"] = param.default
         if "type" not in prop and "anyOf" not in prop and "$ref" not in prop and param.default is not inspect.Parameter.empty:
             if isinstance(param.default, bool):
@@ -266,7 +271,7 @@ def _http_json(
         headers["X-Rustflow-Workspace"] = workspace
     data = None
     if body is not None:
-        data = json.dumps(body, default=str).encode("utf-8")
+        data = json.dumps(body, default=parameter_json_default).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
@@ -466,7 +471,7 @@ def _flow_parameters_json(
 ) -> str:
     """Record only supplied arguments, preserving the existing flat keyword format."""
     if not args:
-        return json.dumps(kwargs, default=str)
+        return json.dumps(kwargs, default=parameter_json_default)
     signature = inspect.signature(fn)
     supplied = signature.bind(*args, **kwargs).arguments
     for param in signature.parameters.values():
@@ -477,7 +482,7 @@ def _flow_parameters_json(
                 supplied[param.name] = extras
             else:
                 supplied.update(extras)
-    return json.dumps(supplied, default=str)
+    return json.dumps(supplied, default=parameter_json_default)
 
 
 def _prepare_session_args(
