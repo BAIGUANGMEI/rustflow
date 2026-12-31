@@ -301,3 +301,42 @@ def test_large_archives_spill_and_close_on_success_or_error(format, kind, tmp_pa
         assert (tmp_path / "job").read_bytes() == b"source"
     assert files and all(f.closed for f in files)
     assert all(body.closed for body in client.bodies)
+
+
+@pytest.mark.parametrize("format", ["zip", "tar"])
+def test_extraction_budget_cannot_truncate_an_existing_file(tmp_path, format):
+    from rustflow.pull import _safe_extract_zip, _safe_extract_tar
+
+    old = tmp_path / "job"
+    old.write_bytes(b"old")
+    payload = b"x" * 100_000
+    if format == "zip":
+        data = _zip(job=payload)
+        extract = _safe_extract_zip
+    else:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+            member = tarfile.TarInfo("job")
+            member.size = len(payload)
+            archive.addfile(member, io.BytesIO(payload))
+        data = buf.getvalue()
+        extract = _safe_extract_tar
+
+    with pytest.raises(RustflowError, match="maximum extracted size"):
+        extract(data, tmp_path, max_extracted_bytes=len(payload) - 1)
+    assert old.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [old]
+    extract(data, tmp_path, max_extracted_bytes=len(payload))
+    assert old.read_bytes() == payload
+
+
+def test_bad_zip_member_cannot_replace_an_existing_file(tmp_path):
+    from rustflow.pull import _safe_extract_zip
+
+    old = tmp_path / "job"
+    old.write_bytes(b"old")
+    data = _zip(job=b"original content").replace(b"original content", b"modified content")
+    with pytest.raises(zipfile.BadZipFile):
+        _safe_extract_zip(data, tmp_path)
+    assert old.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [old]

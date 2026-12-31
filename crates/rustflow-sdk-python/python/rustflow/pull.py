@@ -324,7 +324,7 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         )
 
 
-def _copy_download(body: Any, output: BinaryIO, limit: int, label: str) -> int:
+def _copy_capped(body: Any, output: BinaryIO, limit: int, error: str) -> int:
     """Stream up to the budget and read at most one extra byte to detect overflow."""
     written = 0
     while True:
@@ -333,7 +333,7 @@ def _copy_download(body: Any, output: BinaryIO, limit: int, label: str) -> int:
             return written
         written += len(chunk)
         if written > limit:
-            raise RustflowError(f"{label} exceeds maximum size ({limit} bytes)")
+            raise RustflowError(error)
         output.write(chunk)
 
 
@@ -386,17 +386,11 @@ def _safe_extract_zip(
                 dest.mkdir(parents=True, exist_ok=True)
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member, "r") as src, dest.open("wb") as out:
-                while True:
-                    chunk = src.read(_DOWNLOAD_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    total_bytes += len(chunk)
-                    if total_bytes > max_extracted_bytes:
-                        raise RustflowError(
-                            f"zip archive exceeds maximum extracted size ({max_extracted_bytes} bytes)"
-                        )
-                    out.write(chunk)
+            with zf.open(member, "r") as src, _atomic_output(dest) as out:
+                total_bytes += _copy_capped(
+                    src, out, max_extracted_bytes - total_bytes,
+                    f"zip archive exceeds maximum extracted size ({max_extracted_bytes} bytes)",
+                )
 
 
 def _safe_extract_tar(
@@ -441,17 +435,11 @@ def _safe_extract_tar(
             src = tf.extractfile(member)
             if src is None:
                 continue
-            with src, dest.open("wb") as out:
-                while True:
-                    chunk = src.read(_DOWNLOAD_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    total_bytes += len(chunk)
-                    if total_bytes > max_extracted_bytes:
-                        raise RustflowError(
-                            f"tar archive exceeds maximum extracted size ({max_extracted_bytes} bytes)"
-                        )
-                    out.write(chunk)
+            with src, _atomic_output(dest) as out:
+                total_bytes += _copy_capped(
+                    src, out, max_extracted_bytes - total_bytes,
+                    f"tar archive exceeds maximum extracted size ({max_extracted_bytes} bytes)",
+                )
 
 
 def _extract_archive(stream: BinaryIO, hint: str, target_dir: Path, *, max_files: int) -> None:
@@ -630,7 +618,10 @@ def _exec_http_archive(
     with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as archive:
         try:
             with opener.open(req, timeout=120) as resp:
-                _copy_download(resp, archive, max_download_bytes, "http_archive download")
+                _copy_capped(
+                    resp, archive, max_download_bytes,
+                    f"http_archive download exceeds maximum size ({max_download_bytes} bytes)",
+                )
         except urllib.error.HTTPError as exc:
             msg = f"HTTP {exc.code} fetching archive {url}"
             if secret:
@@ -704,7 +695,10 @@ def _exec_s3_pull(
         with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as archive:
             obj = client.get_object(Bucket=bucket_name, Key=prefix)
             with closing(obj["Body"]) as body:
-                _copy_download(body, archive, max_download_bytes, f"s3_pull object {prefix!r}")
+                _copy_capped(
+                    body, archive, max_download_bytes,
+                    f"s3_pull object {prefix!r} exceeds maximum size ({max_download_bytes} bytes)",
+                )
             _extract_archive(archive, prefix, dest, max_files=max_files)
         return dest
 
@@ -745,7 +739,10 @@ def _exec_s3_pull(
             with _atomic_output(out_path) as out:
                 obj = client.get_object(Bucket=bucket_name, Key=key)
                 with closing(obj["Body"]) as body:
-                    total_bytes += _copy_download(body, out, remaining, f"s3_pull prefix {prefix!r}")
+                    total_bytes += _copy_capped(
+                        body, out, remaining,
+                        f"s3_pull prefix {prefix!r} exceeds maximum size ({max_download_bytes} bytes)",
+                    )
         if token is None:
             break
     return dest
