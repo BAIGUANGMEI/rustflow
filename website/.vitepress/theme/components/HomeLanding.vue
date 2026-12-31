@@ -113,8 +113,8 @@ const features = computed(() => [
     badge: 'Dual Storage',
     title: isZh.value ? 'SQLite WAL / PostgreSQL 17' : 'Dual Storage Engines',
     desc: isZh.value
-      ? '本地采用单写池 + 并发只读池物理分离的 SQLite WAL；生产零改代码切换 PostgreSQL 17 与 FOR UPDATE SKIP LOCKED，共享 10 场景一致性套件。'
-      : 'SQLite WAL (physical single-writer + read-only pool split) locally, or PostgreSQL 17 (FOR UPDATE SKIP LOCKED) in production—verified by a 10-scenario suite.',
+      ? '本地采用单写池 + 并发只读池物理分离的 SQLite WAL；生产零改代码切换 PostgreSQL 17 与 FOR UPDATE SKIP LOCKED，15 个仓储 trait 共享 17 场景一致性套件。'
+      : 'SQLite WAL (physical single-writer + read-only pool split) locally, or PostgreSQL 17 (FOR UPDATE SKIP LOCKED) in production—15 repository traits verified by a 17-scenario suite.',
   },
   {
     badge: 'Zero I/O',
@@ -138,11 +138,11 @@ const features = computed(() => [
       : 'Durable-before-fanout EventIngestor on InMemory, Redis Streams, or NATS; sliding-window Reactive rules and crash-recoverable DelayQueue SLA timers.',
   },
   {
-    badge: 'M5–M10 Parity',
-    title: isZh.value ? '企业级治理、Python 闭环与现代工作台' : 'Governance, Python Closed Loop & Workbench',
+    badge: 'M5–M11 Parity',
+    title: isZh.value ? '企业级治理、重启韧性与现代工作台' : 'Governance, Resilience & Modern Workbench',
     desc: isZh.value
-      ? '覆盖 flow.deploy()、pull_steps、Worker 实时日志流、Artifacts、强类型加密 Blocks、RBAC/审计日志、优先级队列、令牌桶衰减与 React 19 工作台。'
-      : 'flow.deploy(), pull_steps, live worker stdout/stderr streaming, Artifacts, typed AES-256-GCM Blocks, RBAC/Audit logs, priority queues, decay, and React 19 workbench.',
+      ? '覆盖 flow.deploy()、pull_steps、Worker 实时日志流、重启错失补偿与孤儿恢复、fail-closed 鉴权、Artifacts、强类型加密 Blocks、RBAC/审计日志、优先级队列、令牌桶衰减与 React 19 工作台。'
+      : 'flow.deploy(), pull_steps, live worker log streaming, misfire catch-up & orphan recovery, fail-closed auth, Artifacts, encrypted Blocks, RBAC/Audit logs, priority queues, decay, and React 19 workbench.',
   },
 ])
 

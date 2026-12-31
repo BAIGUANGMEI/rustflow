@@ -44,7 +44,8 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_audit_lease_fixes(backend.clone()).await;
     conformance_audit_storage_hardening(backend.clone()).await;
     conformance_artifacts_dag_logs_blocks_governance(backend.clone()).await;
-    conformance_resilience_recovery_queries(backend).await;
+    conformance_resilience_recovery_queries(backend.clone()).await;
+    conformance_automation_dedup_and_saturated_queue_claiming(backend).await;
 }
 
 async fn conformance_flow_and_work_pool_upsert(backend: Arc<dyn StorageBackend>) {
@@ -2876,6 +2877,205 @@ async fn conformance_resilience_recovery_queries(backend: Arc<dyn StorageBackend
         .expect_err("oversized renew_lease ttl must fail");
     assert!(matches!(renew_err, RustflowError::InvalidInput(_)));
     let _ = backend.leases().release_lease(lease.id).await;
+}
+
+async fn conformance_automation_dedup_and_saturated_queue_claiming(
+    backend: Arc<dyn StorageBackend>,
+) {
+    let now = now_utc();
+    let window_end = now + Duration::seconds(60);
+
+    // 1. Reactive bucket event_id deduplication.
+    let auto = backend
+        .automations()
+        .upsert_automation(UpsertAutomation {
+            name: "dedup-conformance-auto".to_string(),
+            enabled: true,
+            trigger: TriggerSpec::Reactive {
+                event_name_prefix: "test.dedup".to_string(),
+                resource_kind: None,
+                resource_id: None,
+                threshold: 2,
+                within_ms: 60_000,
+                group_by_resource: false,
+            },
+            actions: vec![ActionSpec::LogAlert {
+                level: "info".to_string(),
+                message: "fired".to_string(),
+            }],
+        })
+        .await
+        .expect("upsert dedup auto");
+
+    let first = backend
+        .automations()
+        .increment_or_reset_reactive_bucket_dedup(
+            auto.id,
+            "reactive:global",
+            now,
+            window_end,
+            Some("evt-1"),
+        )
+        .await
+        .expect("first evt-1");
+    assert_eq!(first.count, 1);
+
+    let dup = backend
+        .automations()
+        .increment_or_reset_reactive_bucket_dedup(
+            auto.id,
+            "reactive:global",
+            now + Duration::seconds(1),
+            window_end,
+            Some("evt-1"),
+        )
+        .await
+        .expect("dup evt-1");
+    assert_eq!(dup.count, 1, "duplicate event_id must not increment count");
+
+    let second = backend
+        .automations()
+        .increment_or_reset_reactive_bucket_dedup(
+            auto.id,
+            "reactive:global",
+            now + Duration::seconds(2),
+            window_end,
+            Some("evt-2"),
+        )
+        .await
+        .expect("evt-2");
+    assert_eq!(second.count, 2);
+
+    assert!(
+        backend
+            .automations()
+            .mark_bucket_triggered(auto.id, "reactive:global", now + Duration::seconds(3))
+            .await
+            .expect("mark triggered")
+    );
+    let dup_after_trigger = backend
+        .automations()
+        .increment_or_reset_reactive_bucket_dedup(
+            auto.id,
+            "reactive:global",
+            now + Duration::seconds(4),
+            window_end + Duration::seconds(60),
+            Some("evt-2"),
+        )
+        .await
+        .expect("dup evt-2 after trigger");
+    assert_eq!(
+        dup_after_trigger.count, 2,
+        "duplicate event_id after trigger must not reset count"
+    );
+    assert!(
+        dup_after_trigger.triggered_at.is_some(),
+        "duplicate event_id after trigger must not clear triggered_at"
+    );
+
+    let third = backend
+        .automations()
+        .increment_or_reset_reactive_bucket_dedup(
+            auto.id,
+            "reactive:global",
+            now + Duration::seconds(5),
+            window_end + Duration::seconds(60),
+            Some("evt-3"),
+        )
+        .await
+        .expect("evt-3 after trigger");
+    assert_eq!(third.count, 1);
+    assert!(third.triggered_at.is_none());
+
+    // 2. Saturated high-priority queue with 60 due runs must not starve lower-priority queue.
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("batch3", "sat-claim-flow"))
+        .await
+        .expect("sat flow");
+    let pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("sat-claim-pool", "process"))
+        .await
+        .expect("sat pool");
+    let sat_q = backend
+        .work_queues()
+        .upsert_work_queue(UpsertWorkQueue {
+            work_pool_id: pool.id,
+            name: "sat-q".to_string(),
+            priority: 1,
+            concurrency_limit: Some(1),
+            paused: false,
+            description: None,
+        })
+        .await
+        .expect("sat queue");
+    let free_q = backend
+        .work_queues()
+        .upsert_work_queue(UpsertWorkQueue {
+            work_pool_id: pool.id,
+            name: "free-q".to_string(),
+            priority: 10,
+            concurrency_limit: None,
+            paused: false,
+            description: None,
+        })
+        .await
+        .expect("free queue");
+
+    for i in 0..60 {
+        let mut cmd = CreateFlowRun::new(
+            flow.id,
+            format!("sat-run-{i}"),
+            RunState::scheduled(Some(now - Duration::seconds(120 - i))),
+        );
+        cmd.work_pool_id = Some(pool.id);
+        cmd.work_queue_id = Some(sat_q.id);
+        backend
+            .flow_runs()
+            .create_flow_run(cmd)
+            .await
+            .expect("create sat run");
+    }
+
+    let mut free_cmd = CreateFlowRun::new(
+        flow.id,
+        "free-run-0",
+        RunState::scheduled(Some(now - Duration::seconds(10))),
+    );
+    free_cmd.work_pool_id = Some(pool.id);
+    free_cmd.work_queue_id = Some(free_q.id);
+    let free_run = backend
+        .flow_runs()
+        .create_flow_run(free_cmd)
+        .await
+        .expect("create free run");
+
+    let claimed = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool.id, 2, now)
+        .await
+        .expect("claim across saturated and free queues");
+    assert_eq!(
+        claimed.len(),
+        2,
+        "must claim 1 from sat-q and 1 from free-q"
+    );
+    assert_eq!(
+        claimed
+            .iter()
+            .filter(|r| r.work_queue_id == Some(sat_q.id))
+            .count(),
+        1
+    );
+    assert!(claimed.iter().any(|r| r.id == free_run.id));
+
+    let extra = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool.id, 5, now)
+        .await
+        .expect("claim again while sat-q is at cap");
+    assert!(extra.is_empty(), "sat-q cap=1 must stay enforced");
 }
 
 #[tokio::test]

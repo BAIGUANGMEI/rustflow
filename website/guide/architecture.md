@@ -48,9 +48,9 @@ A shared `CancellationToken` drains SSE, `SubscribeEvents`, `StreamWork`, `Subsc
 | JSON | `TEXT` | Native `JSONB` |
 | Dynamic Filters | `sea-query` parameterized SQL + literal `LIKE ... ESCAPE '\'` | `sea-query` parameterized SQL + literal `LIKE ... ESCAPE '\'` |
 
-An identical 10-scenario conformance suite (`crates/rustflow-storage/tests/conformance.rs`) executes against SQLite `:memory:`, SQLite file WAL, and PostgreSQL 17.
+An identical 17-scenario conformance suite (`crates/rustflow-storage/tests/conformance.rs`) covering all 15 repository traits executes against SQLite `:memory:`, SQLite file WAL, and PostgreSQL 17.
 
-In **M7 (`0005` migrations)**, both SQLite and PostgreSQL added `task_runs.upstream_task_run_ids(_json)` for DAG lineage, `artifacts`, `block_types`, `blocks`, `workspaces` (seeded with `default`), `api_keys` (SHA-256 hashed), `audit_logs`, `LogRepo::query_logs` (escaped `LIKE`), and `AutomationRepo::delete_automation`.
+Through **M11 (`0010` migrations)**, both SQLite and PostgreSQL added `task_runs.upstream_task_run_ids(_json)` for DAG lineage, `artifacts`, `block_types`, `blocks`, `workspaces` (seeded with `default`), `api_keys` (SHA-256 hashed), `audit_logs`, `LogRepo::query_logs` (escaped `LIKE`), `AutomationRepo::delete_automation`, deployment `entrypoint`/`working_dir`/`pull_steps`/misfire policies, worker session tracking, and `automation_buckets.last_event_id` deduplication.
 
 ## Pure Orchestration Rule Pipeline
 
@@ -76,5 +76,5 @@ The stateful `OrchestrationCoordinator` acquires/rolls back leases, enforces opt
 
 `EventIngestor` persists events transactionally before publishing to `EventBroker` (`InMemoryBroker`, `RedisStreamsBroker`, or optional `NatsBroker`).
 
-- **Reactive**: sliding-window counter per automation using atomic SQL `increment_or_reset_reactive_bucket` (eliminating multi-replica races).
+- **Reactive**: sliding-window counter per automation using atomic SQL `increment_or_reset_reactive_bucket_dedup` (eliminating multi-replica races and duplicate `event_id` double-counting).
 - **Proactive**: arms a `tokio_util::time::DelayQueue` timer on `after_event_prefix`; disarms if `expect_event_prefix` arrives in time; reloads unfired buckets via `recover_pending_buckets()` on server restart.

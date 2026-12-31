@@ -48,9 +48,9 @@ rustflow/
 | JSON | `TEXT` | 原生 `JSONB` |
 | 动态筛选 | `sea-query` 参数化 SQL + 字面量 `LIKE ... ESCAPE '\'` | `sea-query` 参数化 SQL + 字面量 `LIKE ... ESCAPE '\'` |
 
-同一套 10 场景一致性套件（`crates/rustflow-storage/tests/conformance.rs`）同时覆盖 SQLite `:memory:`、SQLite 文件 WAL 与 PostgreSQL 17。
+同一套 17 场景一致性套件（`crates/rustflow-storage/tests/conformance.rs`）覆盖全部 15 个仓储 trait，同时支持 SQLite `:memory:`、SQLite 文件 WAL 与 PostgreSQL 17。
 
-在 **M7（`0005` 迁移）** 中，SQLite 与 PostgreSQL 均新增 `task_runs.upstream_task_run_ids(_json)` DAG 谱系字段、`artifacts`、`block_types`、`blocks`、`workspaces`（默认内置 `default`）、`api_keys`（SHA-256 哈希）、`audit_logs`、`LogRepo::query_logs`（转义 `LIKE`）以及 `AutomationRepo::delete_automation`。
+截至 **M11（`0010` 迁移）**，SQLite 与 PostgreSQL 均包含 `task_runs.upstream_task_run_ids(_json)` DAG 谱系字段、`artifacts`、`block_types`、`blocks`、`workspaces`（默认内置 `default`）、`api_keys`（SHA-256 哈希）、`audit_logs`、`LogRepo::query_logs`（转义 `LIKE`）、`AutomationRepo::delete_automation`、Deployment 的 `entrypoint`/`working_dir`/`pull_steps`/错失补偿策略、Worker 会话追踪，以及 `automation_buckets.last_event_id` 事件去重字段。
 
 ## 纯内存编排规则管道 (`RulePipeline`)
 

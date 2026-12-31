@@ -588,19 +588,21 @@ impl FlowRunRepo for PostgresStorage {
             (None, None)
         };
 
-        // Lock pool's queues and capped deployments in deterministic order so concurrent workers
-        // cannot breach queue-level or deployment-level concurrency limits.
+        // Lock only capped queues in deterministic order so uncapped queues do not serialize workers.
         let queue_rows = sqlx::query(
-            "SELECT id, concurrency_limit FROM work_queues WHERE work_pool_id = $1 ORDER BY id ASC FOR UPDATE",
+            "SELECT id, concurrency_limit FROM work_queues WHERE work_pool_id = $1 AND concurrency_limit IS NOT NULL ORDER BY id ASC FOR UPDATE",
         )
         .bind(pool_uuid)
         .fetch_all(&mut *tx)
         .await
         .map_err(map_pg_err)?;
         let mut queue_limits: HashMap<Uuid, i64> = HashMap::new();
+        let mut checked_queues: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
         for row in queue_rows {
+            let qid = row.get::<Uuid, _>("id");
+            checked_queues.insert(qid);
             if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
-                queue_limits.insert(row.get::<Uuid, _>("id"), cap);
+                queue_limits.insert(qid, cap);
             }
         }
 
@@ -628,9 +630,12 @@ impl FlowRunRepo for PostgresStorage {
         .await
         .map_err(map_pg_err)?;
         let mut dep_limits: HashMap<Uuid, i64> = HashMap::new();
+        let mut checked_deps: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
         for row in dep_rows {
+            let did = row.get::<Uuid, _>("id");
+            checked_deps.insert(did);
             if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
-                dep_limits.insert(row.get::<Uuid, _>("id"), cap);
+                dep_limits.insert(did, cap);
             }
         }
 
@@ -729,6 +734,50 @@ impl FlowRunRepo for PostgresStorage {
                 let id: Uuid = candidate.get("id");
                 let qid: Option<Uuid> = candidate.get("work_queue_id");
                 let did: Option<Uuid> = candidate.get("deployment_id");
+
+                // On-demand lock/check closes READ COMMITTED phantom race for newly created capped queues/deployments.
+                if let Some(q) = qid
+                    && checked_queues.insert(q)
+                    && let Some(qr) = sqlx::query(
+                        "SELECT concurrency_limit FROM work_queues WHERE id = $1 FOR UPDATE",
+                    )
+                    .bind(q)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_pg_err)?
+                    && let Some(cap) = qr.get::<Option<i64>, _>("concurrency_limit")
+                {
+                    queue_limits.insert(q, cap);
+                    let cnt: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(1) FROM flow_runs WHERE work_queue_id = $1 AND state_type IN ('pending', 'running', 'cancelling')",
+                    )
+                    .bind(q)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(map_pg_err)?;
+                    queue_active.insert(q, cnt);
+                }
+                if let Some(d) = did
+                    && checked_deps.insert(d)
+                    && let Some(dr) = sqlx::query(
+                        "SELECT concurrency_limit FROM deployments WHERE id = $1 FOR UPDATE",
+                    )
+                    .bind(d)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_pg_err)?
+                    && let Some(cap) = dr.get::<Option<i64>, _>("concurrency_limit")
+                {
+                    dep_limits.insert(d, cap);
+                    let cnt: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(1) FROM flow_runs WHERE deployment_id = $1 AND state_type IN ('pending', 'running', 'cancelling')",
+                    )
+                    .bind(d)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(map_pg_err)?;
+                    dep_active.insert(d, cnt);
+                }
 
                 if let Some(q) = qid
                     && let Some(&cap) = queue_limits.get(&q)

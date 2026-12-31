@@ -231,37 +231,46 @@ impl AutomationRepo for PostgresStorage {
         rows.iter().map(row_to_bucket).collect()
     }
 
-    async fn increment_or_reset_reactive_bucket(
+    async fn increment_or_reset_reactive_bucket_dedup(
         &self,
         automation_id: AutomationId,
         bucket_key: &str,
         now: DateTime<Utc>,
         window_end: DateTime<Utc>,
+        event_id: Option<&str>,
     ) -> Result<AutomationBucket> {
         let now_ts = truncate_micros(now);
         let end_ts = truncate_micros(window_end);
         let row = sqlx::query(
             r#"
             INSERT INTO automation_buckets (
-                automation_id, bucket_key, count, window_start, window_end, triggered_at
+                automation_id, bucket_key, count, window_start, window_end, triggered_at, last_event_id
             )
-            VALUES ($1, $2, 1, $3, $4, NULL)
+            VALUES ($1, $2, 1, $3, $4, NULL, $5)
             ON CONFLICT (automation_id, bucket_key) DO UPDATE SET
                 count = CASE
+                    WHEN EXCLUDED.last_event_id IS NOT NULL AND automation_buckets.last_event_id = EXCLUDED.last_event_id THEN automation_buckets.count
                     WHEN automation_buckets.window_end < EXCLUDED.window_start OR automation_buckets.triggered_at IS NOT NULL THEN 1
                     ELSE automation_buckets.count + 1
                 END,
                 window_start = CASE
+                    WHEN EXCLUDED.last_event_id IS NOT NULL AND automation_buckets.last_event_id = EXCLUDED.last_event_id THEN automation_buckets.window_start
                     WHEN automation_buckets.window_end < EXCLUDED.window_start OR automation_buckets.triggered_at IS NOT NULL THEN EXCLUDED.window_start
                     ELSE automation_buckets.window_start
                 END,
                 window_end = CASE
+                    WHEN EXCLUDED.last_event_id IS NOT NULL AND automation_buckets.last_event_id = EXCLUDED.last_event_id THEN automation_buckets.window_end
                     WHEN automation_buckets.window_end < EXCLUDED.window_start OR automation_buckets.triggered_at IS NOT NULL THEN EXCLUDED.window_end
                     ELSE automation_buckets.window_end
                 END,
                 triggered_at = CASE
+                    WHEN EXCLUDED.last_event_id IS NOT NULL AND automation_buckets.last_event_id = EXCLUDED.last_event_id THEN automation_buckets.triggered_at
                     WHEN automation_buckets.window_end < EXCLUDED.window_start OR automation_buckets.triggered_at IS NOT NULL THEN NULL
                     ELSE automation_buckets.triggered_at
+                END,
+                last_event_id = CASE
+                    WHEN EXCLUDED.last_event_id IS NOT NULL AND automation_buckets.last_event_id = EXCLUDED.last_event_id THEN automation_buckets.last_event_id
+                    ELSE EXCLUDED.last_event_id
                 END
             RETURNING automation_id, bucket_key, count, window_start, window_end, triggered_at
             "#,
@@ -270,6 +279,7 @@ impl AutomationRepo for PostgresStorage {
         .bind(bucket_key)
         .bind(now_ts)
         .bind(end_ts)
+        .bind(event_id)
         .fetch_one(self.pool())
         .await
         .map_err(map_pg_err)?;

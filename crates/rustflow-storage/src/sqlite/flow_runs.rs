@@ -682,11 +682,40 @@ impl FlowRunRepo for SqliteStorage {
         } else {
             (i64::from(limit) * 4).clamp(16, 256)
         };
+        const MAX_NOT_IN: usize = 400;
         let mut offset = 0i64;
+        let mut prev_saturated: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         let mut claimed = Vec::with_capacity(limit as usize);
 
         while claimed.len() < limit as usize {
-            let candidate_rows = sqlx::query(
+            let mut saturated_queues: Vec<String> = queue_limits
+                .iter()
+                .filter(|(q, cap)| *queue_active.get(*q).unwrap_or(&0) >= **cap)
+                .map(|(q, _)| q.clone())
+                .collect();
+            saturated_queues.sort();
+            saturated_queues.truncate(MAX_NOT_IN);
+
+            let mut saturated_deps: Vec<String> = dep_limits
+                .iter()
+                .filter(|(d, cap)| *dep_active.get(*d).unwrap_or(&0) >= **cap)
+                .map(|(d, _)| d.clone())
+                .collect();
+            saturated_deps.sort();
+            saturated_deps.truncate(MAX_NOT_IN);
+
+            if (&saturated_queues, &saturated_deps) != (&prev_saturated.0, &prev_saturated.1) {
+                offset = 0;
+                prev_saturated = (saturated_queues.clone(), saturated_deps.clone());
+            }
+            let remaining = (limit as usize - claimed.len()) as i64;
+            let fetch_limit = if queue_limits.is_empty() && dep_limits.is_empty() {
+                remaining
+            } else {
+                page_size
+            };
+
+            let mut sql = String::from(
                 r#"
                 SELECT fr.id, fr.work_queue_id, fr.deployment_id
                 FROM flow_runs fr
@@ -695,22 +724,54 @@ impl FlowRunRepo for SqliteStorage {
                   AND fr.state_type = 'scheduled'
                   AND (fr.scheduled_start_time IS NULL OR fr.scheduled_start_time <= ?2)
                   AND (q.id IS NULL OR q.paused = 0)
-                ORDER BY COALESCE(q.priority, 1000) ASC, COALESCE(fr.scheduled_start_time, fr.created_at) ASC, fr.id ASC
-                LIMIT ?3 OFFSET ?4
                 "#,
-            )
-            .bind(&pool_id_str)
-            .bind(cutoff_us)
-            .bind(page_size)
-            .bind(offset)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_sqlx_err)?;
+            );
+            let mut next_idx = 5usize;
+            if !saturated_queues.is_empty() {
+                sql.push_str(" AND (fr.work_queue_id IS NULL OR fr.work_queue_id NOT IN (");
+                for i in 0..saturated_queues.len() {
+                    if i > 0 {
+                        sql.push(',');
+                    }
+                    sql.push('?');
+                    sql.push_str(&(next_idx + i).to_string());
+                }
+                sql.push_str("))");
+                next_idx += saturated_queues.len();
+            }
+            if !saturated_deps.is_empty() {
+                sql.push_str(" AND (fr.deployment_id IS NULL OR fr.deployment_id NOT IN (");
+                for i in 0..saturated_deps.len() {
+                    if i > 0 {
+                        sql.push(',');
+                    }
+                    sql.push('?');
+                    sql.push_str(&(next_idx + i).to_string());
+                }
+                sql.push_str("))");
+            }
+            sql.push_str(
+                " ORDER BY COALESCE(q.priority, 1000) ASC, COALESCE(fr.scheduled_start_time, fr.created_at) ASC, fr.id ASC LIMIT ?3 OFFSET ?4",
+            );
+
+            let mut query = sqlx::query(AssertSqlSafe(sql))
+                .bind(&pool_id_str)
+                .bind(cutoff_us)
+                .bind(fetch_limit)
+                .bind(offset);
+            for q in &saturated_queues {
+                query = query.bind(q.as_str());
+            }
+            for d in &saturated_deps {
+                query = query.bind(d.as_str());
+            }
+            let candidate_rows = query.fetch_all(&mut *tx).await.map_err(map_sqlx_err)?;
 
             if candidate_rows.is_empty() {
                 break;
             }
             let fetched = candidate_rows.len();
+            let mut claimed_in_page = 0usize;
             let mut skipped_in_page = 0i64;
 
             for candidate in candidate_rows {
@@ -781,11 +842,12 @@ impl FlowRunRepo for SqliteStorage {
                     if let Some(d) = did {
                         *dep_active.entry(d).or_insert(0) += 1;
                     }
+                    claimed_in_page += 1;
                     claimed.push(row_to_flow_run(&row)?);
                 }
             }
 
-            if fetched < page_size as usize {
+            if fetched < fetch_limit as usize || (claimed_in_page == 0 && skipped_in_page == 0) {
                 break;
             }
             offset += skipped_in_page;

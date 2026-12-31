@@ -118,7 +118,7 @@ jobs:
           python -m venv .venv
           source .venv/bin/activate
           pip install --upgrade pip maturin pytest
-          maturin develop
+          maturin develop --locked
           RUSTFLOW_CLI_BIN="$GITHUB_WORKSPACE/target/debug/rustflow" pytest -v
 
   web-ui:
@@ -141,3 +141,21 @@ jobs:
       - name: Verify embedded UI assets are synced
         working-directory: .
         run: git diff --exit-code crates/rustflow-server/src/ui/
+
+  website:
+    name: Docs Website (Test, Typecheck & Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build

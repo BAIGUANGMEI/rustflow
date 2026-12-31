@@ -36,6 +36,12 @@ pub trait EventBroker: Send + Sync + Debug {
 
     /// Subscribes to events published after subscription establishment.
     async fn subscribe(&self) -> Result<EventStream>;
+
+    /// Subscribes using a named competing-consumer group when supported by the broker
+    /// so cluster replicas share delivery instead of duplicating every event.
+    async fn subscribe_group(&self, _group: &str) -> Result<EventStream> {
+        self.subscribe().await
+    }
 }
 
 /// Instantiates the configured [`EventBroker`] implementation.

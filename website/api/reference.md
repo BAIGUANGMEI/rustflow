@@ -8,9 +8,9 @@
 
 ## Authentication, RBAC & Error Format
 
-When any static credential (`server.api_keys`, `server.scoped_keys`, `server.basic_auth`) or active database API key exists, all `/api/v1/*` routes and gRPC services require authentication via `Authorization: Bearer <key>`, `x-api-key: <key>`, `Authorization: Basic <base64(user:pass)>`, or `?api_key=<key>` (for browser SSE). Without configured credentials or active DB keys, the server stays in open-admin local mode.
+When any static credential (`server.api_keys`, `server.scoped_keys`, `server.basic_auth`), `server.require_auth = true`, or any database API key record exists (including after the last key is revoked or expires, preventing fail-open), all `/api/v1/*` routes and gRPC services require authentication via `Authorization: Bearer <key>`, `x-api-key: <key>`, `Authorization: Basic <base64(user:pass)>`, or `?api_key=<key>` (for browser SSE). Without `require_auth`, static credentials, or DB keys, the server stays in open-admin local mode.
 
-Role matrix: `viewer` (read-only), `operator` (read + operational writes), `admin` (full access including API keys, workspaces, and audit logs). Use `X-Rustflow-Workspace: <name>` to scope governance endpoints (`auth/keys`, `workspaces`, `audit-logs`); operational data tables remain shared per server instance. `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, `/docs`, `/`, `/assets/*`, and `/webhooks/{slug}` remain accessible without a token.
+Role matrix: `viewer` (read-only), `operator` (read + operational writes), `admin` (full access including API keys, workspaces, and audit logs). Use `X-Rustflow-Workspace: <name>` to scope governance endpoints (`auth/keys`, `workspaces`, `audit-logs`); operational data tables remain shared per server instance until M12 row-level isolation. Set `server.strict_workspace_isolation = true` to reject cross-tenant bypass on shared operational routes. `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, `/docs`, `/`, and `/assets/*` remain accessible without a token. `POST /webhooks/{slug}` verifies per-slug HMAC-SHA256 (`server.webhook_secrets`) when configured, and otherwise requires authentication when auth is enabled unless `server.allow_unauthenticated_webhooks = true`.
 
 Errors return `{ "error": "..." }` with standard HTTP mapping:
 
@@ -55,7 +55,7 @@ Canonical `StateType` values: `scheduled`, `pending`, `running`, `paused`, `awai
 | --- | --- | --- |
 | `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
 | `GET /api/v1/deployments/upcoming` | `?limit=20&horizon_hours=168` (`limit` 1–100, `horizon_hours` 1–720) | `200 { "upcoming": UpcomingRun[] }` |
-| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, entrypoint?, working_dir?, pull_steps?, paused? }` | `200 { "deployment": Deployment }` |
+| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, misfire_policy?, catchup_window_secs?, late_run_expiration_secs?, entrypoint?, working_dir?, pull_steps?, paused? }` | `200 { "deployment": Deployment }` |
 | `DELETE /api/v1/deployments/{id}` | Path `id` (UUID) | `200 { "deleted": boolean }` |
 | `POST /api/v1/deployments/{id}/run` | Optional `{ parameters?, name? }` (merged & schema-validated) | `201 { "flow_run": FlowRun }` |
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |

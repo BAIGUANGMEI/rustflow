@@ -32,7 +32,7 @@ A shared `CancellationToken` is threaded into `stream_events` (SSE), `EventGrpcS
 
 ## Dual-Engine Storage Model
 
-All storage access flows through `Arc<dyn StorageBackend>` with 10 atomic repository traits (`FlowRepo`, `WorkPoolRepo`, `FlowRunRepo`, `TaskRunRepo`, `LeaseRepo`, `LogRepo`, `DeploymentRepo`, `WorkerRepo`, `EventRepo`, `AutomationRepo`).
+All storage access flows through `Arc<dyn StorageBackend>` with 15 atomic repository traits (`FlowRepo`, `WorkPoolRepo`, `WorkQueueRepo`, `FlowRunRepo`, `TaskRunRepo`, `LogRepo`, `DeploymentRepo`, `WorkerRepo`, `LeaseRepo`, `EventRepo`, `AutomationRepo`, `VariableRepo`, `ArtifactRepo`, `BlockRepo`, `GovernanceRepo`).
 
 | Aspect | SQLite (Single-Binary Default) | PostgreSQL (Production Cluster) |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ All storage access flows through `Arc<dyn StorageBackend>` with 10 atomic reposi
 | JSON | `TEXT` | Native `JSONB` |
 | Dynamic Filters | `sea-query` parameterized SQL + literal `LIKE ... ESCAPE '\'` | `sea-query` parameterized SQL + literal `LIKE ... ESCAPE '\'` |
 
-An identical 10-scenario conformance suite (`crates/rustflow-storage/tests/conformance.rs`) executes against SQLite `:memory:`, SQLite file WAL, and PostgreSQL 17.
+An identical 17-scenario conformance suite (`crates/rustflow-storage/tests/conformance.rs`) executes against SQLite `:memory:`, SQLite file WAL, and PostgreSQL 17.
 
 ## Pure Orchestration Rule Pipeline
 

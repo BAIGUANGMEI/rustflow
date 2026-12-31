@@ -28,9 +28,25 @@ const DEFAULT_CONFIG_TEMPLATE: &str = r#"# rustflow configuration
 host = "127.0.0.1"
 port = 4200
 graceful_shutdown_secs = 30
-role = "all"
+role = "all" # "all" | "api" | "background"
+# require_auth = false
+# strict_workspace_isolation = false
 # api_keys = ["replace-with-strong-token"]
+# [[server.scoped_keys]]
+# name = "ci-operator"
+# key = "replace-with-scoped-key"
+# role = "operator" # "viewer" | "operator" | "admin"
+# workspace = "default"
+# [[server.basic_auth]]
+# username = "admin"
+# password = "replace-with-strong-password"
+# role = "admin"
+# workspace = "default"
 # secret_key = "replace-with-master-encryption-key"
+# [server.webhook_secrets]
+# deploy-trigger = "replace-with-webhook-secret"
+# allow_unauthenticated_webhooks = false
+# allow_private_webhooks = false
 
 [storage]
 backend = "sqlite"
@@ -52,6 +68,8 @@ channel_capacity = 4096
 [observability]
 log_level = "info"
 log_format = "pretty"
+# Reserved for future OpenTelemetry exporter integration (not yet wired; logs a warning if set):
+# otlp_endpoint = "http://127.0.0.1:4317"
 
 [scheduler]
 poll_interval_secs = 5
@@ -745,7 +763,11 @@ enum WorkerCommands {
         api_key_secret_name: Option<String>,
 
         /// Key inside the Kubernetes Secret holding the API key.
-        #[arg(long, env = "RUSTFLOW_K8S_API_KEY_SECRET_KEY", default_value = "api-key")]
+        #[arg(
+            long,
+            env = "RUSTFLOW_K8S_API_KEY_SECRET_KEY",
+            default_value = "api-key"
+        )]
         api_key_secret_key: String,
 
         /// Seconds to wait for in-flight runs to finish on SIGTERM/Ctrl+C before cancelling them.
@@ -806,6 +828,16 @@ fn init_tracing(obs: &ObservabilityConfig) {
                 .with_env_filter(filter)
                 .try_init();
         }
+    }
+    if obs
+        .otlp_endpoint
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        tracing::warn!(
+            otlp_endpoint = ?obs.otlp_endpoint,
+            "observability.otlp_endpoint is configured but OTLP trace export is not yet wired in this build"
+        );
     }
 }
 
@@ -1164,7 +1196,12 @@ async fn run() -> Result<()> {
                         }
                         #[cfg(not(feature = "kubernetes"))]
                         {
-                            let _ = (default_image, namespace, api_key_secret_name, api_key_secret_key);
+                            let _ = (
+                                default_image,
+                                namespace,
+                                api_key_secret_name,
+                                api_key_secret_key,
+                            );
                             return Err(RustflowError::Config(
                                 "kubernetes driver requires compiling with `--features kubernetes`"
                                     .to_string(),

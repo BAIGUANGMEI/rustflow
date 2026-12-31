@@ -8,9 +8,9 @@
 
 ## 鉴权、RBAC 与错误格式
 
-当配置任意静态凭据（`server.api_keys`、`server.scoped_keys`、`server.basic_auth`）或存在有效数据库 API Key 时，所有 `/api/v1/*` 与 gRPC 服务均要求认证（支持 `Authorization: Bearer <key>`、`x-api-key: <key>`、`Authorization: Basic <base64(user:pass)>` 或 SSE `?api_key=<key>`）。未配置凭据且无活跃 DB Key 时自动保持本地 open-admin 模式。
+当配置任意静态凭据（`server.api_keys`、`server.scoped_keys`、`server.basic_auth`）、`server.require_auth = true` 或存在任意数据库 API Key 记录（即使最后一把被吊销或过期也不回退为匿名开放）时，所有 `/api/v1/*` 与 gRPC 服务均要求认证（支持 `Authorization: Bearer <key>`、`x-api-key: <key>`、`Authorization: Basic <base64(user:pass)>` 或 SSE `?api_key=<key>`）。未开启 `require_auth` 且无静态凭据/DB Key 时自动保持本地 open-admin 模式。
 
-角色矩阵：`viewer`（只读）、`operator`（读取 + 运维写入）、`admin`（完整权限，含 API Keys、Workspaces 与审计日志）。`X-Rustflow-Workspace: <name>` 当前用于隔离治理接口（`auth/keys`、`workspaces` 与 `audit-logs`），业务数据表在同一服务实例内仍为共享存储。`/healthz`、`/readyz`、`/metrics`、`/openapi.json`、`/docs`、`/`、`/assets/*` 与 `/webhooks/{slug}` 无需认证即可访问。
+角色矩阵：`viewer`（只读）、`operator`（读取 + 运维写入）、`admin`（完整权限，含 API Keys、Workspaces 与审计日志）。`X-Rustflow-Workspace: <name>` 当前用于隔离治理接口（`auth/keys`、`workspaces` 与 `audit-logs`），业务数据表在 M12 行级多租户隔离落地前于同一服务实例内共享；开启 `server.strict_workspace_isolation = true` 可阻断跨租户绕过共享业务路由。`/healthz`、`/readyz`、`/metrics`、`/openapi.json`、`/docs`、`/` 与 `/assets/*` 无需认证即可访问；`POST /webhooks/{slug}` 在配置 `server.webhook_secrets` 时校验 HMAC-SHA256 签名，否则在鉴权启用且未设 `server.allow_unauthenticated_webhooks = true` 时要求认证。
 
 错误体统一为 `{ "error": "..." }`：
 
@@ -55,7 +55,7 @@
 | --- | --- | --- |
 | `GET /api/v1/deployments` | `?limit=50&offset=0` | `200 { "deployments": Deployment[] }` |
 | `GET /api/v1/deployments/upcoming` | `?limit=20&horizon_hours=168`（`limit` 1–100，`horizon_hours` 1–720） | `200 { "upcoming": UpcomingRun[] }` |
-| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, entrypoint?, working_dir?, pull_steps?, paused? }` | `200 { "deployment": Deployment }` |
+| `POST /api/v1/deployments` | `{ flow_id, work_pool_id?, work_queue_id?, name, schedule?, schedules?, parameters?, parameter_schema?, concurrency_limit?, collision_strategy?, misfire_policy?, catchup_window_secs?, late_run_expiration_secs?, entrypoint?, working_dir?, pull_steps?, paused? }` | `200 { "deployment": Deployment }` |
 | `DELETE /api/v1/deployments/{id}` | 路径参数 `id` | `200 { "deleted": boolean }` |
 | `POST /api/v1/deployments/{id}/run` | 可选 `{ parameters?, name? }`（合并并执行 Schema 校验） | `201 { "flow_run": FlowRun }` |
 | `POST /api/v1/deployments/{id}/backfill` | `{ start_time, end_time, max_runs?, parameters?, name_prefix? }` | `201 { "flow_runs": FlowRun[], "count": number }` |

@@ -463,6 +463,26 @@ pub trait AutomationRepo: Send + Sync {
         bucket_key: &str,
         now: DateTime<Utc>,
         window_end: DateTime<Utc>,
+    ) -> Result<AutomationBucket> {
+        self.increment_or_reset_reactive_bucket_dedup(
+            automation_id,
+            bucket_key,
+            now,
+            window_end,
+            None,
+        )
+        .await
+    }
+
+    /// Same as [`Self::increment_or_reset_reactive_bucket`], but skips incrementing or resetting
+    /// `triggered_at` when `event_id` matches the bucket's `last_event_id`.
+    async fn increment_or_reset_reactive_bucket_dedup(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        now: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        event_id: Option<&str>,
     ) -> Result<AutomationBucket>;
 
     /// Deletes an automation rule by ID. Returns `true` if removed.

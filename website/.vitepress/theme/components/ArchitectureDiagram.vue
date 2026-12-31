@@ -84,8 +84,8 @@ const nodes: ArchNode[] = [
     subtitle: 'SQLite WAL / PG 17',
     crates: 'rustflow-storage',
     protocol: 'sqlx + sea-query',
-    summaryEn: 'SQLite WAL pool split or PostgreSQL 17 (SKIP LOCKED), storing runs, task DAG edges, artifacts, block_types/blocks, workspaces, api_keys, and audit_logs (0005 migrations).',
-    summaryZh: 'SQLite WAL 读写池分离或 PostgreSQL 17（SKIP LOCKED），通过 0005 迁移支持 DAG 边、artifacts、block_types/blocks、workspaces、api_keys 与 audit_logs。',
+    summaryEn: 'SQLite WAL pool split or PostgreSQL 17 (SKIP LOCKED), 15 repository traits, 17-scenario conformance suite, DAG edges, artifacts, blocks, workspaces, api_keys, audit_logs, and event dedup (0010 migrations).',
+    summaryZh: 'SQLite WAL 读写池分离或 PostgreSQL 17（SKIP LOCKED），15 个仓储 trait 与 17 场景一致性套件，通过 0010 迁移支持 DAG 边、artifacts、blocks、workspaces、api_keys、audit_logs 与事件去重。',
   },
   {
     id: 'event-bus',
@@ -94,8 +94,8 @@ const nodes: ArchNode[] = [
     subtitle: 'Memory · Redis · NATS',
     crates: 'rustflow-messaging',
     protocol: 'Persist-before-fanout',
-    summaryEn: 'Transactional EventIngestor persists events before publishing to InMemory, Redis Streams, or optional NATS JetStream (--features nats).',
-    summaryZh: 'EventIngestor 先落库后扇出至 InMemory、Redis Streams 或可选 NATS JetStream（--features nats）。',
+    summaryEn: 'Transactional EventIngestor persists events before publishing to InMemory, Redis Streams consumer groups, or optional NATS JetStream durable pull consumers (--features nats).',
+    summaryZh: 'EventIngestor 先落库后扇出至 InMemory、Redis Streams 消费组或可选 NATS JetStream 持久化拉取消费者（--features nats）。',
   },
   {
     id: 'worker-process',

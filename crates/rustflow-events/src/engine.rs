@@ -24,6 +24,11 @@ use crate::actions::{ActionContext, ActionExecutor};
 const PROACTIVE_PREFIX: &str = "proactive:";
 const MAX_CONCURRENT_ACTIONS: usize = 32;
 const MAX_QUEUED_ACTION_TASKS: usize = 256;
+const RECONNECT_INITIAL_BACKOFF: Duration = Duration::from_millis(200);
+const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(5);
+const PROACTIVE_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
+const PROACTIVE_RETRY_DELAY: Duration = Duration::from_secs(5);
+const AUTOMATION_CONSUMER_GROUP: &str = "rustflow-automation-engine";
 
 fn compute_window_end(
     now: chrono::DateTime<Utc>,
@@ -106,18 +111,29 @@ impl AutomationEngine {
         let action_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_ACTIONS));
 
         // Subscribe BEFORE recovering timers or processing events so nothing is missed.
-        let mut stream = self.broker.subscribe().await?;
+        let mut stream = self
+            .broker
+            .subscribe_group(AUTOMATION_CONSUMER_GROUP)
+            .await?;
         let recovered = self
             .recover_pending_buckets(&mut delay_queue, &mut active_keys)
             .await?;
         if recovered > 0 {
             tracing::info!(recovered, "recovered pending proactive automation buckets");
         }
+        let mut sweep_tick = tokio::time::interval(PROACTIVE_SWEEP_INTERVAL);
+        sweep_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        sweep_tick.tick().await;
 
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => break,
                 Some(_) = action_tasks.join_next(), if !action_tasks.is_empty() => {}
+                _ = sweep_tick.tick() => {
+                    if let Err(err) = self.recover_missing_pending_buckets(&mut delay_queue, &mut active_keys).await {
+                        tracing::warn!(error = %err, "periodic proactive bucket sweep failed");
+                    }
+                }
                 maybe_event = stream.next() => {
                     match maybe_event {
                         Some(event) => {
@@ -126,15 +142,49 @@ impl AutomationEngine {
                             }
                         }
                         None => {
-                            tracing::info!("event broker stream closed; stopping automation engine");
-                            break;
+                            if shutdown.is_cancelled() {
+                                break;
+                            }
+                            tracing::warn!("event broker stream closed; re-subscribing with backoff");
+                            let mut backoff = RECONNECT_INITIAL_BACKOFF;
+                            let next_stream = loop {
+                                tokio::select! {
+                                    () = shutdown.cancelled() => break None,
+                                    () = tokio::time::sleep(backoff) => {}
+                                }
+                                match self.broker.subscribe_group(AUTOMATION_CONSUMER_GROUP).await {
+                                    Ok(s) => break Some(s),
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            error = %err,
+                                            backoff_ms = backoff.as_millis() as u64,
+                                            "automation engine re-subscribe failed; retrying"
+                                        );
+                                        backoff = (backoff.saturating_mul(2)).min(RECONNECT_MAX_BACKOFF);
+                                    }
+                                }
+                            };
+                            match next_stream {
+                                Some(s) => {
+                                    stream = s;
+                                    let _ = self.recover_missing_pending_buckets(&mut delay_queue, &mut active_keys).await;
+                                }
+                                None => break,
+                            }
                         }
                     }
                 }
                 Some(expired) = delay_queue.next(), if !delay_queue.is_empty() => {
                     let target = expired.into_inner();
-                    if let Err(err) = self.handle_proactive_expiry(target, &mut active_keys, &mut action_tasks, &action_sem).await {
-                        tracing::warn!(error = %err, "proactive automation expiry handler failed");
+                    if let Err(err) = self.handle_proactive_expiry(target.clone(), &mut delay_queue, &mut active_keys, &mut action_tasks, &action_sem).await {
+                        tracing::warn!(error = %err, "proactive automation expiry handler failed; scheduling retry");
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            active_keys.entry(target)
+                        {
+                            let dq_key =
+                                delay_queue.insert(entry.key().clone(), PROACTIVE_RETRY_DELAY);
+                            entry.insert(dq_key);
+                        }
                     }
                 }
             }
@@ -142,6 +192,31 @@ impl AutomationEngine {
 
         while action_tasks.join_next().await.is_some() {}
         Ok(())
+    }
+
+    async fn recover_missing_pending_buckets(
+        &self,
+        delay_queue: &mut DelayQueue<(AutomationId, String)>,
+        active_keys: &mut HashMap<(AutomationId, String), Key>,
+    ) -> Result<usize> {
+        let pending = self
+            .storage
+            .automations()
+            .list_pending_buckets(PROACTIVE_PREFIX)
+            .await?;
+        let now = now_utc();
+        let mut count = 0usize;
+        for bucket in pending {
+            let map_key = (bucket.automation_id, bucket.bucket_key.clone());
+            if active_keys.contains_key(&map_key) {
+                continue;
+            }
+            let remaining = (bucket.window_end - now).to_std().unwrap_or(Duration::ZERO);
+            let dq_key = delay_queue.insert(map_key.clone(), remaining);
+            active_keys.insert(map_key, dq_key);
+            count += 1;
+        }
+        Ok(count)
     }
 
     /// Reloads unfired proactive timer buckets from storage into `delay_queue`.
@@ -286,10 +361,17 @@ impl AutomationEngine {
         let now = now_utc();
         let (window_end, _) = compute_window_end(now, within_ms)?;
 
+        let event_id_str = event.id.to_string();
         let saved = self
             .storage
             .automations()
-            .increment_or_reset_reactive_bucket(auto.id, &bucket_key, now, window_end)
+            .increment_or_reset_reactive_bucket_dedup(
+                auto.id,
+                &bucket_key,
+                now,
+                window_end,
+                Some(&event_id_str),
+            )
             .await?;
         if saved.count >= threshold {
             let won = self
@@ -369,11 +451,13 @@ impl AutomationEngine {
     async fn handle_proactive_expiry(
         &self,
         (automation_id, bucket_key): (AutomationId, String),
+        delay_queue: &mut DelayQueue<(AutomationId, String)>,
         active_keys: &mut HashMap<(AutomationId, String), Key>,
         action_tasks: &mut JoinSet<()>,
         action_sem: &Arc<Semaphore>,
     ) -> Result<()> {
-        active_keys.remove(&(automation_id, bucket_key.clone()));
+        let map_key = (automation_id, bucket_key.clone());
+        active_keys.remove(&map_key);
 
         let auto = match self
             .storage
@@ -390,7 +474,17 @@ impl AutomationEngine {
                     .await;
                 return Ok(());
             }
-            Err(_) => return Ok(()),
+            Err(err) => {
+                tracing::warn!(
+                    automation_id = %automation_id,
+                    bucket_key = %bucket_key,
+                    error = %err,
+                    "transient error loading proactive automation; re-scheduling retry"
+                );
+                let dq_key = delay_queue.insert(map_key.clone(), PROACTIVE_RETRY_DELAY);
+                active_keys.insert(map_key, dq_key);
+                return Ok(());
+            }
         };
 
         let resource_kind = match serde_json::from_value::<TriggerSpec>(auto.trigger_spec.clone()) {
@@ -702,6 +796,7 @@ mod tests {
         let broker = Arc::new(InMemoryBroker::new(16));
         let recorder = Arc::new(RecordingExecutor::default());
         let engine = AutomationEngine::new(storage.clone(), broker, recorder.clone());
+        let mut delay_queue = DelayQueue::new();
         let mut active_keys = HashMap::new();
         let mut tasks = JoinSet::new();
         let sem = Arc::new(Semaphore::new(4));
@@ -741,6 +836,7 @@ mod tests {
         engine
             .handle_proactive_expiry(
                 (auto1.id, "proactive:r1".to_string()),
+                &mut delay_queue,
                 &mut active_keys,
                 &mut tasks,
                 &sem,
@@ -784,6 +880,7 @@ mod tests {
         engine
             .handle_proactive_expiry(
                 (auto2.id, "proactive:r2".to_string()),
+                &mut delay_queue,
                 &mut active_keys,
                 &mut tasks,
                 &sem,
@@ -935,6 +1032,7 @@ mod tests {
             .unwrap();
 
         let engine = AutomationEngine::new(storage.clone(), broker, exec.clone());
+        let mut delay_queue = DelayQueue::new();
         let mut active_keys = HashMap::new();
         let mut tasks = JoinSet::new();
         let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_ACTIONS));
@@ -942,6 +1040,7 @@ mod tests {
         engine
             .handle_proactive_expiry(
                 (auto.id, bucket_key.clone()),
+                &mut delay_queue,
                 &mut active_keys,
                 &mut tasks,
                 &sem,
@@ -959,5 +1058,177 @@ mod tests {
                 .is_none(),
             "expired bucket for disabled automation must be deleted"
         );
+    }
+
+    #[tokio::test]
+    async fn duplicate_event_id_does_not_double_count_or_double_fire() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let broker: Arc<dyn EventBroker> = Arc::new(InMemoryBroker::new(32));
+        let exec = Arc::new(RecordingExecutor::default());
+
+        let _auto1 = storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "dedup-t1".to_string(),
+                enabled: true,
+                trigger: TriggerSpec::Reactive {
+                    event_name_prefix: "dup.".to_string(),
+                    resource_kind: None,
+                    resource_id: None,
+                    threshold: 1,
+                    within_ms: 60_000,
+                    group_by_resource: false,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "info".to_string(),
+                    message: "t1".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+        let _auto2 = storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "dedup-t2".to_string(),
+                enabled: true,
+                trigger: TriggerSpec::Reactive {
+                    event_name_prefix: "dup.".to_string(),
+                    resource_kind: None,
+                    resource_id: None,
+                    threshold: 2,
+                    within_ms: 60_000,
+                    group_by_resource: false,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "info".to_string(),
+                    message: "t2".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+
+        let engine = AutomationEngine::new(storage, broker, exec.clone());
+        let mut dq = DelayQueue::new();
+        let mut active = HashMap::new();
+        let mut tasks = JoinSet::new();
+        let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_ACTIONS));
+
+        let ev1 = mk_event("dup.hit", "res-1", "flow_run");
+        engine
+            .handle_event(&ev1, &mut dq, &mut active, &mut tasks, &sem)
+            .await
+            .unwrap();
+        // Re-deliver identical EventId: t1 must NOT refire and t2 must stay at count=1.
+        engine
+            .handle_event(&ev1, &mut dq, &mut active, &mut tasks, &sem)
+            .await
+            .unwrap();
+        while tasks.join_next().await.is_some() {}
+        assert_eq!(exec.calls.lock().unwrap().len(), 1);
+
+        let ev2 = mk_event("dup.hit", "res-1", "flow_run");
+        engine
+            .handle_event(&ev2, &mut dq, &mut active, &mut tasks, &sem)
+            .await
+            .unwrap();
+        while tasks.join_next().await.is_some() {}
+        // Now t1 fires once for ev2 and t2 reaches threshold=2 for the first time (total = 3).
+        assert_eq!(exec.calls.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn engine_resubscribes_after_broker_stream_closes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::mpsc;
+        use tokio_stream::wrappers::ReceiverStream;
+
+        #[derive(Debug)]
+        struct ReconnectingBroker {
+            subs: AtomicUsize,
+            second_tx: std::sync::Mutex<Option<mpsc::Sender<Event>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl EventBroker for ReconnectingBroker {
+            fn broker_name(&self) -> &'static str {
+                "reconnecting-test"
+            }
+            async fn publish(&self, _event: Event) -> Result<()> {
+                Ok(())
+            }
+            async fn subscribe(&self) -> Result<rustflow_messaging::EventStream> {
+                let n = self.subs.fetch_add(1, Ordering::SeqCst);
+                let (tx, rx) = mpsc::channel(8);
+                if n == 0 {
+                    // Close immediately to simulate transient broker disconnect.
+                    drop(tx);
+                } else {
+                    *self.second_tx.lock().unwrap() = Some(tx);
+                }
+                Ok(Box::pin(ReceiverStream::new(rx)))
+            }
+        }
+
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let broker = Arc::new(ReconnectingBroker {
+            subs: AtomicUsize::new(0),
+            second_tx: std::sync::Mutex::new(None),
+        });
+        let exec = Arc::new(RecordingExecutor::default());
+        storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: "reconn-auto".to_string(),
+                enabled: true,
+                trigger: TriggerSpec::Reactive {
+                    event_name_prefix: "reconn.".to_string(),
+                    resource_kind: None,
+                    resource_id: None,
+                    threshold: 1,
+                    within_ms: 60_000,
+                    group_by_resource: false,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "info".to_string(),
+                    message: "recovered".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+
+        let shutdown = CancellationToken::new();
+        let engine = AutomationEngine::new(storage, broker.clone(), exec.clone());
+        let run_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            engine.run(run_shutdown).await.unwrap();
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let tx2 = loop {
+            if let Some(tx) = broker.second_tx.lock().unwrap().take() {
+                break tx;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "engine did not resubscribe after stream close"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+
+        tx2.send(mk_event("reconn.ok", "r1", "flow_run"))
+            .await
+            .unwrap();
+        let fired = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !exec.calls.lock().unwrap().is_empty() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        shutdown.cancel();
+        let _ = task.await;
+        assert!(fired.is_ok(), "engine did not fire event after resubscribe");
     }
 }
