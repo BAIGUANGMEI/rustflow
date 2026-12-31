@@ -10,7 +10,7 @@ import {
   WrapText,
 } from 'lucide-react';
 import type { LogEntry, TaskRun } from '../../types/api';
-import { formatClock } from '../../lib/format';
+import { formatClock, formatIsoShort } from '../../lib/format';
 import { useI18n } from '../../i18n';
 import { useWorkbench } from '../../context/WorkbenchContext';
 import { SegmentedControl, Select } from '../ui/Primitives';
@@ -73,7 +73,7 @@ export function LogConsole({
   showRunId?: boolean;
 }) {
   const { t } = useI18n();
-  const { toast } = useWorkbench();
+  const { toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
   const [followTail, setFollowTail] = useState(true);
   const [wrapLines, setWrapLines] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -253,8 +253,11 @@ export function LogConsole({
                 key={entry.id}
                 className="group flex items-start gap-2 rounded px-2 py-0.5 hover:bg-slate-800/60"
               >
-                <span className="w-[82px] shrink-0 select-none text-[10.5px] text-slate-500 tnum">
-                  {formatClock(entry.timestamp)}
+                <span
+                  className="w-[82px] shrink-0 select-none text-[10.5px] text-slate-500 tnum"
+                  title={`${formatIsoShort(entry.timestamp, resolvedTimeZone)} ${timeZoneOffset}`}
+                >
+                  {formatClock(entry.timestamp, resolvedTimeZone)}
                 </span>
                 <span
                   className="w-[54px] shrink-0 rounded px-1 text-center text-[10px] font-semibold uppercase"
@@ -329,6 +332,7 @@ export function LogConsole({
         <span className="font-mono-code tnum">
           {filtered.length} / {logs.length} {t('label.lines')}
         </span>
+        <span className="font-mono-code">{timeZoneOffset}</span>
       </div>
     </div>
   );

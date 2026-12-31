@@ -11,7 +11,7 @@ import { EmptyState, Modal, SwitchToggle } from '../components/ui/Primitives';
 export function ConcurrencyView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { toast } = useWorkbench();
+  const { toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
 
   const limitsQ = useQuery({
     queryKey: ['concurrency-limits'],
@@ -131,8 +131,11 @@ export function ConcurrencyView() {
                         onChange={() => toggleMut.mutate(lim)}
                       />
                     </td>
-                    <td className="font-mono-code text-[11px] text-[var(--text-muted)]">
-                      {formatIsoShort(lim.updated_at)}
+                    <td
+                      className="font-mono-code text-[11px] text-[var(--text-muted)]"
+                      title={`${formatIsoShort(lim.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                    >
+                      {formatIsoShort(lim.updated_at, resolvedTimeZone)}
                     </td>
                     <td>
                       <button type="button" className="rf-btn rf-btn-ghost rf-btn-xs" onClick={() => openModal(lim)}>

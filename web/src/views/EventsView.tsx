@@ -19,6 +19,8 @@ export function EventsView() {
     setSelectedEventId,
     setWebhookModalOpen,
     openRunDrawer,
+    resolvedTimeZone,
+    timeZoneOffset,
   } = useWorkbench();
 
   const [mode, setMode] = useState<'live' | 'history'>('live');
@@ -147,8 +149,11 @@ export function EventsView() {
                         {ev.resource_kind}:{ev.resource_id}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono-code text-[11px] tnum text-[var(--text-muted)]">
-                      {formatClock(ev.occurred_at)}
+                    <span
+                      className="shrink-0 font-mono-code text-[11px] tnum text-[var(--text-muted)]"
+                      title={`${formatIsoShort(ev.occurred_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                    >
+                      {formatClock(ev.occurred_at, resolvedTimeZone)}
                     </span>
                   </button>
                 );
@@ -168,7 +173,7 @@ export function EventsView() {
                     {selected.name}
                   </div>
                   <div className="mt-1 font-mono-code text-[11px] text-[var(--text-muted)]">
-                    {formatIsoShort(selected.occurred_at)} · {selected.resource_kind}
+                    {formatIsoShort(selected.occurred_at, resolvedTimeZone)} {timeZoneOffset} · {selected.resource_kind}
                   </div>
                 </div>
                 {selected.resource_kind === 'flow_run' && selected.resource_id && (

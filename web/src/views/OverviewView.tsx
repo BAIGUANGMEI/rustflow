@@ -1,10 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { Activity, CalendarClock, CheckCircle2, Layers, Server, Webhook, Zap } from 'lucide-react';
 import { api } from '../lib/api';
 import {
+  classifyRunPhase,
   formatClock,
+  formatDateShort,
   formatDurationMs,
+  formatIsoShort,
   formatRelTime,
   formatScheduleLabel,
   runDurationMs,
@@ -14,7 +17,7 @@ import { useWorkbench } from '../context/WorkbenchContext';
 import { ThroughputChart, type TimeWindow } from '../components/charts/ThroughputChart';
 import { DurationChart } from '../components/charts/DurationChart';
 import { StateDonut } from '../components/charts/StateDonut';
-import { IdChip, SegmentedControl, StateBadge } from '../components/ui/Primitives';
+import { IdChip, RunTimingCell, SegmentedControl, StateBadge } from '../components/ui/Primitives';
 
 const WINDOWS: TimeWindow[] = ['1h', '6h', '24h', '7d', 'all'];
 
@@ -27,9 +30,12 @@ export function OverviewView() {
     liveEvents,
     setSelectedEventId,
     setWebhookModalOpen,
+    resolvedTimeZone,
+    timeZoneOffset,
   } = useWorkbench();
 
   const [windowKey, setWindowKey] = useState<TimeWindow>('all');
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const statsQ = useQuery({
     queryKey: ['stats'],
@@ -98,10 +104,19 @@ export function OverviewView() {
   const completedCount = filteredRuns.filter((r) => r.state_type === 'completed').length;
   const failedCount = filteredRuns.filter((r) => r.state_type === 'failed').length;
   const crashedCount = filteredRuns.filter((r) => r.state_type === 'crashed').length;
-  const activeCount = filteredRuns.filter((r) => r.state_type === 'running' || r.state_type === 'cancelling').length;
+  const activeCount = filteredRuns.filter((r) => classifyRunPhase(r.state_type) === 'active').length;
+  const upcomingCount = filteredRuns.filter((r) => classifyRunPhase(r.state_type) === 'upcoming').length;
+  const pastCount = filteredRuns.filter((r) => classifyRunPhase(r.state_type) === 'past').length;
   const successRate = filteredRuns.length
     ? `${Math.round((completedCount / filteredRuns.length) * 100)}%`
     : '—';
+
+  useEffect(() => {
+    if (activeCount === 0) return;
+    setNowTick(Date.now());
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeCount]);
 
   const onlineWorkers = workerQueries.reduce((acc, q) => {
     const workers = q.data?.workers ?? [];
@@ -232,7 +247,7 @@ export function OverviewView() {
             <h2 className="text-[13.5px] font-semibold text-[var(--text)]">{t('ov.throughputTitle')}</h2>
             <p className="text-[11.5px] text-[var(--text-muted)]">{t('ov.throughputSub')}</p>
           </div>
-          <ThroughputChart runs={filteredRuns} window={windowKey} />
+          <ThroughputChart runs={filteredRuns} window={windowKey} timeZone={resolvedTimeZone} />
         </div>
 
         <div className="rf-card flex flex-col gap-3 p-4 xl:col-span-4">
@@ -265,8 +280,22 @@ export function OverviewView() {
       {/* Recent Runs + Upcoming + Pools + Live Feed */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div className="rf-card overflow-hidden xl:col-span-8">
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
-            <h2 className="text-[13.5px] font-semibold text-[var(--text)]">{t('ov.recentRuns')}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-[13.5px] font-semibold text-[var(--text)]">{t('ov.recentRuns')}</h2>
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold tnum text-[var(--accent)]">
+                {activeCount} {t('phase.active')}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold tnum text-[var(--info)]">
+                {upcomingCount} {t('phase.upcoming')}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--neutral-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold tnum text-[var(--text-secondary)]">
+                {pastCount} {t('phase.past')}
+              </span>
+              <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                {timeZoneOffset}
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => navigate('runs')}
@@ -283,7 +312,7 @@ export function OverviewView() {
                   <th>{t('col.flow')}</th>
                   <th>{t('col.state')}</th>
                   <th>{t('col.duration')}</th>
-                  <th>{t('col.when')}</th>
+                  <th>{t('col.timeline')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -294,32 +323,55 @@ export function OverviewView() {
                     </td>
                   </tr>
                 ) : (
-                  filteredRuns.slice(0, 10).map((r) => (
-                    <tr
-                      key={r.id}
-                      className="rf-row-click"
-                      onClick={() => openRunDrawer(r.id)}
-                    >
-                      <td>
-                        <div className="font-medium text-[var(--text)]">{r.name}</div>
-                        <div className="mt-0.5">
-                          <IdChip id={r.id} />
-                        </div>
-                      </td>
-                      <td className="font-mono-code text-[11.5px] text-[var(--text-secondary)]">
-                        {flowNameById.get(r.flow_id) ?? r.flow_id.slice(0, 8)}
-                      </td>
-                      <td>
-                        <StateBadge state={r.state_type} />
-                      </td>
-                      <td className="font-mono-code tnum text-[var(--text-secondary)]">
-                        {formatDurationMs(runDurationMs(r))}
-                      </td>
-                      <td className="font-mono-code text-[11.5px] text-[var(--text-muted)]">
-                        {formatRelTime(r.start_time || r.created_at, lang)}
-                      </td>
-                    </tr>
-                  ))
+                  filteredRuns.slice(0, 10).map((r) => {
+                    const phase = classifyRunPhase(r.state_type);
+                    const trClass =
+                      phase === 'active'
+                        ? 'bg-[var(--accent-soft)]/25 hover:bg-[var(--accent-soft)]/40'
+                        : phase === 'upcoming'
+                          ? 'bg-[var(--info-soft)]/20 hover:bg-[var(--info-soft)]/35'
+                          : '';
+                    const firstTdBorder =
+                      phase === 'active'
+                        ? 'border-l-[3px] border-l-[var(--accent)]'
+                        : phase === 'upcoming'
+                          ? 'border-l-[3px] border-l-[var(--info)]'
+                          : 'border-l-[3px] border-l-transparent';
+                    return (
+                      <tr
+                        key={r.id}
+                        className={`rf-row-click ${trClass}`}
+                        onClick={() => openRunDrawer(r.id)}
+                      >
+                        <td className={firstTdBorder}>
+                          <div className="font-medium text-[var(--text)]">{r.name}</div>
+                          <div className="mt-0.5">
+                            <IdChip id={r.id} />
+                          </div>
+                        </td>
+                        <td className="font-mono-code text-[11.5px] text-[var(--text-secondary)]">
+                          {flowNameById.get(r.flow_id) ?? r.flow_id.slice(0, 8)}
+                        </td>
+                        <td>
+                          <StateBadge state={r.state_type} />
+                        </td>
+                        <td
+                          className={`font-mono-code tnum ${
+                            phase === 'active'
+                              ? 'font-medium text-[var(--accent)]'
+                              : 'text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {phase === 'upcoming' && !r.start_time
+                            ? '—'
+                            : formatDurationMs(runDurationMs(r, nowTick))}
+                        </td>
+                        <td>
+                          <RunTimingCell run={r} nowMs={nowTick} />
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -363,9 +415,17 @@ export function OverviewView() {
                         {formatScheduleLabel(u.schedule)}
                       </div>
                     </div>
-                    <span className="shrink-0 rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[11px] font-medium text-[var(--info)]">
-                      {formatRelTime(u.scheduled_time, lang)}
-                    </span>
+                    <div
+                      className="shrink-0 text-right"
+                      title={`${formatIsoShort(u.scheduled_time, resolvedTimeZone)} ${timeZoneOffset}`}
+                    >
+                      <span className="inline-block rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[11px] font-medium text-[var(--info)]">
+                        {formatRelTime(u.scheduled_time, lang)}
+                      </span>
+                      <div className="mt-0.5 font-mono-code text-[10px] tnum text-[var(--text-muted)]">
+                        {formatDateShort(u.scheduled_time, resolvedTimeZone)}
+                      </div>
+                    </div>
                   </div>
                 ))
               )}
@@ -457,8 +517,11 @@ export function OverviewView() {
                     <span className="truncate font-mono-code text-[11.5px] text-[var(--text-secondary)]">
                       {ev.name}
                     </span>
-                    <span className="shrink-0 font-mono-code text-[10.5px] text-[var(--text-muted)] tnum">
-                      {formatClock(ev.occurred_at)}
+                    <span
+                      className="shrink-0 font-mono-code text-[10.5px] text-[var(--text-muted)] tnum"
+                      title={`${formatIsoShort(ev.occurred_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                    >
+                      {formatClock(ev.occurred_at, resolvedTimeZone)}
                     </span>
                   </button>
                 ))

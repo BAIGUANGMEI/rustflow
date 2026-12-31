@@ -3,23 +3,82 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Ban, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 import { api } from '../lib/api';
 import {
+  classifyRunPhase,
   formatDurationMs,
-  formatRelTime,
   RUN_FILTER_STATES,
   runDurationMs,
   stateMeta,
   TERMINAL_STATES,
+  type RunPhase,
 } from '../lib/format';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
-import type { StateType } from '../types/api';
-import { EmptyState, IdChip, Modal, Select, StateBadge } from '../components/ui/Primitives';
+import type { FlowRun, StateType } from '../types/api';
+import {
+  EmptyState,
+  IdChip,
+  Modal,
+  RunPhaseTag,
+  RunTimingCell,
+  SegmentedControl,
+  Select,
+  StateBadge,
+} from '../components/ui/Primitives';
+
+const PHASE_ORDER: RunPhase[] = ['active', 'upcoming', 'past'];
+
+function parseMsOrNull(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function compareByPhase(phase: RunPhase, a: FlowRun, b: FlowRun): number {
+  if (phase === 'active') {
+    const ta = parseMsOrNull(a.start_time || a.created_at) ?? 0;
+    const tb = parseMsOrNull(b.start_time || b.created_at) ?? 0;
+    return tb - ta;
+  }
+  if (phase === 'upcoming') {
+    const ta = parseMsOrNull(a.scheduled_start_time || a.created_at);
+    const tb = parseMsOrNull(b.scheduled_start_time || b.created_at);
+    if (ta == null && tb == null) return 0;
+    if (ta == null) return 1;
+    if (tb == null) return -1;
+    return ta - tb;
+  }
+  const ta = parseMsOrNull(a.end_time || a.start_time || a.created_at) ?? 0;
+  const tb = parseMsOrNull(b.end_time || b.start_time || b.created_at) ?? 0;
+  return tb - ta;
+}
+
+function phaseRowAccent(phase: RunPhase): { tr: string; firstTd: string } {
+  if (phase === 'active') {
+    return {
+      tr: 'bg-[var(--accent-soft)]/25 hover:bg-[var(--accent-soft)]/40',
+      firstTd: 'border-l-[3px] border-l-[var(--accent)]',
+    };
+  }
+  if (phase === 'upcoming') {
+    return {
+      tr: 'bg-[var(--info-soft)]/20 hover:bg-[var(--info-soft)]/35',
+      firstTd: 'border-l-[3px] border-l-[var(--info)]',
+    };
+  }
+  return {
+    tr: '',
+    firstTd: 'border-l-[3px] border-l-transparent',
+  };
+}
 
 export function FlowRunsView() {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { refreshMs, openRunDrawer, runsPreset, clearRunsPreset, toast } = useWorkbench();
+  const { refreshMs, openRunDrawer, runsPreset, clearRunsPreset, toast, timeZoneOffset } =
+    useWorkbench();
 
+  const [phaseFilter, setPhaseFilter] = useState<'all' | RunPhase>('all');
+  const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
   const [stateType, setStateType] = useState<StateType | ''>('');
   const [flowId, setFlowId] = useState('');
   const [deploymentId, setDeploymentId] = useState('');
@@ -32,10 +91,14 @@ export function FlowRunsView() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkReason, setBulkReason] = useState('bulk cancelled via Web UI');
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   useEffect(() => {
     if (!runsPreset) return;
-    if (runsPreset.state_type !== undefined) setStateType(runsPreset.state_type);
+    if (runsPreset.state_type !== undefined) {
+      setStateType(runsPreset.state_type);
+      setPhaseFilter('all');
+    }
     if (runsPreset.flow_id !== undefined) setFlowId(runsPreset.flow_id);
     if (runsPreset.deployment_id !== undefined) setDeploymentId(runsPreset.deployment_id);
     if (runsPreset.work_pool_id !== undefined) setWorkPoolId(runsPreset.work_pool_id);
@@ -92,7 +155,7 @@ export function FlowRunsView() {
   );
 
   const rawRuns = runsQ.data?.flow_runs ?? [];
-  const runs = useMemo(() => {
+  const searchFilteredRuns = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return rawRuns;
     return rawRuns.filter((r) => {
@@ -101,6 +164,35 @@ export function FlowRunsView() {
       return `${r.name} ${r.id} ${fName} ${dName}`.toLowerCase().includes(q);
     });
   }, [depMap, flowMap, rawRuns, search]);
+
+  const groupedByPhase = useMemo(() => {
+    const buckets: Record<RunPhase, FlowRun[]> = { active: [], upcoming: [], past: [] };
+    for (const r of searchFilteredRuns) {
+      buckets[classifyRunPhase(r.state_type)].push(r);
+    }
+    buckets.active.sort((a, b) => compareByPhase('active', a, b));
+    buckets.upcoming.sort((a, b) => compareByPhase('upcoming', a, b));
+    buckets.past.sort((a, b) => compareByPhase('past', a, b));
+    return buckets;
+  }, [searchFilteredRuns]);
+
+  const activeCount = groupedByPhase.active.length;
+  const upcomingCount = groupedByPhase.upcoming.length;
+  const pastCount = groupedByPhase.past.length;
+
+  useEffect(() => {
+    if (activeCount === 0) return;
+    setNowTick(Date.now());
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeCount]);
+
+  const runs = useMemo(() => {
+    if (phaseFilter === 'all') return searchFilteredRuns;
+    return groupedByPhase[phaseFilter];
+  }, [groupedByPhase, phaseFilter, searchFilteredRuns]);
+
+  const useGroupedSections = viewMode === 'grouped' && phaseFilter === 'all' && !stateType;
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -145,6 +237,7 @@ export function FlowRunsView() {
   };
 
   const resetFilters = () => {
+    setPhaseFilter('all');
     setStateType('');
     setFlowId('');
     setDeploymentId('');
@@ -154,13 +247,120 @@ export function FlowRunsView() {
     setOffset(0);
   };
 
+  const renderRunRow = (r: FlowRun) => {
+    const phase = classifyRunPhase(r.state_type);
+    const accent = phaseRowAccent(phase);
+    const durationVal =
+      phase === 'upcoming' && !r.start_time ? '—' : formatDurationMs(runDurationMs(r, nowTick));
+    return (
+      <tr key={r.id} className={`rf-row-click ${accent.tr}`} onClick={() => openRunDrawer(r.id)}>
+        <td className={accent.firstTd} onClick={(e) => e.stopPropagation()}>
+          <input
+            type="checkbox"
+            aria-label={`Select run ${r.name}`}
+            checked={selectedIds.has(r.id)}
+            onChange={() => toggleSelect(r.id)}
+            className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
+          />
+        </td>
+        <td>
+          <div className="font-medium text-[var(--text)]">{r.name}</div>
+          <div className="mt-0.5">
+            <IdChip id={r.id} />
+          </div>
+        </td>
+        <td className="font-mono-code text-[11.5px] text-[var(--text-secondary)]">
+          {flowMap.get(r.flow_id) ?? r.flow_id.slice(0, 8)}
+        </td>
+        <td className="text-[12px] text-[var(--text-secondary)]">
+          {r.deployment_id ? (depMap.get(r.deployment_id) ?? r.deployment_id.slice(0, 8)) : '—'}
+        </td>
+        <td className="font-mono-code text-[11.5px] text-[var(--text-muted)]">
+          {r.work_pool_id ? (poolMap.get(r.work_pool_id) ?? r.work_pool_id.slice(0, 8)) : '—'}
+        </td>
+        <td>
+          <StateBadge state={r.state_type} />
+        </td>
+        <td
+          className={`font-mono-code tnum ${
+            phase === 'active' ? 'font-medium text-[var(--accent)]' : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          {durationVal}
+        </td>
+        <td>
+          <RunTimingCell run={r} nowMs={nowTick} />
+        </td>
+      </tr>
+    );
+  };
+
   return (
     <div className="flex flex-col gap-4">
       {/* Multi-facet Filter Panel */}
       <div className="rf-card flex flex-col gap-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <SegmentedControl
+            size="sm"
+            ariaLabel={t('col.phase')}
+            value={phaseFilter}
+            onChange={(next) => {
+              setPhaseFilter(next);
+              setStateType('');
+              setOffset(0);
+            }}
+            options={[
+              { value: 'all', label: `${t('phase.all')} (${searchFilteredRuns.length})` },
+              {
+                value: 'active',
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                    <span>{t('phase.active')} ({activeCount})</span>
+                  </span>
+                ),
+              },
+              {
+                value: 'upcoming',
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--info)]" />
+                    <span>{t('phase.upcoming')} ({upcomingCount})</span>
+                  </span>
+                ),
+              },
+              {
+                value: 'past',
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
+                    <span>{t('phase.past')} ({pastCount})</span>
+                  </span>
+                ),
+              },
+            ]}
+          />
+
+          <div className="flex items-center gap-2">
+            <SegmentedControl
+              size="xs"
+              ariaLabel="View mode"
+              value={viewMode}
+              onChange={setViewMode}
+              options={[
+                { value: 'grouped', label: t('phase.grouped') },
+                { value: 'flat', label: t('phase.flat') },
+              ]}
+            />
+            <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-0.5 font-mono-code text-[10.5px] font-medium text-[var(--text-secondary)]">
+              {timeZoneOffset}
+            </span>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center gap-1.5">
           {RUN_FILTER_STATES.map((st) => {
-            const active = stateType === st;
+            const active = stateType === st && (st !== '' || phaseFilter === 'all');
             const meta = st ? stateMeta(st) : null;
             return (
               <button
@@ -169,6 +369,7 @@ export function FlowRunsView() {
                 aria-pressed={active}
                 onClick={() => {
                   setStateType(st);
+                  setPhaseFilter('all');
                   setOffset(0);
                 }}
                 className={`rf-btn rf-btn-xs ${active ? 'rf-btn-toggle-active' : 'rf-btn-toggle'}`}
@@ -325,7 +526,7 @@ export function FlowRunsView() {
                 <th>{t('col.pool')}</th>
                 <th>{t('col.state')}</th>
                 <th>{t('col.duration')}</th>
-                <th>{t('col.when')}</th>
+                <th>{t('col.timeline')}</th>
               </tr>
             </thead>
             <tbody>
@@ -335,44 +536,26 @@ export function FlowRunsView() {
                     <EmptyState message={t('runs.empty')} />
                   </td>
                 </tr>
+              ) : useGroupedSections ? (
+                PHASE_ORDER.flatMap((phase) => {
+                  const items = groupedByPhase[phase];
+                  if (items.length === 0) return [];
+                  return [
+                    <tr key={`section-${phase}`} data-phase-section={phase} className="bg-[var(--surface-2)]">
+                      <td colSpan={8} className="border-y border-[var(--border)] px-3 py-1.5">
+                        <div className="flex items-center gap-2">
+                          <RunPhaseTag phase={phase} />
+                          <span className="font-mono-code text-[11px] tnum text-[var(--text-muted)]">
+                            {items.length}
+                          </span>
+                        </div>
+                      </td>
+                    </tr>,
+                    ...items.map((r) => renderRunRow(r)),
+                  ];
+                })
               ) : (
-                runs.map((r) => (
-                  <tr key={r.id} className="rf-row-click" onClick={() => openRunDrawer(r.id)}>
-                    <td onClick={(e) => e.stopPropagation()}>
-                      <input
-                        type="checkbox"
-                        aria-label={`Select run ${r.name}`}
-                        checked={selectedIds.has(r.id)}
-                        onChange={() => toggleSelect(r.id)}
-                        className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
-                      />
-                    </td>
-                    <td>
-                      <div className="font-medium text-[var(--text)]">{r.name}</div>
-                      <div className="mt-0.5">
-                        <IdChip id={r.id} />
-                      </div>
-                    </td>
-                    <td className="font-mono-code text-[11.5px] text-[var(--text-secondary)]">
-                      {flowMap.get(r.flow_id) ?? r.flow_id.slice(0, 8)}
-                    </td>
-                    <td className="text-[12px] text-[var(--text-secondary)]">
-                      {r.deployment_id ? (depMap.get(r.deployment_id) ?? r.deployment_id.slice(0, 8)) : '—'}
-                    </td>
-                    <td className="font-mono-code text-[11.5px] text-[var(--text-muted)]">
-                      {r.work_pool_id ? (poolMap.get(r.work_pool_id) ?? r.work_pool_id.slice(0, 8)) : '—'}
-                    </td>
-                    <td>
-                      <StateBadge state={r.state_type} />
-                    </td>
-                    <td className="font-mono-code tnum text-[var(--text-secondary)]">
-                      {formatDurationMs(runDurationMs(r))}
-                    </td>
-                    <td className="font-mono-code text-[11.5px] text-[var(--text-muted)]">
-                      {formatRelTime(r.start_time || r.created_at, lang)}
-                    </td>
-                  </tr>
-                ))
+                runs.map((r) => renderRunRow(r))
               )}
             </tbody>
           </table>

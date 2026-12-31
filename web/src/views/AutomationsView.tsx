@@ -12,7 +12,7 @@ import { AUTOMATION_PRESETS, AutomationBuilder } from '../components/forms/Autom
 export function AutomationsView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { setWebhookModalOpen, toast } = useWorkbench();
+  const { setWebhookModalOpen, toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
 
   const autosQ = useQuery({
     queryKey: ['automations'],
@@ -132,8 +132,11 @@ export function AutomationsView() {
                     <Zap className={`h-4 w-4 shrink-0 ${auto.enabled ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}`} />
                     <span className="truncate font-semibold text-[var(--text)]">{auto.name}</span>
                   </div>
-                  <div className="mt-0.5 font-mono-code text-[10.5px] text-[var(--text-muted)]">
-                    {t('label.updated')}: {formatIsoShort(auto.updated_at)}
+                  <div
+                    className="mt-0.5 font-mono-code text-[10.5px] text-[var(--text-muted)]"
+                    title={`${formatIsoShort(auto.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                  >
+                    {t('label.updated')}: {formatIsoShort(auto.updated_at, resolvedTimeZone)}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">

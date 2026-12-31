@@ -1,7 +1,17 @@
 import React, { useEffect } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import { Check, Copy, X } from 'lucide-react';
-import { shortId, stateMeta } from '../../lib/format';
+import {
+  classifyRunPhase,
+  formatDateShort,
+  formatIsoShort,
+  formatRelTime,
+  getRunPrimaryTime,
+  shortId,
+  stateMeta,
+  type RunPhase,
+} from '../../lib/format';
+import type { FlowRun } from '../../types/api';
 import { useI18n } from '../../i18n';
 import { useWorkbench } from '../../context/WorkbenchContext';
 
@@ -26,6 +36,115 @@ export function StateBadge({ state }: { state: string | null | undefined }) {
       />
       {m.label}
     </span>
+  );
+}
+
+const PHASE_META: Record<
+  RunPhase,
+  {
+    color: string;
+    softBg: string;
+    textColor: string;
+    pulse?: boolean;
+    labelKey: 'phase.active' | 'phase.upcoming' | 'phase.past';
+  }
+> = {
+  active: {
+    color: 'var(--accent)',
+    softBg: 'var(--accent-soft)',
+    textColor: 'var(--accent)',
+    pulse: true,
+    labelKey: 'phase.active',
+  },
+  upcoming: {
+    color: 'var(--info)',
+    softBg: 'var(--info-soft)',
+    textColor: 'var(--info)',
+    labelKey: 'phase.upcoming',
+  },
+  past: {
+    color: 'var(--text-muted)',
+    softBg: 'var(--neutral-soft)',
+    textColor: 'var(--text-secondary)',
+    labelKey: 'phase.past',
+  },
+};
+
+export function RunPhaseTag({ phase }: { phase: RunPhase }) {
+  const { t } = useI18n();
+  const meta = PHASE_META[phase];
+  return (
+    <span
+      data-run-phase={phase}
+      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold tracking-tight whitespace-nowrap"
+      style={{ background: meta.softBg, color: meta.textColor }}
+    >
+      <span
+        className={`h-1.5 w-1.5 rounded-full ${meta.pulse ? 'rf-pulse' : ''}`}
+        style={{ background: meta.color }}
+      />
+      {t(meta.labelKey)}
+    </span>
+  );
+}
+
+export function RunTimingCell({
+  run,
+  nowMs,
+}: {
+  run: Pick<FlowRun, 'state_type' | 'scheduled_start_time' | 'start_time' | 'end_time' | 'created_at'>;
+  nowMs?: number;
+}) {
+  const { t, lang } = useI18n();
+  const { resolvedTimeZone, timeZoneOffset } = useWorkbench();
+  const phase = classifyRunPhase(run.state_type);
+  const primary = getRunPrimaryTime(run);
+
+  if (!primary.iso) return <span className="text-[var(--text-muted)]">—</span>;
+
+  const labelKey =
+    primary.kind === 'scheduled'
+      ? 'time.scheduled'
+      : primary.kind === 'started'
+        ? 'time.started'
+        : primary.kind === 'ended'
+          ? 'time.ended'
+          : 'time.created';
+  const label = t(labelKey);
+
+  const badgeStyle =
+    phase === 'active'
+      ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
+      : phase === 'upcoming'
+        ? { background: 'var(--info-soft)', color: 'var(--info)' }
+        : { background: 'var(--neutral-soft)', color: 'var(--text-muted)' };
+
+  const relColor =
+    phase === 'active'
+      ? 'text-[var(--accent)]'
+      : phase === 'upcoming'
+        ? 'text-[var(--info)]'
+        : 'text-[var(--text-secondary)]';
+
+  const fullTitle = `${label}: ${formatIsoShort(primary.iso, resolvedTimeZone)} ${timeZoneOffset}`;
+
+  return (
+    <div className="min-w-[132px]" title={fullTitle}>
+      <div className="flex items-center gap-1.5">
+        <span
+          className="rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide whitespace-nowrap"
+          style={badgeStyle}
+        >
+          {label}
+        </span>
+        <span className={`font-mono-code text-[11.5px] font-medium tnum whitespace-nowrap ${relColor}`}>
+          {formatRelTime(primary.iso, lang, nowMs)}
+        </span>
+      </div>
+      <div className="mt-0.5 font-mono-code text-[10.5px] tnum text-[var(--text-muted)] whitespace-nowrap">
+        {formatDateShort(primary.iso, resolvedTimeZone)}
+      </div>
+    </div>
   );
 }
 

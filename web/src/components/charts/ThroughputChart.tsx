@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { FlowRun } from '../../types/api';
+import { formatChartTick } from '../../lib/format';
 import { useI18n } from '../../i18n';
 
 export type TimeWindow = '1h' | '6h' | '24h' | '7d' | 'all';
@@ -19,15 +20,15 @@ const WINDOW_CONFIG: Record<Exclude<TimeWindow, 'all'>, { ms: number; buckets: n
   '7d': { ms: 7 * 24 * 3600_000, buckets: 14 },
 };
 
-function fmtTick(ts: number, window: TimeWindow): string {
-  const d = new Date(ts);
-  if (window === '7d' || window === 'all') {
-    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  }
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-export function ThroughputChart({ runs, window }: { runs: FlowRun[]; window: TimeWindow }) {
+export function ThroughputChart({
+  runs,
+  window,
+  timeZone,
+}: {
+  runs: FlowRun[];
+  window: TimeWindow;
+  timeZone?: string;
+}) {
   const { t } = useI18n();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -55,7 +56,7 @@ export function ThroughputChart({ runs, window }: { runs: FlowRun[]; window: Tim
     const span = Math.max(60_000, end - start);
     const step = span / count;
     const out: Bucket[] = Array.from({ length: count }, (_, i) => ({
-      label: fmtTick(start + step * i, window),
+      label: formatChartTick(start + step * i, window, timeZone),
       completed: 0,
       failed: 0,
       other: 0,
@@ -73,7 +74,7 @@ export function ThroughputChart({ runs, window }: { runs: FlowRun[]; window: Tim
       b.total += 1;
     }
     return out;
-  }, [runs, window]);
+  }, [runs, timeZone, window]);
 
   if (!buckets.length || buckets.every((b) => b.total === 0)) {
     return (

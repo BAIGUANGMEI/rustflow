@@ -12,7 +12,7 @@ import { EmptyState, Modal, Select } from '../components/ui/Primitives';
 export function BlocksView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { toast } = useWorkbench();
+  const { toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
 
   const typesQ = useQuery({ queryKey: ['block-types'], queryFn: api.listBlockTypes, staleTime: 60_000 });
   const blocksQ = useQuery({
@@ -246,8 +246,11 @@ export function BlocksView() {
                       <td className="max-w-[300px] truncate font-mono-code text-[11px] text-[var(--text-secondary)]" title={JSON.stringify(shown)}>
                         {JSON.stringify(shown)}
                       </td>
-                      <td className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]">
-                        {formatIsoShort(b.updated_at)}
+                      <td
+                        className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]"
+                        title={`${formatIsoShort(b.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                      >
+                        {formatIsoShort(b.updated_at, resolvedTimeZone)}
                       </td>
                       <td className="whitespace-nowrap">
                         <div className="flex items-center gap-1">

@@ -11,7 +11,7 @@ import { CopyButton, EmptyState, Modal, SwitchToggle } from '../components/ui/Pr
 export function VariablesView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { toast } = useWorkbench();
+  const { toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
 
   const varsQ = useQuery({
     queryKey: ['variables'],
@@ -168,8 +168,11 @@ export function VariablesView() {
                     <td className="max-w-[200px] truncate text-[var(--text-secondary)]">
                       {v.description || '—'}
                     </td>
-                    <td className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]">
-                      {formatIsoShort(v.updated_at)}
+                    <td
+                      className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]"
+                      title={`${formatIsoShort(v.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                    >
+                      {formatIsoShort(v.updated_at, resolvedTimeZone)}
                     </td>
                     <td className="whitespace-nowrap">
                       <div className="flex items-center gap-1">

@@ -14,8 +14,10 @@ import {
 import { api, buildAuthHeaders } from '../lib/api';
 import { streamSse } from '../lib/sse';
 import {
+  classifyRunPhase,
   formatDurationMs,
   formatIsoShort,
+  getRunPrimaryTime,
   runDurationMs,
   shortId,
   TERMINAL_STATES,
@@ -28,6 +30,7 @@ import {
   EmptyState,
   IdChip,
   Modal,
+  RunPhaseTag,
   SegmentedControl,
   Select,
   StateBadge,
@@ -42,7 +45,8 @@ type DrawerTab = 'tasks' | 'logs' | 'artifacts' | 'transitions' | 'details';
 export function RunDrawer() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { drawerRunId, closeRunDrawer, openRunDrawer, auth, toast } = useWorkbench();
+  const { drawerRunId, closeRunDrawer, openRunDrawer, auth, toast, resolvedTimeZone, timeZoneOffset } =
+    useWorkbench();
 
   const [tab, setTab] = useState<DrawerTab>('tasks');
   const [tasksMode, setTasksMode] = useState<'dag' | 'gantt' | 'table'>('dag');
@@ -181,6 +185,18 @@ export function RunDrawer() {
   if (!drawerRunId) return null;
 
   const flowRun = detailQ.data?.flow_run ?? null;
+  const primaryTime = flowRun ? getRunPrimaryTime(flowRun) : null;
+  const primaryLabel = primaryTime
+    ? t(
+        primaryTime.kind === 'scheduled'
+          ? 'time.scheduled'
+          : primaryTime.kind === 'started'
+            ? 'time.started'
+            : primaryTime.kind === 'ended'
+              ? 'time.ended'
+              : 'time.created'
+      )
+    : '';
   const taskRuns = detailQ.data?.task_runs ?? [];
   const artifacts = detailQ.data?.artifacts ?? [];
   const transitions = transitionsQ.data?.transitions ?? [];
@@ -229,6 +245,7 @@ export function RunDrawer() {
               <h2 className="truncate text-[16px] font-semibold text-[var(--text)]">
                 {flowRun?.name ?? shortId(drawerRunId)}
               </h2>
+              {flowRun && <RunPhaseTag phase={classifyRunPhase(flowRun.state_type)} />}
               {flowRun && <StateBadge state={flowRun.state_type} />}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-[11.5px] text-[var(--text-muted)]">
@@ -238,8 +255,14 @@ export function RunDrawer() {
                   <span className="font-mono-code tnum">
                     {formatDurationMs(runDurationMs(flowRun))}
                   </span>
-                  <span>·</span>
-                  <span className="font-mono-code">{formatIsoShort(flowRun.start_time || flowRun.created_at)}</span>
+                  {primaryTime?.iso && (
+                    <>
+                      <span>·</span>
+                      <span className="font-mono-code">
+                        {primaryLabel}: {formatIsoShort(primaryTime.iso, resolvedTimeZone)} {timeZoneOffset}
+                      </span>
+                    </>
+                  )}
                   <span>·</span>
                   <span className="font-mono-code">v{flowRun.version}</span>
                 </>
@@ -487,7 +510,9 @@ export function RunDrawer() {
                             +{formatDurationMs(delta)}
                           </span>
                         )}
-                        <span>{formatIsoShort(tr.occurred_at)}</span>
+                        <span title={`${formatIsoShort(tr.occurred_at, resolvedTimeZone)} ${timeZoneOffset}`}>
+                          {formatIsoShort(tr.occurred_at, resolvedTimeZone)} {timeZoneOffset}
+                        </span>
                       </div>
                     </div>
                   );
@@ -496,6 +521,28 @@ export function RunDrawer() {
             )
           ) : (
             <div className="flex flex-col gap-4">
+              {flowRun && (
+                <div className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5 sm:grid-cols-2">
+                  {[
+                    { label: t('time.scheduled'), iso: flowRun.scheduled_start_time },
+                    { label: t('time.started'), iso: flowRun.start_time },
+                    { label: t('time.ended'), iso: flowRun.end_time },
+                    { label: t('time.created'), iso: flowRun.created_at },
+                  ].map((item) => (
+                    <div key={item.label} className="flex flex-col gap-0.5">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        {item.label}
+                      </span>
+                      <span className="font-mono-code text-[12px] tnum text-[var(--text)]">
+                        {item.iso
+                          ? `${formatIsoShort(item.iso, resolvedTimeZone)} ${timeZoneOffset}`
+                          : '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {flowRun?.state_message && (
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5">
                   <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">

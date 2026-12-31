@@ -55,7 +55,7 @@ function toSchedules(drafts: ScheduleDraft[]): Schedule[] {
 export function DeploymentsView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { navigate, openRunDrawer, toast } = useWorkbench();
+  const { navigate, openRunDrawer, toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
 
   const flowsQ = useQuery({ queryKey: ['flows'], queryFn: () => api.listFlows(200), placeholderData: keepPreviousData });
   const depsQ = useQuery({
@@ -514,8 +514,11 @@ export function DeploymentsView() {
                       <td className="max-w-[260px] truncate font-mono-code text-[11px] text-[var(--text-muted)]">
                         {Object.keys(f.labels || {}).length ? JSON.stringify(f.labels) : '—'}
                       </td>
-                      <td className="font-mono-code text-[11px] text-[var(--text-muted)]">
-                        {formatIsoShort(f.updated_at)}
+                      <td
+                        className="font-mono-code text-[11px] text-[var(--text-muted)]"
+                        title={`${formatIsoShort(f.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                      >
+                        {formatIsoShort(f.updated_at, resolvedTimeZone)}
                       </td>
                       <td>
                         <button
@@ -663,7 +666,10 @@ export function DeploymentsView() {
                 type="button"
                 className="rf-btn rf-btn-ghost rf-btn-xs bg-[var(--surface)]"
                 onClick={() =>
-                  setDSchedules((prev) => [...prev, { kind: 'cron', value: '0 * * * *', timezone: 'UTC' }])
+                  setDSchedules((prev) => [
+                    ...prev,
+                    { kind: 'cron', value: '0 * * * *', timezone: resolvedTimeZone },
+                  ])
                 }
               >
                 <Plus className="h-3 w-3" />
@@ -742,7 +748,7 @@ export function DeploymentsView() {
                       key={ts}
                       className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--info)]"
                     >
-                      {formatIsoShort(ts)} UTC
+                      {formatIsoShort(ts, resolvedTimeZone)} {timeZoneOffset}
                     </span>
                   ))}
                 </div>

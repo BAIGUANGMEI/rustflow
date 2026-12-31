@@ -4,6 +4,7 @@ import type { Artifact, ArtifactKind } from '../../types/api';
 import { renderSafeMarkdown } from '../../lib/markdown';
 import { formatIsoShort, shortId } from '../../lib/format';
 import { useI18n } from '../../i18n';
+import { useWorkbench } from '../../context/WorkbenchContext';
 import { CodeBlock } from '../ui/Primitives';
 
 const KIND_META: Record<ArtifactKind, { icon: typeof FileText; color: string; bg: string }> = {
@@ -161,6 +162,7 @@ export function ArtifactCard({
   onDelete?: (artifactId: string) => void;
 }) {
   const { t } = useI18n();
+  const { resolvedTimeZone, timeZoneOffset } = useWorkbench();
   const meta = KIND_META[artifact.kind] || KIND_META.json;
   const Icon = meta.icon;
 
@@ -180,8 +182,11 @@ export function ArtifactCard({
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <span className="hidden font-mono-code text-[10.5px] text-[var(--text-muted)] sm:inline">
-            {formatIsoShort(artifact.created_at)}
+          <span
+            className="hidden font-mono-code text-[10.5px] text-[var(--text-muted)] sm:inline"
+            title={`${formatIsoShort(artifact.created_at, resolvedTimeZone)} ${timeZoneOffset}`}
+          >
+            {formatIsoShort(artifact.created_at, resolvedTimeZone)}
           </span>
           {artifact.flow_run_id && onOpenRun && (
             <button

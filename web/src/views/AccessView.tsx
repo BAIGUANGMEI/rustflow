@@ -11,7 +11,7 @@ import { CopyButton, EmptyState, Modal, Select } from '../components/ui/Primitiv
 export function AccessView() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { auth, setAuth, setAuthModalOpen, toast } = useWorkbench();
+  const { auth, setAuth, setAuthModalOpen, toast, resolvedTimeZone, timeZoneOffset } = useWorkbench();
 
   const [auditActor, setAuditActor] = useState('');
   const [auditMethod, setAuditMethod] = useState('');
@@ -157,7 +157,7 @@ export function AccessView() {
                     <td className="font-mono-code font-semibold text-[var(--text)]">{ws.name}</td>
                     <td className="text-[var(--text-secondary)]">{ws.description || '—'}</td>
                     <td className="font-mono-code text-[11px] text-[var(--text-muted)]">
-                      {formatTimestampOrBuiltin(ws.updated_at, t('label.builtin'))}
+                      {formatTimestampOrBuiltin(ws.updated_at, t('label.builtin'), resolvedTimeZone)}
                     </td>
                     <td>
                       <div className="flex items-center gap-1">
@@ -329,8 +329,11 @@ export function AccessView() {
               <tbody>
                 {auditLogs.map((a) => (
                   <tr key={a.id}>
-                    <td className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]">
-                      {formatIsoShort(a.occurred_at)}
+                    <td
+                      className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]"
+                      title={`${formatIsoShort(a.occurred_at, resolvedTimeZone)} ${timeZoneOffset}`}
+                    >
+                      {formatIsoShort(a.occurred_at, resolvedTimeZone)}
                     </td>
                     <td className="font-mono-code text-[11.5px]">{a.actor}</td>
                     <td>
