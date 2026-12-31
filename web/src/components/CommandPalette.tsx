@@ -15,6 +15,7 @@ import {
   Webhook,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { usePoolSummaries } from '../lib/workPools';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { NAV_ITEMS } from './Layout';
@@ -65,12 +66,7 @@ export function CommandPalette() {
     enabled: commandPaletteOpen,
     staleTime: 10_000,
   });
-  const poolsQ = useQuery({
-    queryKey: ['work-pools'],
-    queryFn: () => api.listWorkPools(50),
-    enabled: commandPaletteOpen,
-    staleTime: 15_000,
-  });
+  const poolsQ = usePoolSummaries(commandPaletteOpen);
   const blocksQ = useQuery({
     queryKey: ['blocks'],
     queryFn: () => api.listBlocks(100),
@@ -222,7 +218,7 @@ export function CommandPalette() {
       });
     }
 
-    for (const p of poolsQ.data?.work_pools || []) {
+    for (const p of poolsQ.data || []) {
       list.push({
         id: `pool:${p.id}`,
         group: t('cmd.groupPools'),

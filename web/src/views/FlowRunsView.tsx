@@ -11,6 +11,7 @@ import {
   TERMINAL_STATES,
   type RunPhase,
 } from '../lib/format';
+import { usePoolSummaries } from '../lib/workPools';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { FlowRun, StateType } from '../types/api';
@@ -121,11 +122,7 @@ export function FlowRunsView() {
     queryFn: () => api.listDeployments(200),
     staleTime: 20_000,
   });
-  const poolsQ = useQuery({
-    queryKey: ['work-pools'],
-    queryFn: () => api.listWorkPools(100),
-    staleTime: 20_000,
-  });
+  const poolsQ = usePoolSummaries();
   const queuesQ = useQuery({
     queryKey: ['work-queues', workPoolId],
     queryFn: () => api.listWorkQueues(workPoolId),
@@ -172,7 +169,7 @@ export function FlowRunsView() {
     [depsQ.data]
   );
   const poolMap = useMemo(
-    () => new Map((poolsQ.data?.work_pools ?? []).map((p) => [p.id, p.name])),
+    () => new Map((poolsQ.data ?? []).map((p) => [p.id, p.name])),
     [poolsQ.data]
   );
 
@@ -503,7 +500,7 @@ export function FlowRunsView() {
             }}
             options={[
               { value: '', label: t('label.allPools') },
-              ...(poolsQ.data?.work_pools ?? []).map((p) => ({
+              ...(poolsQ.data ?? []).map((p) => ({
                 value: p.id,
                 label: p.name,
               })),

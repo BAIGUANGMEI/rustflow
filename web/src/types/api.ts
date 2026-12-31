@@ -109,6 +109,8 @@ export interface WorkPool {
   updated_at: string;
 }
 
+export type WorkPoolSummary = Pick<WorkPool, 'id' | 'name' | 'pool_type' | 'paused'>;
+
 export interface WorkQueue {
   id: string;
   work_pool_id: string;
@@ -370,7 +372,7 @@ export interface Overview {
   work_pool_count: number;
   online_worker_count: number;
   enabled_automation_count: number;
-  work_pools: Array<Pick<WorkPool, 'id' | 'name' | 'pool_type' | 'paused'> & {
+  work_pools: Array<WorkPoolSummary & {
     workers: number;
     online: number;
     draining: number;

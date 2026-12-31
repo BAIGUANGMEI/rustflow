@@ -8,6 +8,7 @@ import {
   formatPullStepBadge,
   formatScheduleLabel,
 } from '../lib/format';
+import { usePoolSummaries } from '../lib/workPools';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type {
@@ -86,10 +87,10 @@ export function DeploymentsView() {
     queryFn: () => api.listDeployments(200),
     placeholderData: keepPreviousData,
   });
-  const poolsQ = useQuery({ queryKey: ['work-pools'], queryFn: () => api.listWorkPools(100), staleTime: 20_000 });
+  const poolsQ = usePoolSummaries();
   const blocksQ = useQuery({ queryKey: ['blocks'], queryFn: () => api.listBlocks(200), staleTime: 20_000 });
 
-  const pools = poolsQ.data?.work_pools ?? [];
+  const pools = poolsQ.data ?? [];
   const flows = flowsQ.data?.flows ?? [];
   const deps = depsQ.data?.deployments ?? [];
   const flowMap = useMemo(() => new Map(flows.map((f) => [f.id, `${f.namespace}/${f.name}`])), [flows]);
