@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, History, Layers, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
@@ -16,7 +16,6 @@ import type {
   MisfirePolicy,
   PullStep,
   Schedule,
-  WorkQueue,
 } from '../types/api';
 import {
   ConfirmModal,
@@ -91,20 +90,6 @@ export function DeploymentsView() {
   const blocksQ = useQuery({ queryKey: ['blocks'], queryFn: () => api.listBlocks(200), staleTime: 20_000 });
 
   const pools = poolsQ.data?.work_pools ?? [];
-  const queueQueries = useQueries({
-    queries: pools.map((p) => ({
-      queryKey: ['work-queues', p.id],
-      queryFn: () => api.listWorkQueues(p.id),
-      staleTime: 20_000,
-    })),
-  });
-
-  const queuesByPool = useMemo(() => {
-    const map = new Map<string, WorkQueue[]>();
-    pools.forEach((p, idx) => map.set(p.id, queueQueries[idx]?.data?.work_queues ?? []));
-    return map;
-  }, [pools, queueQueries]);
-
   const flows = flowsQ.data?.flows ?? [];
   const deps = depsQ.data?.deployments ?? [];
   const flowMap = useMemo(() => new Map(flows.map((f) => [f.id, `${f.namespace}/${f.name}`])), [flows]);
@@ -378,7 +363,13 @@ export function DeploymentsView() {
     setBackfillDep(dep);
   };
 
-  const selectedPoolQueues = dPoolId ? (queuesByPool.get(dPoolId) ?? []) : [];
+  const queuesQ = useQuery({
+    queryKey: ['work-queues', dPoolId],
+    queryFn: () => api.listWorkQueues(dPoolId),
+    enabled: depModalOpen && Boolean(dPoolId),
+    staleTime: 20_000,
+  });
+  const selectedPoolQueues = queuesQ.data?.work_queues ?? [];
 
   return (
     <div className="flex flex-col gap-5">
@@ -674,6 +665,9 @@ export function DeploymentsView() {
         }
       >
         <div className="flex flex-col gap-4">
+          {dPoolId && queuesQ.error && (
+            <QueryErrorBanner error={queuesQ.error} onRetry={() => void queuesQ.refetch()} />
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.flow')}</label>
@@ -721,11 +715,14 @@ export function DeploymentsView() {
               <Select
                 ariaLabel={t('dep.workQueue')}
                 className="w-full"
-                disabled={!dPoolId}
+                disabled={!dPoolId || queuesQ.isLoading}
                 value={dQueueId}
                 onValueChange={setDQueueId}
                 options={[
                   { value: '', label: '—' },
+                  ...(dQueueId && !selectedPoolQueues.some((q) => q.id === dQueueId)
+                    ? [{ value: dQueueId, label: dQueueId }]
+                    : []),
                   ...selectedPoolQueues.map((q) => ({
                     value: q.id,
                     label: `${q.name} (P${q.priority})`,

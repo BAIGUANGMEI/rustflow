@@ -891,6 +891,41 @@ describe('WebUI interactive components', () => {
     spy.mockRestore();
   });
 
+  it('loads queues only in an open editor and clears the saved queue when switching pools', async () => {
+    const dep = {
+      id: 'd', name: 'daily', flow_id: 'f', work_pool_id: 'alpha', work_queue_id: 'old',
+      schedules: [], parameters: {}, pull_steps: [], paused: false, version: 1,
+      created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    };
+    const spy = mockJsonFetch({
+      '/api/v1/flows': { flows: [{ id: 'f', namespace: 'default', name: 'job' }] },
+      '/api/v1/deployments': { deployments: [dep], deployment: dep },
+      '/api/v1/work-pools/alpha/queues': { work_queues: [{ id: 'old', name: 'Batch', priority: 3 }] },
+      '/api/v1/work-pools/beta/queues': { work_queues: [{ id: 'new', name: 'Service', priority: 1 }] },
+      '/api/v1/work-pools': { work_pools: ['alpha', 'beta', 'other'].map((id) => ({ id, name: id })) },
+    });
+    const queueRequests = () => spy.mock.calls.map(([url]) => String(url)).filter((u) => u.endsWith('/queues'));
+    try {
+      withProviders(<DeploymentsView />);
+      const edit = await screen.findByRole('button', { name: 'Edit' });
+      expect(queueRequests()).toEqual([]);
+      fireEvent.click(edit);
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(await dialog.findByText('Batch (P3)')).toBeInTheDocument();
+      expect(queueRequests()).toEqual(['/api/v1/work-pools/alpha/queues']);
+      await selectRadixOption(dialog.getByLabelText('Work Pool'), 'beta');
+      await waitFor(() => expect(queueRequests()).toHaveLength(2));
+      expect(queueRequests()[1]).toBe('/api/v1/work-pools/beta/queues');
+      expect(dialog.queryByText('Batch (P3)')).toBeNull();
+      fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      const post = spy.mock.calls.find(([url, init]) => String(url).endsWith('/deployments') && init?.method === 'POST');
+      expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ work_pool_id: 'beta', work_queue_id: null });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   function renderScheduledDeployment(schedules: unknown[]) {
     const dep = {
       id: 'dep-2',
