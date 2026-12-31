@@ -2,6 +2,20 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.1.4] — 2026-12-31
+
+### Deployment parameters
+- The workbench and the interactive documentation now use the same parameter validator. Both run the same 25 examples as the Rust server, including nested objects, local references, Unicode strings, numeric bounds and duplicate array entries.
+- Trigger forms distinguish omitted inputs from explicit `false` and `null`. The Python SDK preserves the unrestricted alternative in `Any | None`.
+- The workbench resolves a chain of schema references once per link. The server checks array uniqueness in one pass and stops validation at the first step beyond its budget.
+
+### Scheduled runs
+- SQLite and PostgreSQL reject invalid defaults before activating or updating a schedule. A failed update leaves the previous deployment intact. Manual deployments and paused drafts may defer required inputs.
+- The scheduler checks older deployments before creating future runs, recovering missed runs or cancelling existing work.
+
+### Upgrade notes
+No new database migrations since v0.1.3. Review the default parameters of active schedules. If the defaults fail validation, the scheduler logs the error and skips the deployment until it is corrected. Update the SDK and register affected Python flows again to refresh stored schemas.
+
 ## [0.1.3] — 2026-12-31
 
 ### Python task execution
