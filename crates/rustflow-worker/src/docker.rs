@@ -5,13 +5,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bollard::Docker;
-use bollard::container::LogOutput;
+use bollard::container::{AttachContainerResults, LogOutput};
 use bollard::models::{ContainerCreateBody, HostConfig};
 use bollard::query_parameters::{
-    CreateContainerOptions, LogsOptions, RemoveContainerOptions, StartContainerOptions,
-    WaitContainerOptions,
+    AttachContainerOptions, CreateContainerOptions, LogsOptions, RemoveContainerOptions,
+    StartContainerOptions, WaitContainerOptions,
 };
 use futures_util::StreamExt;
+use futures_util::future::Either;
 use rustflow_core::{Result, RustflowError};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -68,9 +69,33 @@ impl DockerDriver {
         }
     }
 
+    // Read raw stdout/stderr before the logging driver can transcode them.
+    // In particular, json-file can replace UTF-8 code points split over its
+    // record boundary. Attach before start so short jobs cannot race us.
+    async fn attach_output(&self, container_id: &str) -> Option<AttachContainerResults> {
+        let opts = AttachContainerOptions {
+            stream: true,
+            stdout: true,
+            stderr: true,
+            ..Default::default()
+        };
+        let attach = self.docker.attach_container(container_id, Some(opts));
+        match tokio::time::timeout(Duration::from_secs(5), attach).await {
+            Ok(Ok(attached)) => return Some(attached),
+            Ok(Err(err)) => {
+                tracing::warn!(%container_id, error = %err, "Docker attach failed, falling back to container logs")
+            }
+            Err(_) => {
+                tracing::warn!(%container_id, "Docker attach timed out, falling back to container logs")
+            }
+        }
+        None
+    }
+
     async fn read_logs(
         &self,
         container_id: &str,
+        attached: Option<AttachContainerResults>,
         stdout: &mut OutputCapture,
         stderr: &mut OutputCapture,
     ) {
@@ -80,7 +105,10 @@ impl DockerDriver {
             follow: true,
             ..Default::default()
         };
-        let mut stream = self.docker.logs(container_id, Some(opts));
+        let mut stream = match attached {
+            Some(attachment) => Either::Left(attachment.output),
+            None => Either::Right(self.docker.logs(container_id, Some(opts))),
+        };
         while let Some(item) = stream.next().await {
             match item {
                 Ok(LogOutput::StdOut { message } | LogOutput::Console { message }) => {
@@ -174,9 +202,32 @@ impl InfraDriver for DockerDriver {
         // We need the ID returned by create to clean up. If cancelled during
         // creation, never send start. Once sent, a stalled start can be
         // interrupted and the same ID force-removed in either state.
+        let launch = async {
+            let attached = self.attach_output(&container_id).await;
+            if cancel.is_cancelled() {
+                return None;
+            }
+            Some(
+                self.docker
+                    .start_container(&container_id, None::<StartContainerOptions>)
+                    .await
+                    .map(|_| attached),
+            )
+        };
         let start = tokio::select! {
             biased;
-            () = cancel.cancelled() => {
+            () = cancel.cancelled() => None,
+            result = launch => result,
+        };
+        let attached = match start {
+            Some(Ok(attached)) => attached,
+            Some(Err(err)) => {
+                self.remove_container_best_effort(&container_id).await;
+                return Err(RustflowError::Internal(format!(
+                    "docker start_container failed: {err}"
+                )));
+            }
+            None => {
                 self.remove_container_best_effort(&container_id).await;
                 return Ok(ExecutionReport {
                     exit_code: None,
@@ -185,14 +236,7 @@ impl InfraDriver for DockerDriver {
                     success: false,
                 });
             }
-            result = self.docker.start_container(&container_id, None::<StartContainerOptions>) => result,
         };
-        if let Err(err) = start {
-            self.remove_container_best_effort(&container_id).await;
-            return Err(RustflowError::Internal(format!(
-                "docker start_container failed: {err}"
-            )));
-        }
 
         let mut stdout = OutputCapture::new(LogStream::Stdout, log_tx.clone());
         let mut stderr = OutputCapture::new(LogStream::Stderr, log_tx);
@@ -203,7 +247,7 @@ impl InfraDriver for DockerDriver {
             () = cancel.cancelled() => None,
             next = with_output(
                 wait_stream.next(),
-                self.read_logs(&container_id, &mut stdout, &mut stderr),
+                self.read_logs(&container_id, attached, &mut stdout, &mut stderr),
                 LOG_DRAIN_TIMEOUT,
             ) => Some(next),
         };
