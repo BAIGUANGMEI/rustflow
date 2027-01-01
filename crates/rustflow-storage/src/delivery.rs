@@ -20,6 +20,20 @@ impl Lane {
     }
 }
 
+/// Immutable action and trigger context, serialized by the automation engine.
+pub struct PendingAction {
+    pub id: String,
+    pub snapshot: String,
+}
+
+impl std::fmt::Debug for PendingAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingAction")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub struct DeliveryJob {
     pub kind: Lane,
@@ -63,8 +77,11 @@ macro_rules! delivery {
             async fn claim_jobs(&self, kind:Lane, now_ms:i64, limit:i64)->Result<Vec<DeliveryJob>> {
                 let lease = uuid::Uuid::now_v7().to_string();
                 let rows = sqlx::query(concat!(
-                    "WITH due AS (SELECT seq FROM delivery_jobs
+                    "WITH due AS (SELECT seq FROM delivery_jobs j
                      WHERE kind=$1 AND ready_ms <= $2 AND dead=0
+                     AND (follows IS NULL OR NOT EXISTS (
+                        SELECT 1 FROM delivery_jobs prev WHERE prev.kind='action' AND prev.job_id=j.follows
+                     ))
                      ORDER BY ready_ms,seq LIMIT $3 ",$lock,")
                      UPDATE delivery_jobs SET lease=$4,ready_ms=$5,attempts=attempts+1
                      WHERE seq IN (SELECT seq FROM due)

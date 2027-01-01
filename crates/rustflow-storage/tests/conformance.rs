@@ -4079,6 +4079,51 @@ async fn conformance_atomic_reactive_trigger_and_event_dedup(backend: Arc<dyn St
         .await
         .expect("upsert atomic t1");
 
+    // A failed child insert must roll back the dedup receipt and trigger too.
+    use rustflow_storage::{Lane, PendingAction};
+    let id = |n| PendingAction {
+        id: format!("job-{n}"),
+        snapshot: format!("payload-{n}"),
+    };
+    let rules = backend.automations();
+    let queue = backend.events();
+    let record = |jobs| {
+        rules.record_reactive_with_actions(
+            auto1.id,
+            "test-actions",
+            "once",
+            now,
+            window_end,
+            1,
+            3600,
+            jobs,
+        )
+    };
+    let bad = [id(0), id(0)];
+    assert!(record(&bad).await.is_err());
+    assert_eq!(queue.queue_depth(Lane::Action).await.unwrap().pending, 0);
+    let good = [id(0), id(1)];
+    assert!(record(&good).await.unwrap());
+    assert!(!record(&good).await.unwrap());
+    let t = now_utc().timestamp_millis() + 50;
+    let first = queue.claim_jobs(Lane::Action, t, 8).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, "job-0");
+    assert!(
+        queue
+            .claim_jobs(Lane::Action, t, 8)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let recovered = queue.claim_jobs(Lane::Action, t + 60_001, 8).await.unwrap();
+    assert_eq!(recovered[0].body.as_deref(), Some("payload-0"));
+    assert!(!queue.finish_job(&first[0]).await.unwrap());
+    assert!(queue.finish_job(&recovered[0]).await.unwrap());
+    let second = queue.claim_jobs(Lane::Action, t + 60_002, 8).await.unwrap();
+    assert_eq!(second[0].id, "job-1");
+    assert!(queue.finish_job(&second[0]).await.unwrap());
+
     // 1. Concurrent threshold=1 burst with 10 distinct event IDs must fire EXACTLY 10 times (zero swallowed triggers).
     let mut set = JoinSet::new();
     for i in 0..10 {

@@ -695,6 +695,18 @@ pub trait AutomationRepo: Send + Sync {
         automation_id: AutomationId,
         bucket_key: &str,
         now: DateTime<Utc>,
+    ) -> Result<bool> {
+        self.fire_due_with_actions(automation_id, bucket_key, now, &[])
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fire_due_with_actions(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        now: DateTime<Utc>,
+        jobs: &[crate::PendingAction],
     ) -> Result<bool>;
 
     /// Deletes a bucket keyed by `(automation_id, bucket_key)`.
@@ -746,6 +758,31 @@ pub trait AutomationRepo: Send + Sync {
         window_end: DateTime<Utc>,
         threshold: i64,
         dedup_retention_secs: i64,
+    ) -> Result<bool> {
+        self.record_reactive_with_actions(
+            automation_id,
+            bucket_key,
+            event_id,
+            now,
+            window_end,
+            threshold,
+            dedup_retention_secs,
+            &[],
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_reactive_with_actions(
+        &self,
+        automation_id: AutomationId,
+        bucket_key: &str,
+        event_id: &str,
+        now: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        threshold: i64,
+        dedup_retention_secs: i64,
+        jobs: &[crate::PendingAction],
     ) -> Result<bool>;
 
     /// Atomically records `(automation_id, event_id)`, pruning only this rule's stale rows.

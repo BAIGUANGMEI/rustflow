@@ -12,6 +12,29 @@ use super::{PostgresStorage, map_pg_err};
 use crate::query::escape_like_prefix;
 use crate::traits::AutomationRepo;
 
+async fn enqueue_actions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    jobs: &[crate::PendingAction],
+) -> Result<()> {
+    let now = now_utc().timestamp_millis();
+    let mut follows: Option<&str> = None;
+    for job in jobs {
+        sqlx::query(
+            "INSERT INTO delivery_jobs(kind,job_id,body,created_ms,ready_ms,follows)
+                    VALUES ('action',$1,$2,$3,$3,$4)",
+        )
+        .bind(&job.id)
+        .bind(&job.snapshot)
+        .bind(now)
+        .bind(follows)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_pg_err)?;
+        follows = Some(&job.id);
+    }
+    Ok(())
+}
+
 async fn claim_event(
     conn: &mut sqlx::PgConnection,
     automation_id: AutomationId,
@@ -22,7 +45,7 @@ async fn claim_event(
     let cutoff = crate::query::dedup_cutoff(now, retention_secs)?;
     let id = automation_id.into_uuid();
     // Prune before insertion so an expired ID is accepted even after an idle period.
-    sqlx::query("DELETE FROM automation_event_dedup WHERE automation_id = $1 AND seen_at < $2")
+    sqlx::query("DELETE FROM automation_event_dedup WHERE automation_id = $1 AND seen_at < $2 AND NOT EXISTS (SELECT 1 FROM delivery_jobs j WHERE j.kind='evaluate' AND j.job_id=automation_event_dedup.event_id)")
         .bind(id)
         .bind(truncate_micros(cutoff))
         .execute(&mut *conn)
@@ -221,12 +244,14 @@ impl AutomationRepo for PostgresStorage {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn mark_bucket_triggered_if_due(
+    async fn fire_due_with_actions(
         &self,
         automation_id: AutomationId,
         bucket_key: &str,
         now: DateTime<Utc>,
+        jobs: &[crate::PendingAction],
     ) -> Result<bool> {
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
         let now_ts = truncate_micros(now);
         let res = sqlx::query(
             "UPDATE automation_buckets SET triggered_at = $1 WHERE automation_id = $2 AND bucket_key = $3 AND triggered_at IS NULL AND window_end <= $1",
@@ -234,11 +259,16 @@ impl AutomationRepo for PostgresStorage {
         .bind(now_ts)
         .bind(automation_id.into_uuid())
         .bind(bucket_key)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(map_pg_err)?;
 
-        Ok(res.rows_affected() > 0)
+        let won = res.rows_affected() > 0;
+        if won {
+            enqueue_actions(&mut tx, jobs).await?;
+        }
+        tx.commit().await.map_err(map_pg_err)?;
+        Ok(won)
     }
 
     async fn delete_bucket(&self, automation_id: AutomationId, bucket_key: &str) -> Result<bool> {
@@ -323,7 +353,7 @@ impl AutomationRepo for PostgresStorage {
         row_to_bucket(&row)
     }
 
-    async fn record_reactive_event_and_maybe_trigger(
+    async fn record_reactive_with_actions(
         &self,
         automation_id: AutomationId,
         bucket_key: &str,
@@ -332,6 +362,7 @@ impl AutomationRepo for PostgresStorage {
         window_end: DateTime<Utc>,
         threshold: i64,
         dedup_retention_secs: i64,
+        jobs: &[crate::PendingAction],
     ) -> Result<bool> {
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
         let auto_uuid = automation_id.into_uuid();
@@ -387,6 +418,9 @@ impl AutomationRepo for PostgresStorage {
         .map_err(map_pg_err)?;
 
         let triggered: Option<DateTime<Utc>> = row.get("triggered_at");
+        if triggered.is_some() {
+            enqueue_actions(&mut tx, jobs).await?;
+        }
         tx.commit().await.map_err(map_pg_err)?;
         Ok(triggered.is_some())
     }

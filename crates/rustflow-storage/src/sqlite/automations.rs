@@ -11,6 +11,29 @@ use super::SqliteStorage;
 use super::codec::{decode_json, decode_ts, decode_uuid, encode_ts, encode_uuid, map_sqlx_err};
 use crate::traits::AutomationRepo;
 
+async fn enqueue_actions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    jobs: &[crate::PendingAction],
+) -> Result<()> {
+    let now = now_utc().timestamp_millis();
+    let mut follows: Option<&str> = None;
+    for job in jobs {
+        sqlx::query(
+            "INSERT INTO delivery_jobs(kind,job_id,body,created_ms,ready_ms,follows)
+                    VALUES ('action',$1,$2,$3,$3,$4)",
+        )
+        .bind(&job.id)
+        .bind(&job.snapshot)
+        .bind(now)
+        .bind(follows)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_sqlx_err)?;
+        follows = Some(&job.id);
+    }
+    Ok(())
+}
+
 async fn claim_event(
     conn: &mut sqlx::SqliteConnection,
     automation_id: AutomationId,
@@ -21,7 +44,7 @@ async fn claim_event(
     let cutoff = crate::query::dedup_cutoff(now, retention_secs)?;
     let id = encode_uuid(automation_id.into_uuid());
     // Prune before insertion so an expired ID is accepted even after an idle period.
-    sqlx::query("DELETE FROM automation_event_dedup WHERE automation_id = ?1 AND seen_at < ?2")
+    sqlx::query("DELETE FROM automation_event_dedup WHERE automation_id = ?1 AND seen_at < ?2 AND NOT EXISTS (SELECT 1 FROM delivery_jobs j WHERE j.kind='evaluate' AND j.job_id=automation_event_dedup.event_id)")
         .bind(&id)
         .bind(encode_ts(cutoff))
         .execute(&mut *conn)
@@ -232,12 +255,14 @@ impl AutomationRepo for SqliteStorage {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn mark_bucket_triggered_if_due(
+    async fn fire_due_with_actions(
         &self,
         automation_id: AutomationId,
         bucket_key: &str,
         now: DateTime<Utc>,
+        jobs: &[crate::PendingAction],
     ) -> Result<bool> {
+        let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
         let now_us = encode_ts(now);
         let res = sqlx::query(
             "UPDATE automation_buckets SET triggered_at = ?1 WHERE automation_id = ?2 AND bucket_key = ?3 AND triggered_at IS NULL AND window_end <= ?1",
@@ -245,11 +270,16 @@ impl AutomationRepo for SqliteStorage {
         .bind(now_us)
         .bind(encode_uuid(automation_id.into_uuid()))
         .bind(bucket_key)
-        .execute(self.write_pool())
+        .execute(&mut *tx)
         .await
         .map_err(map_sqlx_err)?;
 
-        Ok(res.rows_affected() > 0)
+        let won = res.rows_affected() > 0;
+        if won {
+            enqueue_actions(&mut tx, jobs).await?;
+        }
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(won)
     }
 
     async fn delete_bucket(&self, automation_id: AutomationId, bucket_key: &str) -> Result<bool> {
@@ -333,7 +363,7 @@ impl AutomationRepo for SqliteStorage {
         row_to_bucket(&row)
     }
 
-    async fn record_reactive_event_and_maybe_trigger(
+    async fn record_reactive_with_actions(
         &self,
         automation_id: AutomationId,
         bucket_key: &str,
@@ -342,6 +372,7 @@ impl AutomationRepo for SqliteStorage {
         window_end: DateTime<Utc>,
         threshold: i64,
         dedup_retention_secs: i64,
+        jobs: &[crate::PendingAction],
     ) -> Result<bool> {
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
         let auto_id_str = encode_uuid(automation_id.into_uuid());
@@ -397,6 +428,9 @@ impl AutomationRepo for SqliteStorage {
         .map_err(map_sqlx_err)?;
 
         let triggered: Option<i64> = row.get("triggered_at");
+        if triggered.is_some() {
+            enqueue_actions(&mut tx, jobs).await?;
+        }
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(triggered.is_some())
     }
