@@ -2649,7 +2649,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-bench"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "clap",
@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
  "http",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "figment",
@@ -2709,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-events"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2737,7 +2737,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-messaging"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -2754,7 +2754,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-orchestration"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "criterion",
@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-proto"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "prost",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-schedule"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-sdk-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "futures-util",
  "rustflow-core",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-sdk-rust"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rustflow-core",
  "rustflow-proto",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-server"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "chrono",
@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-services"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "criterion",
@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-storage"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2893,7 +2893,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-worker"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "axum",

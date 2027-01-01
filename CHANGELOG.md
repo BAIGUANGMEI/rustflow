@@ -2,6 +2,13 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.4.1] - 2027-01-01
+
+### Durable automation actions
+- Rule and timer firings commit ordered action snapshots in the same transaction. Background workers recover expired claims and retry individual failures.
+- Deployment creation uses a stable run key. Outbound webhooks receive a stable Idempotency-Key. Receivers must deduplicate external effects.
+- Stop older servers before migration. Protect the database and backups because pending snapshots include configured webhook headers.
+
 ## [0.4.0] - 2027-01-01
 
 ### Durable delivery
