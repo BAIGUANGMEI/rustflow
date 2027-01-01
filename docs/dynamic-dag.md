@@ -96,3 +96,18 @@ one value remains. Choose an associative operation that accepts its own
 output values. An empty map submits no work. An empty reduction calls the
 reducer once with an empty list. Direct map outputs feed only the matching
 items or groups at the next level.
+
+## Nested flow runs
+
+```python
+child = dag.subflow("part", child_flow, input_ref)
+dag.add("next", consume, child)
+```
+
+Pass a sync or async `@flow`. A task in the parent holds one submission slot
+until the child finishes and supplies the parent task ID for run history.
+The child inherits the root run ID and uses its own task executor. Child
+exceptions fail the parent task and block dependent nodes. Each nested DAG
+has its own concurrency limit. Account for their combined resource usage.
+Children execute in the current process. Stopping a parent does not forcibly
+interrupt already running Python code.

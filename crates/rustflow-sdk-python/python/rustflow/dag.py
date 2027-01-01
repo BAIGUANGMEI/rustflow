@@ -163,6 +163,16 @@ class DAG:
         _task(operation)
         return self._register(name, operation, args, kwargs, after)
 
+    def subflow(self, name: str, child: Callable[..., Any], /, *args: Any,
+                after: Iterable[NodeRef] = (), **kwargs: Any) -> NodeRef:
+        """Run a child flow through a parent task and wait for its terminal result."""
+        from .decorators import task
+
+        if not hasattr(child, "_rustflow_flow") or hasattr(child, "submit"):
+            raise TypeError("subflow requires a @flow function")
+        bridge = task(name=name)(child)
+        return self._register(name, bridge, args, kwargs, after)
+
     @property
     def decisions(self) -> dict[str, str]:
         """Selected boolean labels or switch keys, including keys routed to a default."""

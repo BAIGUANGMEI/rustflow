@@ -833,6 +833,9 @@ def flow(
                 session, flow_ctx, ctx_token, ov_token = _bind_started_session(
                     raw_session, start_kwargs, parent_flow, rstore, pool_workers
                 )
+                # The caller task identifies the parent edge only. Child code
+                # and logging must run in the new flow's own context.
+                parent_token = _current_task.set(None)
                 try:
                     with attach_logging_bridge():
                         drain = None
@@ -859,6 +862,7 @@ def flow(
                         raise
                     return result
                 finally:
+                    _current_task.reset(parent_token)
                     _attach_flow_override.reset(ov_token)
                     _current_flow.reset(ctx_token)
 
@@ -870,6 +874,7 @@ def flow(
                 session, flow_ctx, ctx_token, ov_token, call = _start_session(
                     fn, flow_name, namespace, api_url, api_key, args, kwargs, result_store, max_workers, workspace=workspace
                 )
+                parent_token = _current_task.set(None)
                 try:
                     with attach_logging_bridge():
                         try:
@@ -898,6 +903,7 @@ def flow(
                     session.finish("completed", None)
                     return result
                 finally:
+                    _current_task.reset(parent_token)
                     _attach_flow_override.reset(ov_token)
                     _current_flow.reset(ctx_token)
 
@@ -1233,6 +1239,7 @@ def flow(
             return submitted
 
         wrapper.parameter_schema = param_schema
+        wrapper._rustflow_flow = (namespace, flow_name)
         wrapper.deploy = deploy
         wrapper.serve = serve
         return wrapper  # type: ignore[return-value]
