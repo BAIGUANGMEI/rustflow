@@ -1,0 +1,291 @@
+{
+  "backend": "sqlite",
+  "workloads": {
+    "scheduler": {
+      "iterations": 100,
+      "deployments": 10000
+    },
+    "burst": {
+      "iterations": 1000,
+      "deployments": 9000
+    },
+    "claims": {
+      "iterations": 10000,
+      "concurrency": 128,
+      "claim_batch": 16,
+      "pool_size": 16
+    },
+    "events": {
+      "iterations": 10000
+    },
+    "grpc": {
+      "iterations": 1000,
+      "concurrency": 64,
+      "deployments": 1000,
+      "rules": 1000,
+      "pool_size": 16
+    },
+    "backlog": {
+      "iterations": 10000,
+      "rules": 1000
+    }
+  },
+  "repeats": 3,
+  "samples": [
+    {
+      "suite": "scheduler_cold",
+      "backend": "sqlite",
+      "ops": 1,
+      "concurrency": 1,
+      "elapsed_ms": 80.2211,
+      "ops_per_sec": 12.465548340773188,
+      "latency_samples": 1,
+      "p50_ms": 80.2211,
+      "p95_ms": 80.2211,
+      "p99_ms": 80.2211
+    },
+    {
+      "suite": "scheduler_idle",
+      "backend": "sqlite",
+      "ops": 100,
+      "concurrency": 1,
+      "elapsed_ms": 7.027399999999999,
+      "ops_per_sec": 14230.013945413668,
+      "latency_samples": 100,
+      "p50_ms": 0.0475,
+      "p95_ms": 0.1593,
+      "p99_ms": 0.31020000000000003
+    },
+    {
+      "suite": "scheduler_burst",
+      "backend": "sqlite",
+      "ops": 1000,
+      "concurrency": 1,
+      "elapsed_ms": 529.5320999999999,
+      "ops_per_sec": 1888.4596420122598,
+      "latency_samples": 1,
+      "p50_ms": 529.5320999999999,
+      "p95_ms": 529.5320999999999,
+      "p99_ms": 529.5320999999999
+    },
+    {
+      "suite": "work_claiming_contention",
+      "backend": "sqlite",
+      "ops": 10000,
+      "concurrency": 128,
+      "elapsed_ms": 1600.1946,
+      "ops_per_sec": 6249.23993619276,
+      "latency_samples": 625,
+      "p50_ms": 275.8996,
+      "p95_ms": 440.5793,
+      "p99_ms": 457.694
+    },
+    {
+      "suite": "event_ingest_and_fanout",
+      "backend": "sqlite",
+      "ops": 10000,
+      "concurrency": 1,
+      "elapsed_ms": 1143.2973,
+      "ops_per_sec": 8746.631344270647,
+      "latency_samples": 1000,
+      "p50_ms": 0.7836,
+      "p95_ms": 1.8997,
+      "p99_ms": 6.1163
+    },
+    {
+      "suite": "grpc_end_to_end",
+      "backend": "sqlite",
+      "ops": 1000,
+      "concurrency": 64,
+      "elapsed_ms": 4187.5848,
+      "drained_ms": 4592.6308,
+      "ops_per_sec": 238.8011342480754,
+      "latency_samples": 1000,
+      "p50_ms": 263.3204,
+      "p95_ms": 322.608,
+      "p99_ms": 343.7495
+    },
+    {
+      "suite": "backlog_drain",
+      "backend": "sqlite",
+      "ops": 10000,
+      "concurrency": 1,
+      "elapsed_ms": 1150.1523,
+      "ops_per_sec": 8694.500719600352,
+      "latency_samples": 10000,
+      "p50_ms": 105.2623,
+      "p95_ms": 188.884,
+      "p99_ms": 195.2266
+    },
+    {
+      "suite": "scheduler_cold",
+      "backend": "sqlite",
+      "ops": 1,
+      "concurrency": 1,
+      "elapsed_ms": 77.0403,
+      "ops_per_sec": 12.980219443589913,
+      "latency_samples": 1,
+      "p50_ms": 77.0403,
+      "p95_ms": 77.0403,
+      "p99_ms": 77.0403
+    },
+    {
+      "suite": "scheduler_idle",
+      "backend": "sqlite",
+      "ops": 100,
+      "concurrency": 1,
+      "elapsed_ms": 5.8716,
+      "ops_per_sec": 17031.132910961238,
+      "latency_samples": 100,
+      "p50_ms": 0.0413,
+      "p95_ms": 0.11359999999999999,
+      "p99_ms": 0.3428
+    },
+    {
+      "suite": "scheduler_burst",
+      "backend": "sqlite",
+      "ops": 1000,
+      "concurrency": 1,
+      "elapsed_ms": 528.4209,
+      "ops_per_sec": 1892.4308255029277,
+      "latency_samples": 1,
+      "p50_ms": 528.4209,
+      "p95_ms": 528.4209,
+      "p99_ms": 528.4209
+    },
+    {
+      "suite": "work_claiming_contention",
+      "backend": "sqlite",
+      "ops": 10000,
+      "concurrency": 128,
+      "elapsed_ms": 1456.7605,
+      "ops_per_sec": 6864.546368466195,
+      "latency_samples": 625,
+      "p50_ms": 257.5714,
+      "p95_ms": 445.59929999999997,
+      "p99_ms": 459.7891
+    },
+    {
+      "suite": "event_ingest_and_fanout",
+      "backend": "sqlite",
+      "ops": 10000,
+      "concurrency": 1,
+      "elapsed_ms": 904.8453,
+      "ops_per_sec": 11051.612911068887,
+      "latency_samples": 1000,
+      "p50_ms": 0.7175,
+      "p95_ms": 1.1324,
+      "p99_ms": 5.3712
+    },
+    {
+      "suite": "grpc_end_to_end",
+      "backend": "sqlite",
+      "ops": 1000,
+      "concurrency": 64,
+      "elapsed_ms": 4379.8968,
+      "drained_ms": 4725.17,
+      "ops_per_sec": 228.31588178059354,
+      "latency_samples": 1000,
+      "p50_ms": 265.2384,
+      "p95_ms": 358.3664,
+      "p99_ms": 387.24809999999997
+    },
+    {
+      "suite": "backlog_drain",
+      "backend": "sqlite",
+      "ops": 10000,
+      "concurrency": 1,
+      "elapsed_ms": 963.3691,
+      "ops_per_sec": 10380.237439627243,
+      "latency_samples": 10000,
+      "p50_ms": 102.2793,
+      "p95_ms": 187.5835,
+      "p99_ms": 194.5693
+    },
+    {
+      "suite": "scheduler_cold",
+      "backend": "sqlite",
+      "ops": 1,
+      "concurrency": 1,
+      "elapsed_ms": 76.5031,
+      "ops_per_sec": 13.071365735506141,
+      "latency_samples": 1,
+      "p50_ms": 76.5031,
+      "p95_ms": 76.5031,
+      "p99_ms": 76.5031
+    },
+    {
+      "suite": "scheduler_idle",
+      "backend": "sqlite",
+      "ops": 100,
+      "concurrency": 1,
+      "elapsed_ms": 6.1991,
+      "ops_per_sec": 16131.37390911584,
+      "latency_samples": 100,
+      "p50_ms": 0.0478,
+      "p95_ms": 0.0856,
+      "p99_ms": 0.38380000000000003
+    },
+    {
+      "suite": "scheduler_burst",
+      "backend": "sqlite",
+      "ops": 1000,
+      "concurrency": 1,
+      "elapsed_ms": 693.3116,
+      "ops_per_sec": 1442.3529045237378,
+      "latency_samples": 1,
+      "p50_ms": 693.3116,
+      "p95_ms": 693.3116,
+      "p99_ms": 693.3116
+    },
+    {
+      "suite": "work_claiming_contention",
+      "backend": "sqlite",
+      "ops": 10000,
+      "concurrency": 128,
+      "elapsed_ms": 1437.1638,
+      "ops_per_sec": 6958.149098940567,
+      "latency_samples": 625,
+      "p50_ms": 240.59810000000002,
+      "p95_ms": 444.727,
+      "p99_ms": 459.1538
+    },
+    {
+      "suite": "event_ingest_and_fanout",
+      "backend": "sqlite",
+      "ops": 10000,
+      "concurrency": 1,
+      "elapsed_ms": 944.539,
+      "ops_per_sec": 10587.175331034505,
+      "latency_samples": 1000,
+      "p50_ms": 0.7341,
+      "p95_ms": 1.3799000000000001,
+      "p99_ms": 5.6648000000000005
+    },
+    {
+      "suite": "grpc_end_to_end",
+      "backend": "sqlite",
+      "ops": 1000,
+      "concurrency": 64,
+      "elapsed_ms": 4414.5703,
+      "drained_ms": 4782.2259,
+      "ops_per_sec": 226.52261308422248,
+      "latency_samples": 1000,
+      "p50_ms": 262.509,
+      "p95_ms": 535.1656,
+      "p99_ms": 559.9096999999999
+    },
+    {
+      "suite": "backlog_drain",
+      "backend": "sqlite",
+      "ops": 10000,
+      "concurrency": 1,
+      "elapsed_ms": 894.5129000000001,
+      "ops_per_sec": 11179.268627651987,
+      "latency_samples": 10000,
+      "p50_ms": 105.6897,
+      "p95_ms": 189.7125,
+      "p99_ms": 196.3943
+    }
+  ]
+}
