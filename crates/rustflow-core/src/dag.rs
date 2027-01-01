@@ -108,7 +108,7 @@ impl DagScheduler {
         }
         self.phases[node] = Phase::Done;
         self.unfinished -= 1;
-        for child in self.outgoing[node].drain(..) {
+        for child in std::mem::take(&mut self.outgoing[node]) {
             self.remaining[child] -= 1;
             if self.remaining[child] == 0 {
                 self.ready.push_back(child);
@@ -126,6 +126,33 @@ impl DagScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_chain_and_dynamic_fan_in_release_completed_edges() {
+        let n = 100_000;
+        let mut edges = vec![vec![]];
+        edges.extend((0..n).map(|i| vec![i]));
+        let mut dag = DagScheduler::new(&edges).unwrap();
+        for i in 0..n {
+            assert_eq!(dag.take_ready(), Some(i));
+            dag.finish(i).unwrap();
+        }
+        assert_eq!(dag.take_ready(), Some(n));
+        let children: Vec<_> = (0..n).map(|_| dag.push(&[n, 0]).unwrap()).collect();
+        let sink = dag.push(&children).unwrap();
+        dag.finish(n).unwrap();
+        assert_eq!(dag.outgoing[n].capacity(), 0);
+        for id in &children {
+            assert_eq!(dag.take_ready(), Some(*id));
+        }
+        for id in children.into_iter().rev() {
+            assert_eq!(dag.take_ready(), None);
+            dag.finish(id).unwrap();
+        }
+        assert_eq!(dag.take_ready(), Some(sink));
+        dag.finish(sink).unwrap();
+        assert!(dag.is_complete());
+    }
 
     #[test]
     fn validates_before_admission() {
