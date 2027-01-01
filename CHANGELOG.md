@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.6.5] - 2027-01-01
+
+### Helm and Kubernetes
+- Deploy a server and optional Kubernetes worker with namespace-scoped RBAC, secrets and health probes. Build the image from the tagged source and supply its repository.
+- Add a live cluster drill for Job creation, log delivery and cleanup. See deploy/helm/rustflow.
+
 ## [0.6.4] - 2027-01-01
 
 ### History archives and log retention

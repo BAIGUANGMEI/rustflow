@@ -2,6 +2,12 @@
 
 以下内容与仓库根目录 `CHANGELOG.md` 保持一致。
 
+## [0.6.5] — 2027-01-01
+
+### Helm 与 Kubernetes
+- 新增服务端与可选 Kubernetes Worker 的 Helm Chart，支持命名空间权限、Secret 和健康探针。镜像从标签源码构建，部署时指定仓库。
+- 增加真实集群 Job 创建、日志回传及清理验证，说明见 deploy/helm/rustflow。
+
 ## [0.6.4] — 2027-01-01
 
 ### 历史归档与日志保留
