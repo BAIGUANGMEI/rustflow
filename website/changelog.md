@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.10.6] — 2027-01-01
+
+### Wake recovery and release verification
+- Expose the time of the last successful wake scan and summarize failed transitions per page. Exercise two background replicas against a full page of rejected PostgreSQL writes. Verify the embedded inbox and metrics in packaged releases and update the operations guides.
+
 ## [0.10.5] — 2027-01-01
 
 ### Suspension details and wait lookup
