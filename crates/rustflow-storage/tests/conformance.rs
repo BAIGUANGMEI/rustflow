@@ -1286,6 +1286,19 @@ async fn conformance_worker_capacity_across_streams(backend: Arc<dyn StorageBack
         cmd.work_pool_id = Some(pool.id);
         backend.flow_runs().create_flow_run(cmd).await.unwrap();
     }
+    assert!(
+        !backend
+            .pool_has_due_work(pool.id, now - Duration::seconds(1))
+            .await
+            .unwrap()
+    );
+    assert!(backend.pool_has_due_work(pool.id, now).await.unwrap());
+    assert!(
+        !backend
+            .pool_has_due_work(rustflow_core::WorkPoolId::new(), now)
+            .await
+            .unwrap()
+    );
     // Reconnecting streams may overlap on different servers for the same worker.
     let mut streams = JoinSet::new();
     for _ in 0..8 {

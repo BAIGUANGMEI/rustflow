@@ -52,6 +52,11 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
         crate::overview::from_repositories(self).await
     }
 
+    /// Conservative hint for idle stream polling. True still requires a fenced claim.
+    async fn pool_has_due_work(&self, _id: WorkPoolId, _now: DateTime<Utc>) -> Result<bool> {
+        Ok(true)
+    }
+
     /// Verifies a pending assignment immediately before launch. A draining
     /// worker may finish earlier assignments, but a superseded session may not.
     /// SQL backends check both records in a single snapshot.

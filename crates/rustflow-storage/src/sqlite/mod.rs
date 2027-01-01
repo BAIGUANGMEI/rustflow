@@ -186,6 +186,22 @@ impl StorageBackend for SqliteStorage {
         crate::overview::from_rows(rows)
     }
 
+    async fn pool_has_due_work(
+        &self,
+        id: rustflow_core::WorkPoolId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM flow_runs WHERE work_pool_id = ?1
+              AND state_type = 'scheduled' AND (scheduled_start_time IS NULL OR scheduled_start_time <= ?2))",
+        )
+        .bind(codec::encode_uuid(id.into_uuid()))
+        .bind(codec::encode_ts(now))
+        .fetch_one(self.read_pool())
+        .await
+        .map_err(codec::map_sqlx_err)
+    }
+
     async fn can_start_flow_run(
         &self,
         flow_run_id: FlowRunId,

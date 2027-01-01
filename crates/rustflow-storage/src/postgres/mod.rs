@@ -126,6 +126,22 @@ impl StorageBackend for PostgresStorage {
         crate::overview::from_rows(rows)
     }
 
+    async fn pool_has_due_work(
+        &self,
+        id: rustflow_core::WorkPoolId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM flow_runs WHERE work_pool_id = $1
+              AND state_type = 'scheduled' AND (scheduled_start_time IS NULL OR scheduled_start_time <= $2))",
+        )
+        .bind(id.into_uuid())
+        .bind(now)
+        .fetch_one(self.pool())
+        .await
+        .map_err(map_pg_err)
+    }
+
     async fn can_start_flow_run(
         &self,
         flow_run_id: FlowRunId,
