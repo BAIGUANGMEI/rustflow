@@ -132,6 +132,14 @@ def run_smoke(folder: Path, work: Path, version: str) -> None:
         flow = Path(__file__).resolve().with_name("release_flow.py")
         subprocess.run([sys.executable, "-I", "-S", flow, url, version], check=True, cwd=work,
                        env=env, timeout=45)
+        if tuple(map(int, version.split("-")[0].split("."))) >= (0, 9, 6):
+            inbox = subprocess.check_output(
+                [cli, "wait", "list", "--kind", "approval", "--api-url", url, "--json"],
+                text=True, cwd=work, env=env, timeout=15,
+            )
+            entries = json.loads(inbox)["waits"]
+            require(len(entries) == 1 and entries[0]["key"] == "review"
+                    and "Continue?" not in inbox, "incorrect pending approval metadata")
     finally:
         if server.poll() is None:
             server.terminate()

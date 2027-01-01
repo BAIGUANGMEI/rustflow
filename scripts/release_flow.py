@@ -105,6 +105,31 @@ def main() -> None:
         if dynamic() != (18, 0) or dynamic() != (18, 7):
             raise SystemExit("DAG execution or replay failed")
 
+    if version >= (0, 9, 6):
+        from rustflow import RustflowError, WaitConflict, Waits
+
+        inbox = Waits("release-waits", version="1", api_url=endpoint)
+        inbox.sleep("now", 0)
+        inbox.open_signal("ready", timeout=60)
+        for _ in range(2):
+            inbox.send_signal("ready", {"n": 42}, request_id="event-1")
+        if inbox.wait_signal("ready", timeout=60) != {"n": 42}:
+            raise SystemExit("signal replay changed the committed value")
+        try:
+            inbox.send_signal("ready", None, request_id="event-2")
+        except WaitConflict:
+            pass
+        else:
+            raise SystemExit("signal replaced a committed outcome")
+        inbox.request_approval("review", "Continue?")
+        try:
+            inbox.decide("review", approve=True, request_id="open")
+        except RustflowError as exc:
+            if "403" not in str(exc):
+                raise
+        else:
+            raise SystemExit("anonymous approval succeeded")
+
     @flow(name="release-serve", namespace="ci", api_url=endpoint)
     def served(label: str):
         observed.append(label)
