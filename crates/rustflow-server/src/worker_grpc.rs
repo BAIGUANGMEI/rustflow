@@ -582,10 +582,10 @@ impl WorkerService for WorkerGrpcService {
                 if let Some(err) = last_err {
                     return Err(map_err_to_status(err));
                 }
-                if let Some(target_type) = applied_type {
-                    if let Some(ref metrics) = self.metrics {
-                        metrics.inc_flow_run_state(target_type);
-                    }
+                if let Some(target_type) = applied_type
+                    && let Some(ref metrics) = self.metrics
+                {
+                    metrics.inc_flow_run_state(target_type);
                 }
             }
             "process_started" | "process_exited" => {
