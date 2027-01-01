@@ -109,6 +109,9 @@ pub(crate) async fn wake_loop(
     shutdown: tokio_util::sync::CancellationToken,
 ) {
     use rustflow_core::{ApplyFlowRunState, RunState, RustflowError};
+    const PAGE: u32 = 128;
+    const PAGES_PER_TICK: usize = 4;
+    let mut after = None;
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -116,31 +119,47 @@ pub(crate) async fn wake_loop(
             () = shutdown.cancelled() => break,
             _ = tick.tick() => (),
         }
-        let ready = match db.waits().ready_wait_runs().await {
-            Ok(ready) => ready,
-            Err(err) => {
-                tracing::warn!(%err, "failed to read due durable waits");
-                continue;
-            }
-        };
-        for (id, version) in ready {
+        for _ in 0..PAGES_PER_TICK {
             if shutdown.is_cancelled() {
                 return;
             }
-            let cmd = ApplyFlowRunState {
-                flow_run_id: id,
-                expected_version: version,
-                state: RunState::scheduled(None),
-                reason: Some("durable wait resolved".into()),
-            };
-            match db.flow_runs().apply_flow_run_state(cmd).await {
-                Ok(run) => {
-                    if let Some(pool) = run.work_pool_id {
-                        hub.notify_pool(pool);
-                    }
+            let ready = match db.waits().ready_wait_runs_after(after, PAGE).await {
+                Ok(ready) => ready,
+                Err(err) => {
+                    tracing::warn!(%err, "failed to read due durable waits");
+                    break;
                 }
-                Err(RustflowError::VersionMismatch { .. }) => (),
-                Err(err) => tracing::warn!(%err, %id, "failed to schedule a resolved wait"),
+            };
+            // Advance past failures and CAS races too. Wrap only at the end
+            // so a full page of failing transitions cannot hide later runs.
+            let at_end = ready.len() < PAGE as usize;
+            after = if at_end {
+                None
+            } else {
+                ready.last().map(|row| row.0)
+            };
+            for (id, version) in ready {
+                if shutdown.is_cancelled() {
+                    return;
+                }
+                let cmd = ApplyFlowRunState {
+                    flow_run_id: id,
+                    expected_version: version,
+                    state: RunState::scheduled(None),
+                    reason: Some("durable wait resolved".into()),
+                };
+                match db.flow_runs().apply_flow_run_state(cmd).await {
+                    Ok(run) => {
+                        if let Some(pool) = run.work_pool_id {
+                            hub.notify_pool(pool);
+                        }
+                    }
+                    Err(RustflowError::VersionMismatch { .. }) => (),
+                    Err(err) => tracing::warn!(%err, %id, "failed to schedule a resolved wait"),
+                }
+            }
+            if at_end {
+                break;
             }
         }
     }
