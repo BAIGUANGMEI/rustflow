@@ -830,16 +830,6 @@ fn init_tracing(obs: &ObservabilityConfig) {
                 .try_init();
         }
     }
-    if obs
-        .otlp_endpoint
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        tracing::warn!(
-            otlp_endpoint = ?obs.otlp_endpoint,
-            "observability.otlp_endpoint is configured but OTLP trace export is not yet wired in this build"
-        );
-    }
 }
 
 fn print_output(val: &Value, json_mode: bool) {
@@ -1085,6 +1075,7 @@ async fn run() -> Result<()> {
                     .with_webhook_secrets(cfg.server.webhook_secrets.clone())
                     .with_allow_unauthenticated_webhooks(cfg.server.allow_unauthenticated_webhooks)
                     .with_allow_private_webhooks(cfg.server.allow_private_webhooks)
+                    .with_otlp_endpoint(cfg.observability.otlp_endpoint.as_deref())?
                     .with_scheduler_config(sched_cfg)
                     .with_scheduler_sharding(cfg.scheduler.sharding)
                     .with_reaper_config(reaper_cfg)

@@ -12,6 +12,7 @@ pub mod metrics;
 pub mod openapi;
 pub mod secrets;
 pub mod signals;
+mod telemetry;
 pub mod work_hub;
 pub mod worker_grpc;
 
@@ -60,6 +61,7 @@ pub struct ServerState {
     pub broker: Arc<dyn EventBroker>,
     pub events: Arc<EventIngestor>,
     pub metrics: Arc<MetricsRegistry>,
+    pub trace_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
     pub start_background_services: bool,
     pub role: ServerRole,
     pub require_auth: bool,
@@ -99,6 +101,7 @@ impl ServerState {
             broker,
             events,
             metrics,
+            trace_provider: None,
             start_background_services: true,
             role: ServerRole::All,
             require_auth: false,
@@ -211,6 +214,16 @@ impl ServerState {
         self
     }
 
+    /// Configures batched OTLP/gRPC spans only when a collector is supplied.
+    pub fn with_otlp_endpoint(mut self, endpoint: Option<&str>) -> Result<Self> {
+        self.trace_provider = endpoint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(telemetry::provider)
+            .transpose()?;
+        Ok(self)
+    }
+
     #[must_use]
     pub fn with_scheduler_sharding(mut self, enabled: bool) -> Self {
         self.scheduler_sharding = enabled;
@@ -255,7 +268,13 @@ pub fn build_router(state: ServerState) -> Router {
 /// Builds the multiplexed Axum + Tonic router wired to `shutdown` so long-lived
 /// SSE and gRPC streams terminate promptly on graceful shutdown.
 pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToken) -> Router {
-    let request_metrics = state.metrics.clone();
+    let request_metrics = (
+        state.metrics.clone(),
+        state
+            .trace_provider
+            .as_ref()
+            .map(telemetry::ServerTracer::new),
+    );
     let coordinator = state.coordinator();
     let auth = ApiAuth::new(state.api_keys.clone())
         .with_scoped_keys(state.scoped_keys.clone())
@@ -309,7 +328,10 @@ pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToke
 }
 
 async fn measure_request(
-    axum::extract::State(metrics): axum::extract::State<Arc<MetricsRegistry>>,
+    axum::extract::State((metrics, tracer)): axum::extract::State<(
+        Arc<MetricsRegistry>,
+        Option<telemetry::ServerTracer>,
+    )>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -323,8 +345,12 @@ async fn measure_request(
         &metrics.http_latency
     };
     let start = std::time::Instant::now();
+    let span = tracer.map(|t| t.start(&request, grpc));
     let response = next.run(request).await;
     histogram.observe(start.elapsed());
+    if let Some(span) = span {
+        telemetry::finish(span, &response);
+    }
     response
 }
 
@@ -494,6 +520,7 @@ pub async fn serve(
     shutdown: CancellationToken,
 ) -> Result<()> {
     let shutdown_timeout = state.graceful_shutdown_timeout;
+    let trace_provider = state.trace_provider.clone();
     let mut bg_handles = vec![tokio::spawn(
         state.events.clone().run_dispatcher(shutdown.child_token()),
     )];
@@ -533,5 +560,14 @@ pub async fn serve(
     };
 
     join_with_timeout(bg_handles, shutdown_timeout).await;
+    if let Some(provider) = trace_provider {
+        // The tonic runtime must keep making progress during the final export.
+        if !matches!(
+            tokio::task::spawn_blocking(move || provider.shutdown()).await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!("trace exporter shutdown did not complete cleanly");
+        }
+    }
     serve_result
 }

@@ -11,6 +11,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "grpc-tonic", "tls-webpki-roots"] }
 axum.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
@@ -37,6 +40,7 @@ flate2.workspace = true
 ring.workspace = true
 
 [dev-dependencies]
+opentelemetry-proto = { version = "0.31", default-features = false, features = ["trace", "gen-tonic"] }
 redis.workspace = true
 flate2.workspace = true
 http.workspace = true
