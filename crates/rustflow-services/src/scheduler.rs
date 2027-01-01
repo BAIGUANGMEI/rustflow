@@ -89,11 +89,64 @@ pub struct SchedulerTickSummary {
     pub runs_created: usize,
 }
 
+/// Per-replica timing hints. Never retain a deployment body across ticks.
+/// A new service or a backwards clock rebuilds the index from durable data.
+#[derive(Default)]
+struct ScheduleCursor {
+    revision: Option<i64>,
+    last_tick: Option<DateTime<Utc>>,
+    deadlines: BTreeSet<(DateTime<Utc>, DeploymentId)>,
+    by_id: HashMap<DeploymentId, DateTime<Utc>>,
+}
+
+impl ScheduleCursor {
+    fn remove(&mut self, id: DeploymentId) {
+        if let Some(old) = self.by_id.remove(&id) {
+            self.deadlines.remove(&(old, id));
+        }
+    }
+    fn schedule(&mut self, id: DeploymentId, at: DateTime<Utc>) {
+        self.remove(id);
+        self.deadlines.insert((at, id));
+        self.by_id.insert(id, at);
+    }
+}
+
+/// Only sleep when no slot can enter lookahead. Recheck difficult rules,
+/// partial catch-up pages and in-window work at the next normal poll.
+fn next_check(dep: &Deployment, now: DateTime<Utc>, lookahead: Duration) -> DateTime<Utc> {
+    if dep.misfire_policy == MisfirePolicy::CatchUpAll {
+        return now;
+    }
+    let mut check = now + Duration::hours(1);
+    for schedule in dep.effective_schedules_ref() {
+        match upcoming_occurrences_anchored(
+            schedule,
+            now,
+            check + lookahead,
+            1,
+            Some(dep.created_at),
+        ) {
+            Err(_) => return now,
+            Ok(times) => {
+                if let Some(t) = times.first() {
+                    check = check.min(*t - lookahead);
+                }
+            }
+        }
+        if check <= now {
+            return now;
+        }
+    }
+    check
+}
+
 /// Background service evaluating active deployment schedules idempotently.
 #[derive(Clone)]
 pub struct SchedulerService {
     storage: Arc<dyn StorageBackend>,
     config: SchedulerConfig,
+    cursor: Arc<tokio::sync::Mutex<ScheduleCursor>>,
     catchup_progress: Arc<tokio::sync::Mutex<HashMap<DeploymentId, CatchUpProgress>>>,
     work_notifier: Option<WorkAvailableCallback>,
     cancel_notifier: Option<RunCancelCallback>,
@@ -115,6 +168,7 @@ impl SchedulerService {
         Self {
             storage,
             config,
+            cursor: Arc::default(),
             catchup_progress: Arc::default(),
             work_notifier: None,
             cancel_notifier: None,
@@ -420,6 +474,7 @@ impl SchedulerService {
 
     async fn tick_deployment(
         &self,
+        has_due: bool,
         dep: &Deployment,
         now: DateTime<Utc>,
         until: DateTime<Utc>,
@@ -561,6 +616,9 @@ impl SchedulerService {
 
         // Step 3: Process due Scheduled runs (including lookahead-created runs whose
         // scheduled_start_time passed between scheduler ticks) independent of MisfirePolicy.
+        if !has_due {
+            return Ok(runs_created);
+        }
         let due_limit =
             u32::try_from(self.config.max_runs_per_deployment.max(1)).unwrap_or(u32::MAX);
         let due_runs = self
@@ -578,15 +636,36 @@ impl SchedulerService {
         Ok(runs_created)
     }
 
-    /// Evaluates every active scheduled deployment across `[now, now + lookahead]` first,
-    /// then backfills missed triggers in `(dep.created_at, now)` per [`MisfirePolicy`].
+    /// Evaluate new, edited, waking and due schedules. Updating the cursor
+    /// only at the end also makes cancellation safe.
     pub async fn tick(&self, now: DateTime<Utc>) -> Result<SchedulerTickSummary> {
-        let deployments = self
-            .storage
-            .deployments()
-            .list_active_scheduled_deployments()
-            .await?;
-
+        let mut cursor = self.cursor.lock().await;
+        let repo = self.storage.deployments();
+        let revision = repo.scheduler_revision().await?;
+        let due = repo.due_deployments(now).await?;
+        let incremental = matches!((cursor.revision,revision),(Some(old),Some(new)) if old<=new)
+            && cursor.last_tick.is_some_and(|t| t <= now)
+            && due.is_some();
+        let mut wake: Vec<_> = cursor
+            .deadlines
+            .iter()
+            .take_while(|(t, _)| *t <= now)
+            .map(|(_, id)| *id)
+            .collect();
+        if let Some(ids) = &due {
+            wake.extend(ids);
+        }
+        let deployments = if incremental {
+            if wake.is_empty() && cursor.revision == revision {
+                cursor.last_tick = Some(now);
+                return Ok(SchedulerTickSummary::default());
+            }
+            repo.scheduler_candidates(cursor.revision.unwrap_or_default(), &wake)
+                .await?
+        } else {
+            repo.list_active_scheduled_deployments().await?
+        };
+        let mut updates = Vec::with_capacity(deployments.len());
         let until = now + self.config.lookahead;
         {
             let mut progress = self.catchup_progress.lock().await;
@@ -607,11 +686,21 @@ impl SchedulerService {
 
         for dep in &deployments {
             match self
-                .tick_deployment(dep, now, until, &mut pools_to_notify)
+                .tick_deployment(
+                    due.as_ref().is_none_or(|ids| ids.contains(&dep.id)),
+                    dep,
+                    now,
+                    until,
+                    &mut pools_to_notify,
+                )
                 .await
             {
-                Ok(created) => summary.runs_created += created,
+                Ok(created) => {
+                    updates.push((dep.id, next_check(dep, now, self.config.lookahead)));
+                    summary.runs_created += created;
+                }
                 Err(err) => {
+                    updates.push((dep.id, now));
                     tracing::error!(
                         deployment_id = %dep.id,
                         deployment_name = %dep.name,
@@ -622,6 +711,18 @@ impl SchedulerService {
             }
         }
 
+        if !incremental {
+            *cursor = ScheduleCursor::default();
+        }
+        for id in wake {
+            cursor.remove(id);
+        }
+        for (id, at) in updates {
+            cursor.schedule(id, at);
+        }
+        cursor.revision = revision;
+        cursor.last_tick = Some(now);
+        drop(cursor);
         // Also wake pools that already have overdue lookahead-created runs ready to claim.
         if let Some(ref notify) = self.work_notifier {
             for pool_id in pools_to_notify {
@@ -666,6 +767,77 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn two_cursors_wake_for_edits_manual_work_and_clock_rollback() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5000, true).await.unwrap());
+        let flow = storage
+            .flows()
+            .upsert_flow(UpsertFlow::new("sched", "incremental"))
+            .await
+            .unwrap();
+        let mut cmd = UpsertDeployment {
+            schedule: Some(Schedule::Interval {
+                seconds: 86400,
+                anchor_time: Some(now_utc() + Duration::hours(5)),
+            }),
+            ..UpsertDeployment::new(flow.id, "daily")
+        };
+        let dep = storage
+            .deployments()
+            .upsert_deployment(cmd.clone())
+            .await
+            .unwrap();
+        let now = dep.created_at + Duration::seconds(2);
+        let schedulers = [
+            SchedulerService::new(storage.clone(), SchedulerConfig::default()),
+            SchedulerService::new(storage.clone(), SchedulerConfig::default()),
+        ];
+        for svc in &schedulers {
+            assert_eq!(svc.tick(now).await.unwrap().deployments_evaluated, 1);
+            assert_eq!(svc.tick(now).await.unwrap().deployments_evaluated, 0);
+        }
+        let mut manual = CreateFlowRun::new(flow.id, "manual", RunState::scheduled(Some(now)));
+        manual.deployment_id = Some(dep.id);
+        storage.flow_runs().create_flow_run(manual).await.unwrap();
+        for svc in &schedulers {
+            assert_eq!(svc.tick(now).await.unwrap().deployments_evaluated, 1);
+        }
+        cmd.paused = true;
+        storage
+            .deployments()
+            .upsert_deployment(cmd.clone())
+            .await
+            .unwrap();
+        for svc in &schedulers {
+            assert_eq!(svc.tick(now).await.unwrap().deployments_evaluated, 0);
+        }
+        cmd.paused = false;
+        cmd.schedule = Some(Schedule::Interval {
+            seconds: 86400,
+            anchor_time: Some(now + Duration::seconds(15)),
+        });
+        storage.deployments().upsert_deployment(cmd).await.unwrap();
+        let (a, b) = tokio::join!(schedulers[0].tick(now), schedulers[1].tick(now));
+        assert_eq!(a.unwrap().runs_created + b.unwrap().runs_created, 1);
+        assert_eq!(
+            schedulers[0]
+                .tick(now - Duration::seconds(1))
+                .await
+                .unwrap()
+                .runs_created,
+            0
+        );
+        storage
+            .deployments()
+            .delete_deployment(dep.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            schedulers[0].tick(now).await.unwrap().deployments_evaluated,
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn legacy_schedule_with_invalid_defaults_cannot_create_runs() {
         let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
         let flow = storage
@@ -694,14 +866,14 @@ mod tests {
         // Emulate a deployment read from a database created before validation at save time.
         dep.parameters = json!({});
         let err = scheduler
-            .tick_deployment(&dep, now, until, &mut pools)
+            .tick_deployment(true, &dep, now, until, &mut pools)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("mode"), "{err}");
         dep.parameter_schema = json!({});
         dep.parameters = json!([]);
         let err = scheduler
-            .tick_deployment(&dep, now, until, &mut pools)
+            .tick_deployment(true, &dep, now, until, &mut pools)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("JSON object"), "{err}");

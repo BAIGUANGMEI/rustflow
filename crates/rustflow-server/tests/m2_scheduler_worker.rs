@@ -448,7 +448,7 @@ async fn e2e_scheduler_interval_and_rrule_without_explicit_anchor_do_not_drift_a
         t0 + ChronoDuration::seconds(10),
     ] {
         let s = scheduler.tick(tick_ts).await.expect("early scheduler tick");
-        assert_eq!(s.deployments_evaluated, 2);
+        assert_eq!(s.deployments_evaluated, if tick_ts == t0 { 2 } else { 0 });
         assert_eq!(s.runs_created, 0);
     }
 
