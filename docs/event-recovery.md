@@ -72,3 +72,32 @@ overriding custom values for this header. The receiver must deduplicate the
 key with its own side effects. Timeouts can occur after a receiver commits.
 Log alerts can repeat. A unique flow run by itself does not make arbitrary
 business effects inside the run idempotent.
+
+## Dead letters and replay since 0.4.2
+
+Open **Events → Delivery** as a global admin. With authentication disabled
+the server runs in local anonymous admin mode. Enable authentication before
+exposing the server. Workspace-scoped keys cannot review or requeue jobs.
+The three separate queues are broker publication, automatic rule evaluation
+and individual actions. Publication failures are quarantined after 64 attempts,
+evaluation failures after 12 and action failures after 8. Invalid action
+input or an unreadable snapshot goes straight to dead letters. Later actions
+in that firing wait for the previous one to finish. Other firings continue.
+
+Use the event or job ID to verify the business result, especially for a
+timed-out external webhook. Resolve the cause first. A replay executes the
+saved action again using the same key. Replaying a publication only repeats
+broker fanout. Evaluation retries use current rules and existing dedup records.
+Rule changes can affect the result. Do not put credentials into a replay reason.
+
+- GET /api/v1/deliveries?after=0&limit=25 returns queue depths and summaries.
+  Advance after to the final seq on each page. Payloads and headers are omitted.
+- POST /api/v1/deliveries/replay accepts kind, job_id, replays and a nonempty
+  reason up to 512 bytes. Copy the first three fields from the selected entry.
+  A 202 means queued. A stale generation or a job no longer dead returns 409.
+  The server records the actor, reason, job ID, generation and attempts in
+  delivery_replays in the same database transaction.
+
+Monitor rustflow_delivery_pending, rustflow_delivery_oldest_age_seconds and
+rustflow_dead_letters by queue. Health degrades after 60 seconds of outstanding
+work, while any dead letters remain, or for 30 seconds after a publish failure.

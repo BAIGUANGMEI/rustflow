@@ -335,3 +335,7 @@ For Python integration using the native PyO3 SDK, see [`crates/rustflow-sdk-pyth
 
 See [Event delivery and incident review](event-recovery.md) for the 0.4.0
 acceptance contract, optional Idempotency-Key header, and recovery procedures.
+
+Global admins can inspect GET /api/v1/deliveries and use POST
+/api/v1/deliveries/replay. See [the recovery procedure](event-recovery.md)
+before retrying an action with external effects.
