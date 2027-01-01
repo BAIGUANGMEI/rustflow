@@ -2,6 +2,17 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.3.5] — 2027-01-01
+
+### Worker launch safety
+- CLI workers subscribe to cancellation signals and verify the assigned run is still pending at the original version. A rejected start, a failed check or a lost control stream before acknowledgement prevents launch.
+- SQLite and PostgreSQL check the pool, owner, live worker session and pending version in one database snapshot. A newly registered worker with the same name invalidates the older session for subsequent launch checks.
+- A cancelled assignment can finish while its start response is stalled. Only the original pending claim can acknowledge a pre-launch cancellation. Transient reads and versioned pre-launch state changes get up to two retries within a shared 15-second deadline per operation. Workers do not retry the start event.
+
+### Upgrade
+- Upgrade every server first, then restart CLI workers. The database schema is unchanged since v0.3.4. Existing gRPC clients can omit the new field. Rust callers using request literals can set `ReportInfraEventRequest.expected_version` to `None` for the previous behavior.
+- A skipped pending claim is subject to the configured reaper timeout. Cancellation may race driver startup, so keep external actions idempotent.
+
 ## [0.3.4] — 2027-01-01
 
 ### Log delivery and storage
