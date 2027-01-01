@@ -34,6 +34,24 @@ cycle fails the test. Use a fresh output file on restart. Do not add
 elapsed times from different processes. Only a successful process exit and
 a final record with `complete=true` count as a completed run.
 
+## v0.6.6 measurements
+
+The [recorded checkpoints and database counts](performance/0.6.6-soak.json)
+come from a Windows debug build with the local services above. The
+72-hour test was stopped early and remains unverified. The last automatic
+checkpoint covered 7,840.813 seconds, 1,570 requests and 785 business keys.
+The cumulative p99 time to confirm a cycle was 0.516 seconds.
+
+A database snapshot approximately 2 hours and 12 minutes after startup
+counted 794 keys, 794 distinct completed runs, 794 completed tasks, 794
+success logs and zero queued deliveries. The dedicated worker was then
+stopped manually. The monitor detected its exit and returned code 1.
+The snapshot covers nine more keys than the latency sample.
+
+A separate 35-second smoke test completed normally with 26 requests,
+13 distinct keys and an empty queue. Its elapsed time is independent of
+the interrupted run.
+
 ## Independent fault drills
 
 Run these against the same binary in separate disposable databases.
