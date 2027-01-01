@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.10.5] - 2027-01-01
+
+### Suspension details and wait lookup
+- Inspect and resolve a suspended wait from its run. Find completed waits by execution ID and key, check the recorded actor and request ID, and distinguish paused runs from future schedules.
+
 ## [0.10.4] - 2027-01-01
 
 ### Confirmed operator actions
