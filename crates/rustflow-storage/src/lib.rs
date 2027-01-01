@@ -5,6 +5,8 @@
 //! - SQLite: physical read/write pool split (`WAL`, single-connection writer).
 //! - PostgreSQL: row-level locking and `SELECT ... FOR UPDATE SKIP LOCKED`.
 
+mod checkpoints;
+pub use checkpoints::{Checkpoint, CheckpointRepo};
 mod collision;
 mod delivery;
 pub use delivery::{DeadLetter, ReplayRequest};

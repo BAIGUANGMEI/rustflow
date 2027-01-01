@@ -32,8 +32,12 @@ use uuid::Uuid;
 #[path = "conformance/claim_contention.rs"]
 mod claim_contention;
 
+#[path = "conformance/checkpoints.rs"]
+mod checkpoints;
+
 async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     backend.health_check().await.expect("health check passes");
+    checkpoints::exercise(backend.clone()).await;
     assert_eq!(backend.overview().await.unwrap(), Default::default());
 
     check_durable_claims(backend.as_ref()).await;

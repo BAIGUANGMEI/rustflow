@@ -142,6 +142,9 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
     /// Global variables and encrypted secrets repository.
     fn variables(&self) -> &dyn VariableRepo;
 
+    /// Durable state addressed by logical execution and step.
+    fn checkpoints(&self) -> &dyn crate::CheckpointRepo;
+
     /// Visual artifacts repository.
     fn artifacts(&self) -> &dyn ArtifactRepo;
 

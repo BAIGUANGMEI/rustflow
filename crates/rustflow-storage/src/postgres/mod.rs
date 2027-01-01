@@ -252,6 +252,10 @@ impl StorageBackend for PostgresStorage {
         self
     }
 
+    fn checkpoints(&self) -> &dyn crate::CheckpointRepo {
+        self
+    }
+
     fn artifacts(&self) -> &dyn crate::traits::ArtifactRepo {
         self
     }
