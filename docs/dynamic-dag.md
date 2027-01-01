@@ -46,3 +46,19 @@ indices. Claim indices with `take_ready()`, call `finish(index)` only after
 success and use `push(&[parent])` to append a node while running. Empty readiness
 with `is_complete() == false` means other nodes are still in flight. The caller
 owns execution and error handling.
+
+## Branching and switching
+
+```python
+selected = dag.branch("path", boolean_ref, task_a, task_b, value)
+routed = dag.switch("route", string_ref, {"fast": fast_task, "slow": slow_task},
+                    selected, default=fallback_task)
+dag.add("join", consume, routed)
+```
+
+Selectors can be literals or node results. Branch requires a real boolean.
+Switch uses exact string keys and fails on an unknown key without a default.
+Pass task definitions, not submitted calls. Only the chosen task runs and its
+result feeds the join. Inputs shared by both branches are dependencies and
+always run. The selector is consumed by the router. Pass it again explicitly
+if the selected task needs it. `dag.decisions` reports selected keys.

@@ -56,6 +56,26 @@ def _task(operation: Any) -> None:
         raise TypeError("DAG operations must be @task functions")
 
 
+@dataclass(frozen=True)
+class _Choice:
+    cases: dict[str, Callable[..., Any]]
+    fallback: Callable[..., Any] | None = None
+    boolean: bool = False
+
+    def select(self, value: Any) -> tuple[str, Callable[..., Any]]:
+        if self.boolean:
+            if type(value) is not bool:
+                raise TypeError("branch condition must be a boolean")
+            value = "true" if value else "false"
+        if not isinstance(value, str):
+            raise TypeError("switch selector must be a string")
+        if value in self.cases:
+            return value, self.cases[value]
+        if self.fallback is None:
+            raise ValueError("no matching DAG case and no default")
+        return value, self.fallback
+
+
 class DAG:
     """Append named tasks, run a stage and use its results to build later stages."""
 
@@ -66,6 +86,7 @@ class DAG:
         self._owner = object()
         self._nodes: dict[str, _Node] = {}
         self._outputs: dict[str, _Output] = {}
+        self._decisions: dict[str, str] = {}
         self._flow_id: str | None = None
         self._running = False
         self._failed = False
@@ -81,6 +102,32 @@ class DAG:
         """Submit a task when its inputs and explicit ordering edges are satisfied."""
         _task(operation)
         return self._register(name, operation, args, kwargs, after)
+
+    @property
+    def decisions(self) -> dict[str, str]:
+        """Selected boolean labels or switch keys, including keys routed to a default."""
+        return self._decisions.copy()
+
+    def branch(self, name: str, condition: bool | NodeRef, if_true: Callable[..., Any],
+               if_false: Callable[..., Any], /, *args: Any,
+               after: Iterable[NodeRef] = (), **kwargs: Any) -> NodeRef:
+        """Submit only the chosen @task. Its result becomes this node's value."""
+        _task(if_true)
+        _task(if_false)
+        choice = _Choice({"true": if_true, "false": if_false}, boolean=True)
+        return self._register(name, choice, (condition, *args), kwargs, after)
+
+    def switch(self, name: str, selector: str | NodeRef, cases: dict[str, Callable[..., Any]],
+               /, *args: Any, default: Callable[..., Any] | None = None,
+               after: Iterable[NodeRef] = (), **kwargs: Any) -> NodeRef:
+        """Choose one task by string key, optionally falling back to a default."""
+        if not isinstance(cases, dict) or not cases or not all(isinstance(k, str) for k in cases):
+            raise ValueError("switch requires a non-empty dictionary of string keys")
+        for candidate in cases.values():
+            _task(candidate)
+        if default is not None:
+            _task(default)
+        return self._register(name, _Choice(cases.copy(), default), (selector, *args), kwargs, after)
 
     def _register(self, name, operation, args, kwargs, after) -> NodeRef:
         if self._running or self._failed:
@@ -126,7 +173,12 @@ class DAG:
         args = _transform(node.args, self._resolve)
         kwargs = _transform(node.kwargs, self._resolve)
         upstream = [f for key in node.dependencies for f in self._outputs[key].parents]
-        return node.operation.submit(*args, **kwargs, wait_for=upstream)
+        operation = node.operation
+        if isinstance(operation, _Choice):
+            selected, operation = operation.select(args[0])
+            self._decisions[name] = selected
+            args = args[1:]
+        return operation.submit(*args, **kwargs, wait_for=upstream)
 
     def run(self) -> dict[str, Any]:
         """Run new nodes. Stop admission on failure and drain work already launched."""
