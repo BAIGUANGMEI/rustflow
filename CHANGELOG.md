@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.9.2] - 2027-01-01
+
+### Human approval gates
+- Open a review request with an optional deadline. Authenticated operators can approve or reject once. Store the principal, time and optional comment, with explicit Python exceptions for rejection and expiry.
+
 ## [0.9.1] - 2027-01-01
 
 ### External signals
