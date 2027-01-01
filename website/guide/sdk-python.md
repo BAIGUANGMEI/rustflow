@@ -4,14 +4,14 @@ The Python SDK (`crates/rustflow-sdk-python/`) wraps `rustflow-sdk-core` via **P
 
 ## Installation
 
-### Pre-built Wheel (`v0.6.6`, recommended, no Rust required)
+### Pre-built Wheel (`v0.7.0`, recommended, no Rust required)
 
-Requires **Python `>= 3.11`**. Download the matching `abi3-py311` wheel from [GitHub Releases (`v0.6.6`)](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.6.6) (`linux x86_64`, `macos arm64`, or `windows x64`):
+Requires **Python `>= 3.11`**. Download the matching `abi3-py311` wheel from [GitHub Releases (`v0.7.0`)](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.7.0) (`linux x86_64`, `macos arm64`, or `windows x64`):
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install ./rustflow-0.6.6-cp311-abi3-*.whl
+pip install ./rustflow-0.7.0-cp311-abi3-*.whl
 python -c "import rustflow; print(rustflow.__file__)"
 ```
 

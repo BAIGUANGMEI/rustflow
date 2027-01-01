@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.7.0] - 2027-01-01
+
+### Durable checkpoint storage
+- Add atomic JSON checkpoints on SQLite and PostgreSQL with conditional revisions and a 1 MiB payload limit. Operator-only HTTP reads and writes are documented in docs/api.md. Allow one upgraded server to apply migration 22 before clients use checkpoints.
+
 ## [0.6.6] - 2027-01-01
 
 ### Endurance and recovery verification
