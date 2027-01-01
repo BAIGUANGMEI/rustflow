@@ -306,6 +306,27 @@ impl FlowRunRepo for PostgresStorage {
         row.as_ref().map(row_to_flow_run).transpose()
     }
 
+    async fn finished_page(
+        &self,
+        before: DateTime<Utc>,
+        after: Option<(DateTime<Utc>, FlowRunId)>,
+    ) -> Result<Vec<FlowRun>> {
+        let rows = sqlx::query(
+            "SELECT * FROM flow_runs
+             WHERE end_time IS NOT NULL AND end_time < $1
+               AND state_type IN ('completed','failed','cancelled','crashed')
+               AND ($2::timestamptz IS NULL OR (end_time,id) > ($2,$3::uuid))
+             ORDER BY end_time,id LIMIT 256",
+        )
+        .bind(truncate_micros(before))
+        .bind(after.map(|(t, _)| truncate_micros(t)))
+        .bind(after.map(|(_, id)| id.into_uuid()))
+        .fetch_all(self.pool())
+        .await
+        .map_err(map_pg_err)?;
+        rows.iter().map(row_to_flow_run).collect()
+    }
+
     async fn list_flow_runs(
         &self,
         filter: &FlowRunFilter,

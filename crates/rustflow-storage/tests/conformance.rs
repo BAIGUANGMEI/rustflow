@@ -45,6 +45,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_lease_renewal_and_expiration_reaping(backend.clone()).await;
     conformance_atomic_work_claiming_no_duplicates(backend.clone()).await;
     conformance_logs_batch_and_task_cache_lookup(backend.clone()).await;
+    archive_rechecks_payloads_and_preserves_replay_fences(backend.clone()).await;
     conformance_deployments_and_workers_lifecycle(backend.clone()).await;
     conformance_events_and_automations_buckets(backend.clone()).await;
     conformance_variables_and_atomic_reactive_bucket(backend.clone()).await;
@@ -1553,6 +1554,90 @@ async fn conformance_atomic_work_claiming_no_duplicates(backend: Arc<dyn Storage
         assert_eq!(run.state_type, StateType::Scheduled);
         assert_eq!(run.version, 1);
     }
+}
+
+async fn archive_rechecks_payloads_and_preserves_replay_fences(backend: Arc<dyn StorageBackend>) {
+    let flow = backend
+        .flows()
+        .upsert_flow(UpsertFlow::new("archive", "logs"))
+        .await
+        .unwrap();
+    let mut run = backend
+        .flow_runs()
+        .create_flow_run(CreateFlowRun::new(flow.id, "old", RunState::pending()))
+        .await
+        .unwrap();
+    let logs = backend.logs();
+    let entries: Vec<_> = (0..2)
+        .map(|i| LogEntry {
+            id: Uuid::now_v7(),
+            flow_run_id: Some(run.id),
+            task_run_id: None,
+            level: "info".into(),
+            logger_name: "archive".into(),
+            message: format!("row-{i}"),
+            timestamp: now_utc() - Duration::days(9000),
+        })
+        .collect();
+    logs.insert_logs_batch(&entries).await.unwrap();
+    let cutoff = now_utc() + Duration::hours(1);
+    assert!(
+        !logs
+            .archive_candidates(cutoff, 1000)
+            .await
+            .unwrap()
+            .iter()
+            .any(|e| e.flow_run_id == Some(run.id))
+    );
+    for state in [RunState::running(), RunState::completed()] {
+        run = backend
+            .flow_runs()
+            .apply_flow_run_state(ApplyFlowRunState {
+                flow_run_id: run.id,
+                expected_version: run.version,
+                state,
+                reason: None,
+            })
+            .await
+            .unwrap();
+    }
+    let page = logs
+        .archive_candidates(cutoff, 1000)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.flow_run_id == Some(run.id))
+        .collect::<Vec<_>>();
+    assert_eq!(page.len(), 2);
+    let mut stale = page.clone();
+    stale[1].message.push('!');
+    assert!(logs.prune_archived(cutoff, &stale).await.is_err());
+    let list = || logs.list_logs_by_flow_run(run.id, Pagination::new(10, 0));
+    assert_eq!(list().await.unwrap(), page);
+    logs.prune_archived(cutoff, &page).await.unwrap();
+    assert_eq!(logs.insert_logs_batch(&entries).await.unwrap(), 0);
+    assert!(list().await.unwrap().is_empty());
+    assert!(
+        logs.query_logs(
+            &rustflow_core::LogFilter {
+                flow_run_id: Some(run.id),
+                ..Default::default()
+            },
+            Pagination::new(10, 0)
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(
+        backend
+            .flow_runs()
+            .get_flow_run(run.id)
+            .await
+            .unwrap()
+            .state_type,
+        StateType::Completed
+    );
 }
 
 async fn conformance_logs_batch_and_task_cache_lookup(backend: Arc<dyn StorageBackend>) {

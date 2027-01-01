@@ -324,6 +324,17 @@ pub trait FlowRunRepo: Send + Sync {
     /// Retrieves a flow run by its unique `idempotency_key`, if present.
     async fn get_flow_run_by_idempotency_key(&self, key: &str) -> Result<Option<FlowRun>>;
 
+    /// Terminal history in ascending (end time, ID) order for bounded exports.
+    async fn finished_page(
+        &self,
+        _before: DateTime<Utc>,
+        _after: Option<(DateTime<Utc>, FlowRunId)>,
+    ) -> Result<Vec<FlowRun>> {
+        Err(rustflow_core::RustflowError::InvalidInput(
+            "run archive unavailable".into(),
+        ))
+    }
+
     /// Lists flow runs matching dynamic filter criteria using parameterized `sea-query` SQL.
     async fn list_flow_runs(
         &self,
@@ -544,6 +555,24 @@ pub trait TaskRunRepo: Send + Sync {
 /// Structured execution log persistence.
 #[async_trait]
 pub trait LogRepo: Send + Sync {
+    /// A bounded, oldest-first batch for runs that ended before the cutoff.
+    async fn archive_candidates(
+        &self,
+        _before: DateTime<Utc>,
+        _limit: u32,
+    ) -> Result<Vec<LogEntry>> {
+        Err(rustflow_core::RustflowError::InvalidInput(
+            "log archive unavailable".into(),
+        ))
+    }
+
+    /// Strip only the exact exported payloads. A conflict rolls back the whole batch.
+    async fn prune_archived(&self, _before: DateTime<Utc>, _entries: &[LogEntry]) -> Result<()> {
+        Err(rustflow_core::RustflowError::InvalidInput(
+            "log pruning unavailable".into(),
+        ))
+    }
+
     /// Atomically persists a batch and returns the number of new records.
     /// Built-in repositories keep the first entry for each log ID on replay.
     async fn insert_logs_batch(&self, entries: &[LogEntry]) -> Result<u64>;
