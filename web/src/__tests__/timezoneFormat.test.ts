@@ -125,6 +125,13 @@ describe('timezone helpers and formatters', () => {
     });
   });
 
+  it('shows when a paused execution started even if it has a schedule', () => {
+    const iso = '2025-01-01T12:01:00Z';
+    expect(getRunPrimaryTime({
+      state_type: 'paused', start_time: iso, scheduled_start_time: '2025-01-01T12:00:00Z',
+    })).toEqual({ kind: 'started', iso });
+  });
+
   it('selects canonical primary timestamps per run phase', () => {
     expect(
       getRunPrimaryTime({

@@ -287,7 +287,7 @@ export function OverviewView() {
                 {activeCount} {t('phase.active')}
               </span>
               <span className="inline-flex items-center gap-1 rounded-full bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold tnum text-[var(--info)]">
-                {upcomingCount} {t('phase.upcoming')}
+                {upcomingCount} {t(filteredRuns.some((r) => r.state_type === 'paused') ? 'phase.queuedOrPaused' : 'phase.upcoming')}
               </span>
               <span className="inline-flex items-center gap-1 rounded-full bg-[var(--neutral-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold tnum text-[var(--text-secondary)]">
                 {pastCount} {t('phase.past')}

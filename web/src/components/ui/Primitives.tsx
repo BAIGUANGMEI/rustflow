@@ -70,7 +70,7 @@ const PHASE_META: Record<
   },
 };
 
-export function RunPhaseTag({ phase }: { phase: RunPhase }) {
+export function RunPhaseTag({ phase, includesPaused }: { phase: RunPhase; includesPaused?: boolean }) {
   const { t } = useI18n();
   const meta = PHASE_META[phase];
   return (
@@ -83,7 +83,7 @@ export function RunPhaseTag({ phase }: { phase: RunPhase }) {
         className={`h-1.5 w-1.5 rounded-full ${meta.pulse ? 'rf-pulse' : ''}`}
         style={{ background: meta.color }}
       />
-      {t(meta.labelKey)}
+      {t(includesPaused && phase === 'upcoming' ? 'phase.queuedOrPaused' : meta.labelKey)}
     </span>
   );
 }

@@ -196,6 +196,8 @@ export function FlowRunsView() {
   }, [searchFilteredRuns]);
 
   const activeCount = groupedByPhase.active.length;
+  const includesPaused = groupedByPhase.upcoming.some((run) => run.state_type === 'paused');
+  const upcomingLabel = t(includesPaused ? 'phase.queuedOrPaused' : 'phase.upcoming');
   const upcomingCount = groupedByPhase.upcoming.length;
   const pastCount = groupedByPhase.past.length;
 
@@ -387,8 +389,8 @@ export function FlowRunsView() {
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--info)]" />
                     <span>
                       {phaseFilter === 'all' || phaseFilter === 'upcoming'
-                        ? `${t('phase.upcoming')} (${upcomingCount})`
-                        : t('phase.upcoming')}
+                        ? `${upcomingLabel} (${upcomingCount})`
+                        : upcomingLabel}
                     </span>
                   </span>
                 ),
@@ -612,7 +614,7 @@ export function FlowRunsView() {
                     <tr key={`section-${phase}`} data-phase-section={phase} className="bg-[var(--surface-2)]">
                       <td colSpan={8} className="border-y border-[var(--border)] px-3 py-1.5">
                         <div className="flex items-center gap-2">
-                          <RunPhaseTag phase={phase} />
+                          <RunPhaseTag phase={phase} includesPaused={includesPaused} />
                           <span className="font-mono-code text-[11px] tnum text-[var(--text-muted)]">
                             {items.length}
                           </span>

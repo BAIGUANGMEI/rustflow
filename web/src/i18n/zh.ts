@@ -70,6 +70,7 @@ export const zh: Record<TranslationKey, string> = {
   'wait.request': '请求 ID',
   'wait.recorded': '处理时间',
   'wait.badKey': '两个字段均需以英文字母或数字开头，限 1 到 160 个英文字母、数字及 . _ : - 字符。',
+  'phase.queuedOrPaused': '待运行或已暂停',
   'nav.runs': '运行记录',
   'nav.artifacts': '产出物画廊',
   'nav.logs': '全局日志',

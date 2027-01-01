@@ -68,6 +68,7 @@ export const en = {
   'wait.request': 'Request ID',
   'wait.recorded': 'Recorded',
   'wait.badKey': 'Each field must start with a letter or digit. Use 1 to 160 ASCII letters, digits, periods, underscores, colons or hyphens.',
+  'phase.queuedOrPaused': 'Upcoming or paused',
   'nav.runs': 'Flow Runs',
   'nav.artifacts': 'Artifacts',
   'nav.logs': 'Global Logs',

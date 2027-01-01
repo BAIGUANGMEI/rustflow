@@ -261,7 +261,7 @@ export function RunDrawer() {
               <h2 className="truncate text-[16px] font-semibold text-[var(--text)]">
                 {flowRun?.name ?? shortId(drawerRunId)}
               </h2>
-              {flowRun && <RunPhaseTag phase={classifyRunPhase(flowRun.state_type)} />}
+              {flowRun && flowRun.state_type !== 'paused' && <RunPhaseTag phase={classifyRunPhase(flowRun.state_type)} />}
               {flowRun && <StateBadge state={flowRun.state_type} />}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-[11.5px] text-[var(--text-muted)]">

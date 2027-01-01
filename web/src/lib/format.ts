@@ -67,6 +67,7 @@ export function getRunPrimaryTime(run: {
   created_at?: string | null;
 }): RunPrimaryTime {
   const phase = classifyRunPhase(run.state_type);
+  if (run.state_type === 'paused' && run.start_time) return { kind: 'started', iso: run.start_time };
   if (phase === 'upcoming') {
     if (run.scheduled_start_time) return { kind: 'scheduled', iso: run.scheduled_start_time };
     return { kind: 'created', iso: run.created_at ?? null };
