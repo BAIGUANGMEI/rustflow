@@ -170,22 +170,23 @@ impl AutomationEngine {
                         Err(err)=>{tracing::warn!(error=%err,"automation inbox scan failed");continue;}
                     };
                     if jobs.len()==32 { inbox_tick.reset_immediately(); }
-                    for job in jobs {
-                        let result=async {
-                            let event=repo.get_event(job.id.parse().map_err(|_| RustflowError::Internal("invalid delivery event ID".into()))?).await?;
-                            self.handle_event(&event,&mut delay_queue,&mut active_keys,&mut action_tasks,&action_sem).await
-                        }.await;
-                        let updated=match result {
-                            Ok(())=>repo.finish_job(&job).await,
+                    let mut done=Vec::with_capacity(jobs.len());
+                    for (job,event) in crate::ingestor::load_events(repo,jobs).await {
+                        let result=match event {
+                            Ok(event)=>self.handle_event(&event,&mut delay_queue,&mut active_keys,&mut action_tasks,&action_sem).await,
+                            Err(err)=>Err(err)
+                        };
+                        match result {
+                            Ok(())=>done.push(job),
                             Err(err)=>{
                                 tracing::warn!(event_id=%job.id,error=%err,"automation evaluation failed");
-                                repo.retry_job(&job,crate::ingestor::retry_at(&job),"evaluation failed",job.attempts>=12).await
+                                if let Err(err)=repo.retry_job(&job,crate::ingestor::retry_at(&job),"evaluation failed",job.attempts>=12).await {
+                                    tracing::warn!(event_id=%job.id,error=%err,"inbox lease will expire");
+                                }
                             }
-                        };
-                        if let Err(err)=updated {
-                            tracing::warn!(event_id=%job.id,error=%err,"inbox lease will expire");
                         }
                     }
+                    crate::ingestor::acknowledge(repo,&done).await;
                 }
                 maybe_delivery = stream.next() => {
                     match maybe_delivery {
