@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.3.6] - 2027-01-01
+
+### Event diagnostics
+- Publication failures now include the event ID and increment a Prometheus counter. Check /healthz for degradation, /livez for liveness and /readyz for storage and the 30-second failure cooldown.
+- Added a PostgreSQL and Redis regression test and a read-only incident review query in docs/event-recovery.md. This diagnostic release still requires manual reconciliation after a failed publication.
+
 ## [0.3.5] - 2027-01-01
 
 ### Worker launch safety
