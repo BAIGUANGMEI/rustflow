@@ -2,6 +2,13 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.5.3] — 2027-01-01
+
+### PostgreSQL event storage
+- Insert events with both delivery lanes in bounded batches. Ordering and rollback across chunk boundaries are tested on PostgreSQL 17.
+- Migration 18 adds event history and resource indexes. Plan a maintenance window for large existing tables.
+- Vary benchmark connection counts with --pool-size and requested runs with --claim-batch. JSON reports the number of latency samples.
+
 ## [0.5.2] — 2027-01-01
 
 ### Indexed automation matching
