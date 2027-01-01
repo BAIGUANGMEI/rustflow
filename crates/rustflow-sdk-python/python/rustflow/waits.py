@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from .checkpoints import _identifier
+from .checkpoints import _identifier, _validate_json
 from .context import _current_flow
 from .exceptions import FlowCancelledError, RustflowError
 from .variables import _request_json, _resolve_endpoint
@@ -18,6 +18,10 @@ class WaitConflict(RustflowError):
     """A different wait definition or result already exists under the same key."""
 
 
+class WaitTimeout(RustflowError):
+    """No outcome was accepted before the stored deadline."""
+
+
 @dataclass(frozen=True)
 class Wait:
     status: str
@@ -25,6 +29,7 @@ class Wait:
     deadline_ms: int | None
     remaining_ms: int | None
     spec: dict[str, Any]
+    outcome: dict[str, Any] | None = None
 
 
 def _milliseconds(seconds: float) -> int:
@@ -102,3 +107,30 @@ class Waits:
         record = await asyncio.to_thread(self.timer, key, seconds)
         if (await self._wait_async(key, record)).status != "elapsed":
             raise RustflowError("unexpected timer outcome")
+
+    def open_signal(self, key: str, *, timeout: float | None = None) -> Wait:
+        """Open one mailbox before producers can write, optionally with a deadline."""
+        duration = None if timeout is None else _milliseconds(timeout)
+        return self._request("PUT", key, {"kind": "signal", "version": self.version,
+                                          "timeout_ms": duration})
+
+    def send_signal(self, key: str, value: Any, *, request_id: str) -> Wait:
+        """Retry safely with the same identity, request ID and JSON value."""
+        _validate_json(value)
+        return self._request("POST", key, {"version": self.version, "value": value,
+                                           "request_id": _identifier(request_id)}, "/signal")
+
+    @staticmethod
+    def _signal_value(record: Wait) -> Any:
+        if record.status == "timed_out":
+            raise WaitTimeout("signal wait expired")
+        if record.status != "signalled" or record.outcome is None or "value" not in record.outcome:
+            raise RustflowError("unexpected signal outcome")
+        return record.outcome["value"]
+
+    def wait_signal(self, key: str, *, timeout: float | None = None) -> Any:
+        return self._signal_value(self._wait(key, self.open_signal(key, timeout=timeout)))
+
+    async def wait_signal_async(self, key: str, *, timeout: float | None = None) -> Any:
+        record = await asyncio.to_thread(self.open_signal, key, timeout=timeout)
+        return self._signal_value(await self._wait_async(key, record))

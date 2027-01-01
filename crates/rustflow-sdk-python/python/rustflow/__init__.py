@@ -44,7 +44,7 @@ from .pull import (
 from .results import LocalResultStore, ResultStore, S3ResultStore
 from .runner import RustflowLogHandler, execute_entrypoint
 from .variables import delete_variable, get_variable, set_variable
-from .waits import Wait, WaitConflict, Waits
+from .waits import Wait, WaitConflict, Waits, WaitTimeout
 
 __all__ = [
     "AwsCredentials",
@@ -58,6 +58,7 @@ __all__ = [
     "Wait",
     "WaitConflict",
     "Waits",
+    "WaitTimeout",
     "FlowCancelledError",
     "FlowRunContext",
     "LocalResultStore",

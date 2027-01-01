@@ -51,3 +51,38 @@ def test_waits_sync_and_async_in_flow(rustflow_server):
 def test_timer_bounds(bad):
     with pytest.raises(ValueError):
         Waits("clock", version="1").timer("bad", bad)
+
+def test_wait_signal_delivery_retry_and_timeout(rustflow_server):
+    from rustflow import RustflowError, WaitTimeout
+
+    inbox = Waits("receive", version="1", api_url=rustflow_server)
+    with pytest.raises(RustflowError, match="404"):
+        inbox.send_signal("first", None, request_id="early")
+    inbox.open_signal("first")
+    assert inbox.send_signal("first", None, request_id="event").status == "signalled"
+    assert inbox.send_signal("first", None, request_id="event").outcome["value"] is None
+    assert inbox.wait_signal("first") is None
+    with pytest.raises(WaitConflict):
+        inbox.send_signal("first", 1, request_id="event")
+    with pytest.raises(WaitTimeout):
+        inbox.wait_signal("expired", timeout=0)
+    with pytest.raises(WaitConflict):
+        inbox.send_signal("expired", 1, request_id="late")
+    inbox.timer("timer", 300)
+    with pytest.raises(WaitConflict):
+        inbox.send_signal("timer", 1, request_id="wrong-kind")
+
+
+def test_wait_external_sender_during_async_flow(rustflow_server):
+    @flow(api_url=rustflow_server)
+    async def listen():
+        inbox = Waits("async-listener", version="1")
+        sender = Waits("async-listener", version="1", api_url=rustflow_server)
+        await asyncio.to_thread(inbox.open_signal, "ready", timeout=5)
+        pending = asyncio.create_task(inbox.wait_signal_async("ready", timeout=5))
+        await asyncio.sleep(.05)
+        assert not pending.done()
+        await asyncio.to_thread(sender.send_signal, "ready", {"v": False}, request_id="send-1")
+        return await asyncio.wait_for(pending, timeout=4)
+
+    assert asyncio.run(listen()) == {"v": False}

@@ -33,3 +33,29 @@ creation time, deadline, remaining duration (all in milliseconds) and
 status (`waiting` or `elapsed`). The maximum duration is 3,650 days.
 Identifiers use the same format as [checkpoint IDs](durable-execution.md).
 Wait keys are separate from checkpoint keys.
+
+## External signals
+
+```python
+from rustflow import Waits
+
+inbox = Waits("execution-42", version="v1")
+inbox.open_signal("ready", timeout=300)
+# A producer can now deliver a value from another process.
+inbox.send_signal("ready", {"v": 1}, request_id="event-1")
+value = inbox.wait_signal("ready", timeout=300)
+```
+
+Use `wait_signal_async` in async code. Waiting also registers the mailbox.
+If a producer may arrive first, open it explicitly before notifying the
+producer. Unregistered destinations return 404. One key accepts one result.
+Duplicate deliveries from the same actor with the same request ID and value
+acknowledge the stored result. Other deliveries return 409. A replay reads
+the same value, including JSON null. Use a new key for the next occurrence.
+
+Register with `kind: "signal"`, an optional `timeout_ms` (omit for no
+deadline) and the execution version. Send a JSON body such as
+`{"version":"v1","request_id":"event-1","value":null}` via
+`POST /api/v1/waits/{execution}/{key}/signal`. An expired wait returns
+`timed_out` on inspection and raises `WaitTimeout` in Python. The stored
+outcome, including metadata, is limited to 1 MiB.
