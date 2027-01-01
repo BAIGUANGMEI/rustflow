@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.10.3] — 2027-01-01
+
+### Wait inbox in the workbench
+- Open Waits to filter pending timers, approvals and signals, follow cursor pages and inspect deadlines. Operator-only details load on demand, with responsive English and Chinese layouts.
+
 ## [0.10.2] — 2027-01-01
 
 ### Bounded health probes
