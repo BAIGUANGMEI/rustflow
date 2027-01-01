@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.9.4] — 2027-01-01
+
+### Wait inbox and operator CLI
+- List pending waits without exposing prompts or results. Use `rustflow wait` to inspect a key, send a JSON signal or record an authenticated decision.
+
 ## [0.9.3] — 2027-01-01
 
 ### Suspend and resume deployments
