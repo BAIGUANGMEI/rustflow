@@ -36,14 +36,15 @@ class Sandbox:
                        cwd=self.folder, env=self.env, timeout=900, check=True)
 
     @contextmanager
-    def server(self, binary, role="api", **settings):
+    def server(self, binary, role="api", config=None, **settings):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
         process = subprocess.Popen(
             [str(Path(binary).resolve(strict=True)), "server", "start", "--host", "127.0.0.1",
-             "--port", str(port), "--role", role], cwd=self.folder, env={**self.env, **settings},
+             "--port", str(port), "--role", role,
+             *(["--config", str(config)] if config else [])], cwd=self.folder, env={**self.env, **settings},
             stdout=subprocess.DEVNULL)
         try:
             def ready():
