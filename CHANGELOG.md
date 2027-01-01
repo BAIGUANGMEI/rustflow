@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.6.2] - 2027-01-01
+
+### Scheduler coordination
+- Enable scheduler.sharding on all PostgreSQL scheduler replicas to split deployment evaluation by ID. Each member refreshes its lease against database time.
+- Redistribute work after membership changes, keeping persistent slot keys during handoff. Migration 20 is PostgreSQL-only. Single-replica scheduling remains the default.
+
 ## [0.6.1] - 2027-01-01
 
 ### Distributed worker polling
