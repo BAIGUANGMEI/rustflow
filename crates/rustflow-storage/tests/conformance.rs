@@ -36,6 +36,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     backend.health_check().await.expect("health check passes");
     assert_eq!(backend.overview().await.unwrap(), Default::default());
 
+    check_durable_claims(backend.as_ref()).await;
     conformance_flow_and_work_pool_upsert(backend.clone()).await;
     conformance_flow_run_lifecycle_idempotency_and_filters(backend.clone()).await;
     conformance_optimistic_locking_version_conflict(backend.clone()).await;
@@ -4357,5 +4358,69 @@ async fn postgres_conformance() {
 
     if let Err(panic_err) = result {
         std::panic::resume_unwind(panic_err.into_panic());
+    }
+}
+
+async fn check_durable_claims(storage: &dyn StorageBackend) {
+    use rustflow_storage::Lane;
+    let events = storage.events();
+    let now = now_utc();
+    let event = Event {
+        id: EventId::new(),
+        name: "check.outbox".into(),
+        resource_id: "1".into(),
+        resource_kind: "test".into(),
+        payload: json!({"n":1}),
+        occurred_at: now,
+        received_at: now,
+    };
+    // A later error must roll back both the event and the pending work.
+    assert!(
+        events
+            .insert_events_batch(&[event.clone(), event.clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(events.queue_depth(Lane::Publish).await.unwrap().pending, 0);
+    events
+        .insert_events_batch(std::slice::from_ref(&event))
+        .await
+        .unwrap();
+    assert_eq!(
+        events.get_event(event.id).await.unwrap().payload,
+        event.payload
+    );
+    for kind in [Lane::Publish, Lane::Evaluate] {
+        let t = now_utc().timestamp_millis() + 100;
+        let (a, b) = tokio::join!(events.claim_jobs(kind, t, 2), events.claim_jobs(kind, t, 2));
+        let mut claimed = a.unwrap();
+        claimed.extend(b.unwrap());
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].id, event.id.to_string());
+        let mut renewed = events.claim_jobs(kind, t + 60_001, 1).await.unwrap();
+        let job = renewed.pop().unwrap();
+        assert!(!events.finish_job(&claimed[0]).await.unwrap());
+        assert!(
+            events
+                .retry_job(&job, t + 70_000, "retry", false)
+                .await
+                .unwrap()
+        );
+        assert!(
+            events
+                .claim_jobs(kind, t + 69_999, 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let job = events
+            .claim_jobs(kind, t + 70_000, 1)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(job.attempts, 3);
+        assert!(events.finish_job(&job).await.unwrap());
+        assert_eq!(events.queue_depth(kind).await.unwrap().pending, 0);
     }
 }

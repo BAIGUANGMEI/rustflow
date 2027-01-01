@@ -627,7 +627,9 @@ pub trait LeaseRepo: Send + Sync {
 
 /// Domain event persistence and dynamic querying.
 #[async_trait]
-pub trait EventRepo: Send + Sync {
+pub trait EventRepo: crate::DeliveryRepo + Send + Sync {
+    async fn get_event(&self, id: rustflow_core::EventId) -> Result<Event>;
+
     /// Persists a batch of domain events inside a single transaction.
     async fn insert_events_batch(&self, events: &[Event]) -> Result<u64>;
 

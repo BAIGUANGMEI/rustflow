@@ -24,19 +24,12 @@ fn row_to_event(row: &SqliteRow) -> Result<Event> {
     })
 }
 
-#[async_trait]
-impl EventRepo for SqliteStorage {
-    async fn insert_events_batch(&self, events: &[Event]) -> Result<u64> {
-        if events.is_empty() {
-            return Ok(0);
-        }
-
-        let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
-        let mut inserted = 0u64;
-
-        for event in events {
-            let payload_json = encode_json(&event.payload)?;
-            sqlx::query(
+pub(super) async fn insert_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    event: &Event,
+) -> Result<()> {
+    let payload_json = encode_json(&event.payload)?;
+    sqlx::query(
                 r#"
                 INSERT INTO events (id, name, resource_id, resource_kind, payload_json, occurred_at, received_at)
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -49,9 +42,44 @@ impl EventRepo for SqliteStorage {
             .bind(payload_json)
             .bind(encode_ts(event.occurred_at))
             .bind(encode_ts(event.received_at))
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(map_sqlx_err)?;
+
+    let now = chrono::Utc::now().timestamp_millis();
+    sqlx::query(
+        "INSERT INTO delivery_jobs(kind,job_id,created_ms,ready_ms)
+        VALUES ('publish',$1,$2,$2),('evaluate',$1,$2,$2)",
+    )
+    .bind(event.id.to_string())
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_sqlx_err)?;
+    Ok(())
+}
+
+#[async_trait]
+impl EventRepo for SqliteStorage {
+    async fn get_event(&self, id: EventId) -> Result<Event> {
+        let row = sqlx::query("SELECT * FROM events WHERE id=$1")
+            .bind(id.to_string())
+            .fetch_one(self.write_pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        row_to_event(&row)
+    }
+
+    async fn insert_events_batch(&self, events: &[Event]) -> Result<u64> {
+        if events.is_empty() {
+            return Ok(0);
+        }
+
+        let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
+        let mut inserted = 0u64;
+
+        for event in events {
+            insert_event(&mut tx, event).await?;
             inserted += 1;
         }
 

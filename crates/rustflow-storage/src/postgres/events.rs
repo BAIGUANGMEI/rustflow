@@ -23,18 +23,11 @@ fn row_to_event(row: &PgRow) -> Result<Event> {
     })
 }
 
-#[async_trait]
-impl EventRepo for PostgresStorage {
-    async fn insert_events_batch(&self, events: &[Event]) -> Result<u64> {
-        if events.is_empty() {
-            return Ok(0);
-        }
-
-        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
-        let mut inserted = 0u64;
-
-        for event in events {
-            sqlx::query(
+pub(super) async fn insert_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &Event,
+) -> Result<()> {
+    sqlx::query(
                 r#"
                 INSERT INTO events (id, name, resource_id, resource_kind, payload, occurred_at, received_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -47,9 +40,44 @@ impl EventRepo for PostgresStorage {
             .bind(&event.payload)
             .bind(truncate_micros(event.occurred_at))
             .bind(truncate_micros(event.received_at))
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(map_pg_err)?;
+
+    let now = chrono::Utc::now().timestamp_millis();
+    sqlx::query(
+        "INSERT INTO delivery_jobs(kind,job_id,created_ms,ready_ms)
+        VALUES ('publish',$1,$2,$2),('evaluate',$1,$2,$2)",
+    )
+    .bind(event.id.to_string())
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_pg_err)?;
+    Ok(())
+}
+
+#[async_trait]
+impl EventRepo for PostgresStorage {
+    async fn get_event(&self, id: EventId) -> Result<Event> {
+        let row = sqlx::query("SELECT * FROM events WHERE id=$1")
+            .bind(id.into_uuid())
+            .fetch_one(self.pool())
+            .await
+            .map_err(map_pg_err)?;
+        row_to_event(&row)
+    }
+
+    async fn insert_events_batch(&self, events: &[Event]) -> Result<u64> {
+        if events.is_empty() {
+            return Ok(0);
+        }
+
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
+        let mut inserted = 0u64;
+
+        for event in events {
+            insert_event(&mut tx, event).await?;
             inserted += 1;
         }
 

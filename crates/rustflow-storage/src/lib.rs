@@ -6,6 +6,8 @@
 //! - PostgreSQL: row-level locking and `SELECT ... FOR UPDATE SKIP LOCKED`.
 
 mod collision;
+mod delivery;
+pub use delivery::{DeliveryJob, DeliveryRepo, Lane, QueueDepth};
 pub mod factory;
 mod lease_policy;
 mod migrations;
