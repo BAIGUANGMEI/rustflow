@@ -16,7 +16,7 @@ use rustflow_events::EventIngestor;
 use rustflow_messaging::{EventBroker, InMemoryBroker};
 use rustflow_sdk_rust::{ClientConfig, FlowOptions, FlowRunner, RustflowClient, TaskOptions};
 use rustflow_server::ServerState;
-use rustflow_storage::{PostgresStorage, SqliteStorage, StorageBackend};
+use rustflow_storage::{Lane, PostgresStorage, SqliteStorage, StorageBackend};
 use serde::Serialize;
 use serde_json::json;
 use tempfile::TempDir;
@@ -33,7 +33,17 @@ enum OutputFormat {
     Json,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+enum Suite {
+    All,
+    Grpc,
+    Events,
+    Claims,
+    Lifecycle,
+    Leases,
+}
+
+#[derive(Parser)]
 #[command(name = "rustflow-bench", about = "End-to-end benchmarks for rustflow")]
 struct Cli {
     /// Number of operations/flows per benchmark suite.
@@ -44,8 +54,12 @@ struct Cli {
     #[arg(long, default_value_t = 8)]
     concurrency: usize,
 
-    /// Optional PostgreSQL connection URL (defaults to isolated SQLite WAL temp DB).
-    #[arg(long)]
+    /// Select one workload or run the full suite.
+    #[arg(long, value_enum, default_value_t = Suite::All)]
+    suite: Suite,
+
+    /// Empty disposable PostgreSQL database. Defaults to temporary SQLite WAL.
+    #[arg(long, env = "RUSTFLOW_BENCH_POSTGRES_URL", hide_env_values = true)]
     postgres_url: Option<String>,
 
     /// Output format (`table`, `markdown`, or `json`).
@@ -60,6 +74,8 @@ struct BenchResult {
     ops: usize,
     concurrency: usize,
     elapsed_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drained_ms: Option<f64>,
     ops_per_sec: f64,
     p50_ms: f64,
     p95_ms: f64,
@@ -95,6 +111,7 @@ fn summarize(
         ops,
         concurrency,
         elapsed_ms,
+        drained_ms: None,
         ops_per_sec,
         p50_ms: percentile(&latencies_ms, 0.50),
         p95_ms: percentile(&latencies_ms, 0.95),
@@ -359,9 +376,12 @@ async fn bench_event_ingest_and_fanout(
     let ingestor = EventIngestor::new(storage.clone(), broker.clone());
     let mut sub = broker.subscribe().await?;
     let recv_task = tokio::spawn(async move {
-        let mut received = 0usize;
-        while received < iterations && sub.next().await.is_some() {
-            received += 1;
+        let mut received = HashSet::with_capacity(iterations);
+        while received.len() < iterations {
+            let Some(event) = sub.next().await else { break };
+            if event.name == "rustflow.bench.event" {
+                received.insert(event.id);
+            }
         }
         received
     });
@@ -369,6 +389,7 @@ async fn bench_event_ingest_and_fanout(
     let batch_size = 10usize;
     let mut latencies = Vec::new();
     let mut remaining = iterations;
+    let mut expected = HashSet::with_capacity(iterations);
     let start = Instant::now();
 
     while remaining > 0 {
@@ -385,6 +406,7 @@ async fn bench_event_ingest_and_fanout(
                 received_at: now,
             })
             .collect();
+        expected.extend(events.iter().map(|e| e.id));
         let t0 = Instant::now();
         let accepted = ingestor.ingest_batch(events).await?;
         while ingestor.dispatch_batch().await? == 32 {}
@@ -401,9 +423,10 @@ async fn bench_event_ingest_and_fanout(
         .await
         .map_err(|_| RustflowError::Internal("event subscriber fanout timed out".to_string()))?
         .map_err(|err| RustflowError::Internal(err.to_string()))?;
-    if received != iterations {
+    if received != expected {
         return Err(RustflowError::Internal(format!(
-            "expected {iterations} fanout events, got {received}"
+            "expected {iterations} matching fanout events, got {} distinct IDs",
+            received.len()
         )));
     }
 
@@ -418,6 +441,31 @@ async fn bench_event_ingest_and_fanout(
     ))
 }
 
+async fn drain(storage: &dyn StorageBackend) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(180), async {
+        loop {
+            let mut pending = 0;
+            for lane in [Lane::Evaluate, Lane::Action, Lane::Publish] {
+                let depth = storage.events().queue_depth(lane).await?;
+                if depth.dead > 0 {
+                    return Err(RustflowError::Internal(format!(
+                        "{} has {} dead letters",
+                        lane.name(),
+                        depth.dead
+                    )));
+                }
+                pending += depth.pending;
+            }
+            if pending == 0 {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| RustflowError::Internal("background delivery did not drain in 180s".into()))?
+}
+
 async fn bench_grpc_end_to_end(
     storage: Arc<dyn StorageBackend>,
     iterations: usize,
@@ -430,7 +478,8 @@ async fn bench_grpc_end_to_end(
         .local_addr()
         .map_err(|err| RustflowError::Internal(format!("local_addr failed: {err}")))?;
     let shutdown = CancellationToken::new();
-    let state = ServerState::new(storage.clone()).with_background_services(false);
+    let state = ServerState::new(storage.clone());
+    let _shutdown_guard = shutdown.clone().drop_guard();
     let server_shutdown = shutdown.clone();
     let server_task = tokio::spawn(rustflow_server::serve(listener, state, server_shutdown));
 
@@ -488,32 +537,54 @@ async fn bench_grpc_end_to_end(
     }
 
     let elapsed = start.elapsed();
+    drain(storage.as_ref()).await?;
+    let drained = start.elapsed();
     shutdown.cancel();
-    let _ = server_task.await;
+    drop(client);
+    server_task
+        .await
+        .map_err(|e| RustflowError::Internal(e.to_string()))??;
 
     let samples = std::mem::take(&mut *latencies.lock().await);
-    Ok(summarize(
+    let mut result = summarize(
         "grpc_end_to_end",
         storage.backend_name(),
         iterations,
         concurrency,
         elapsed,
         samples,
-    ))
+    );
+    result.drained_ms = Some(drained.as_secs_f64() * 1000.);
+    Ok(result)
 }
 
-async fn run_all_benchmarks(
+async fn run_benchmarks(
     storage: Arc<dyn StorageBackend>,
     iterations: usize,
     concurrency: usize,
+    suite: Suite,
 ) -> Result<Vec<BenchResult>> {
-    Ok(vec![
-        bench_flow_run_lifecycle(storage.clone(), iterations, concurrency).await?,
-        bench_work_claiming_contention(storage.clone(), iterations, concurrency).await?,
-        bench_concurrency_lease_contention(storage.clone(), iterations, concurrency).await?,
-        bench_event_ingest_and_fanout(storage.clone(), iterations).await?,
-        bench_grpc_end_to_end(storage, iterations, concurrency).await?,
-    ])
+    let mut results = vec![];
+    let selected = |s| suite == Suite::All || suite == s;
+    // Only run background consumers against a clean database. Don't mix
+    // leftover lifecycle events into the standalone fanout measurement.
+    if selected(Suite::Grpc) {
+        results.push(bench_grpc_end_to_end(storage.clone(), iterations, concurrency).await?);
+    }
+    if selected(Suite::Events) {
+        results.push(bench_event_ingest_and_fanout(storage.clone(), iterations).await?);
+    }
+    if selected(Suite::Lifecycle) {
+        results.push(bench_flow_run_lifecycle(storage.clone(), iterations, concurrency).await?);
+    }
+    if selected(Suite::Claims) {
+        results
+            .push(bench_work_claiming_contention(storage.clone(), iterations, concurrency).await?);
+    }
+    if selected(Suite::Leases) {
+        results.push(bench_concurrency_lease_contention(storage, iterations, concurrency).await?);
+    }
+    Ok(results)
 }
 
 fn render_results(results: &[BenchResult], format: OutputFormat) -> String {
@@ -535,6 +606,11 @@ fn render_results(results: &[BenchResult], format: OutputFormat) -> String {
                     r.p50_ms,
                     r.p95_ms,
                     r.p99_ms
+                ));
+            }
+            if let Some(elapsed) = results.iter().find_map(|r| r.drained_ms) {
+                out.push_str(&format!(
+                    "\nElapsed through background delivery drain (gRPC) {elapsed:.2} ms\n"
                 ));
             }
             out
@@ -566,6 +642,11 @@ fn render_results(results: &[BenchResult], format: OutputFormat) -> String {
                     r.p99_ms
                 ));
             }
+            if let Some(elapsed) = results.iter().find_map(|r| r.drained_ms) {
+                out.push_str(&format!(
+                    "\nElapsed through background delivery drain (gRPC) {elapsed:.2} ms\n"
+                ));
+            }
             out
         }
     }
@@ -582,6 +663,19 @@ async fn run() -> Result<()> {
     let _temp_dir: Option<TempDir>;
     let storage: Arc<dyn StorageBackend> = if let Some(ref pg_url) = cli.postgres_url {
         _temp_dir = None;
+        // Running background services against an existing database could
+        // dispatch real user workloads. Check before applying any migrations.
+        let pool = sqlx::PgPool::connect(pg_url)
+            .await
+            .map_err(|e| RustflowError::Database(e.to_string()))?;
+        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema'))")
+            .fetch_one(&pool).await.map_err(|e|RustflowError::Database(e.to_string()))?;
+        pool.close().await;
+        if used {
+            return Err(RustflowError::InvalidInput(
+                "benchmark requires an empty disposable PostgreSQL database".into(),
+            ));
+        }
         Arc::new(PostgresStorage::connect(pg_url, 16, 2, 10, true).await?)
     } else {
         let dir = TempDir::new()
@@ -592,7 +686,7 @@ async fn run() -> Result<()> {
         s
     };
 
-    let results = run_all_benchmarks(storage, cli.iterations, cli.concurrency).await?;
+    let results = run_benchmarks(storage, cli.iterations, cli.concurrency, cli.suite).await?;
     print!("{}", render_results(&results, cli.format));
     Ok(())
 }
@@ -630,10 +724,11 @@ mod tests {
                 .await
                 .expect("sqlite wal"),
         );
-        let results = run_all_benchmarks(storage, 10, 2)
+        let results = run_benchmarks(storage, 10, 2, Suite::All)
             .await
             .expect("benchmarks complete");
         assert_eq!(results.len(), 5);
+        assert!(results[0].drained_ms.unwrap() >= results[0].elapsed_ms);
         for res in &results {
             assert_eq!(res.ops, 10);
             assert!(res.ops_per_sec > 0.0);
