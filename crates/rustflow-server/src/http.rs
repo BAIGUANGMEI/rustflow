@@ -284,6 +284,10 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
 
     let protected_routes = Router::new()
         .route(
+            "/api/v1/checkpoints/{execution}",
+            get(crate::checkpoints::list),
+        )
+        .route(
             "/api/v1/checkpoints/{execution}/{step}",
             get(crate::checkpoints::read).put(crate::checkpoints::write),
         )

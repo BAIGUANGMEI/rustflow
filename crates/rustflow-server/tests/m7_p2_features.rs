@@ -431,6 +431,13 @@ async fn operator_checkpoint_contract() {
     })
     .await;
     let url = "/api/v1/checkpoints/exec-1/part.0";
+    let list = "/api/v1/checkpoints/exec-1";
+    assert_eq!(
+        srv.http_req(Method::GET, list, Some("Bearer read-only"), None, None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
     let operator = Some("Bearer worker-key");
     let payload = Some(json!({"expected_revision":0,"value":null}));
     for (method, body) in [(Method::GET, None), (Method::PUT, payload.clone())] {
@@ -451,6 +458,10 @@ async fn operator_checkpoint_contract() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(saved["revision"], 1);
     assert!(saved["value"].is_null());
+    let (status, page) = srv.http_req(Method::GET, list, operator, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["checkpoints"][0]["step"], "part.0");
+    assert!(page["checkpoints"][0].get("value").is_none());
     assert_eq!(
         srv.http_req(Method::PUT, url, operator, None, payload)
             .await

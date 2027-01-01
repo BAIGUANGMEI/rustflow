@@ -972,6 +972,25 @@ fn build_paths(
         })
     });
     map.insert(
+        "/api/v1/checkpoints/{execution}".to_string(),
+        json!({"get":{
+            "operationId":"listCheckpoints", "tags":["Flows & Runs"],
+            "summary":"Page through checkpoint metadata without payloads (operator)",
+            "parameters":[checkpoint_params[0],
+                {"name":"after","in":"query","description":"Exclusive step cursor","schema":{"type":"string"}},
+                {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}
+            ],
+            "responses":merge_responses(json!({"200":json_response("Checkpoint metadata",json!({
+                "type":"object","required":["checkpoints"],"properties":{
+                    "checkpoints":{"type":"array","items":{
+                        "type":"object","required":["step","revision","updated_at_ms"],
+                        "properties":{"step":{"type":"string"},"revision":{"type":"integer"},"updated_at_ms":{"type":"integer"}}
+                    }}
+                }
+            }))}),error_responses())
+        }}),
+    );
+    map.insert(
         "/api/v1/checkpoints/{execution}/{step}".to_string(),
         json!({
             "get": {
@@ -2690,6 +2709,7 @@ mod tests {
         ("/api/v1/events", &["get"]),
         ("/api/v1/events/stream", &["get"]),
         ("/api/v1/automations", &["get", "post"]),
+        ("/api/v1/checkpoints/{execution}", &["get"]),
         ("/api/v1/checkpoints/{execution}/{step}", &["get", "put"]),
         ("/api/v1/variables", &["get", "post"]),
         ("/api/v1/variables/{key}", &["get", "delete"]),

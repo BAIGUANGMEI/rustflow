@@ -107,6 +107,12 @@ HTTP archives and S3 steps accept optional integer `max_bytes` (1–104857600) a
 
 See the [Python checkpoint guide](durable-execution.md) for cursor handling and recovery.
 
+List metadata with `GET /api/v1/checkpoints/{execution}?limit=50&after=step1`.
+Omit `after` for the first page. The `checkpoints` array has step keys, revisions
+and update timestamps only. Limit is 1–200. Continue with the last returned
+step as an exclusive cursor until a short or empty page. Concurrent changes
+are visible between requests.
+
 Use `/api/v1/checkpoints/{execution}/{step}` with an operator or admin credential.
 Choose a stable execution ID across retries and a different ID for independent
 runs. Both identifiers match `[A-Za-z0-9][A-Za-z0-9._:-]{0,159}`. Keys are
