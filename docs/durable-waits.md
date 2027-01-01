@@ -160,3 +160,22 @@ re-entry. The handler can inspect `exc.record.outcome`.
 Cancelling a flow run directly is a separate action. It prevents that run
 from resuming even if a late signal is recorded. It preserves the logical
 wait for inspection or another attempt with the same execution ID.
+
+## Operate waits in the workbench
+
+Open **Waits** in the sidebar. The list loads metadata only. Select an item
+to read the prompt and check the execution ID, key, version and deadline in
+your selected time zone. The filters use a cursor and show the first 20
+entries per page. Refresh to pick up new entries before your current page.
+
+- Select **Approve** or **Reject**, add an optional comment and confirm.
+- Use **Send signal** for JSON, including `false`, `null` or a quoted string.
+  Use strings to preserve integers beyond JavaScript's safe range.
+- Select **Cancel wait**, enter a reason and confirm to withdraw the wait.
+  Approval decisions and cancellation require a signed-in operator or admin.
+
+Only the first compatible action can close a wait. A conflict refreshes the
+record so you can see the recorded result. If the response is lost, keep
+the confirmation open and use **Retry** to resend identical data with the
+same request ID. Refresh the wait before starting a new action after a
+reload. The browser keeps the retry ID only while the form stays open.

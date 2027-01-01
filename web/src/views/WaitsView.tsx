@@ -1,3 +1,4 @@
+import { WaitActions } from '../components/WaitActions';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Clock3, Inbox, Radio, RefreshCw, Stamp } from 'lucide-react';
@@ -76,6 +77,7 @@ function WaitDetail({ target, close }: { target: WaitTarget; close: () => void }
             <dt>{t('wait.until')}</dt><dd>{date(record.deadline_ms)}</dd>
             {record.outcome && <><dt>{t('wait.actor')}</dt><dd className="break-all">{record.outcome.actor}</dd></>}
           </dl>
+          {record.status === 'waiting' && <WaitActions target={target} record={record} />}
         </>
       )}
     </section>

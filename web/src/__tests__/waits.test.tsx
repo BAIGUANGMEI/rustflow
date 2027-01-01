@@ -7,7 +7,7 @@ import { WaitsView } from '../views/WaitsView';
 vi.mock('../context/WorkbenchContext', () => ({
   useWorkbench: () => ({
     authVersion: 1, refreshMs: 0, authModalOpen: false, resolvedTimeZone: 'UTC',
-    auth: { mode: 'bearer' }, setAuthModalOpen: vi.fn(),
+    auth: { mode: 'bearer' }, setAuthModalOpen: vi.fn(), toast: vi.fn(),
   }),
 }));
 
@@ -30,6 +30,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 it('paginates metadata, opens a single request and resets the cursor on filter changes', async () => {
   const get = vi.fn(async (url: string) => {
+    if (url.endsWith('/whoami')) return response({ principal: { is_anonymous: true } });
     if (url.endsWith('/summary')) return response(summary);
     if (url.includes('/flow%3A1/')) return response(record);
     return response({ waits: url.includes('after_key=') ? rows.slice(20) : rows });
@@ -54,4 +55,74 @@ it('explains operator access without presenting an empty queue', async () => {
   mount();
   expect(await screen.findByRole('alert')).toHaveTextContent('operator');
   expect(screen.queryByText(/No pending waits/)).toBeNull();
+});
+
+function mockActions(post: (body: Record<string, unknown>) => Response, kind = 'approval') {
+  let resolved = false;
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    if (url.endsWith('/summary')) return response(summary);
+    if (url.endsWith('/whoami')) return response({ principal: { role: 'operator', is_anonymous: false } });
+    if (options.method === 'POST') {
+      const result = post(JSON.parse(String(options.body)));
+      resolved = result.ok || result.status === 409;
+      return result;
+    }
+    if (url.includes('/flow%3A1/')) return response({
+      ...record, spec: { ...record.spec, kind }, status: resolved ? 'approved' : 'waiting',
+    });
+    return response({ waits: resolved ? [] : [{ ...rows[0], kind }] });
+  });
+  mount();
+}
+
+it('requires confirmation and reuses the immutable request after a network failure', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  mockActions((body) => {
+    bodies.push(body);
+    if (bodies.length === 1) throw new TypeError('lost response');
+    return response({ ...record, status: 'approved' });
+  });
+  fireEvent.click(await screen.findByText('step-0'));
+  fireEvent.click(await screen.findByText('Approve'));
+  expect(bodies).toHaveLength(0);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Checked' } });
+  fireEvent.click(screen.getByText('Confirm Approve'));
+  const retry = await screen.findByText('Retry');
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  fireEvent.click(retry);
+  await screen.findByText(/· Approved/);
+  expect(bodies).toHaveLength(2);
+  expect(bodies[1]).toEqual(bodies[0]);
+  expect(bodies[1]).toMatchObject({ approve: true, version: 'v1', comment: 'Checked', request_id: expect.any(String) });
+});
+
+it('validates a reason locally and reconciles a conflicting operator decision', async () => {
+  const post = vi.fn(() => response({ error: 'stale' }, 409));
+  mockActions(post);
+  fireEvent.click(await screen.findByText('step-0'));
+  fireEvent.click(await screen.findByText('Cancel wait'));
+  fireEvent.click(screen.getByText('Confirm Cancel wait'));
+  expect(screen.getByRole('alert')).toHaveTextContent('reason');
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Stopped' } });
+  fireEvent.click(screen.getByText('Confirm Cancel wait'));
+  await screen.findByText(/· Approved/);
+  expect(screen.queryByText('Cancel wait')).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('preserves falsy JSON and refuses a signal that would lose integer precision', async () => {
+  const post = vi.fn(() => response({ ...record, status: 'signalled' }));
+  mockActions(post, 'signal');
+  fireEvent.click(await screen.findByText('step-0'));
+  fireEvent.click(await screen.findByText('Send signal'));
+  for (const value of ['{', '9007199254740993', '1e999']) {
+    fireEvent.change(screen.getByRole('textbox'), { target: { value } });
+    fireEvent.click(screen.getByText('Confirm Send signal'));
+    expect(screen.getByRole('alert')).toBeVisible();
+  }
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'false' } });
+  fireEvent.click(screen.getByText('Confirm Send signal'));
+  await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ value: false })));
 });
