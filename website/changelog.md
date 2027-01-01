@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.10.2] — 2027-01-01
+
+### Bounded health probes
+- Give storage probes two seconds and return HTTP 503 for an unavailable health snapshot. Keep liveness independent, preserve process metrics and expose missing storage gauges with rustflow_collector_up. Add a PostgreSQL contention and recovery check to CI.
+
 ## [0.10.1] — 2027-01-01
 
 ### Wait backlog and wake diagnostics
