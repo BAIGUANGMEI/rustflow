@@ -4423,4 +4423,24 @@ async fn check_durable_claims(storage: &dyn StorageBackend) {
         assert!(events.finish_job(&job).await.unwrap());
         assert_eq!(events.queue_depth(kind).await.unwrap().pending, 0);
     }
+    let mut req = event.clone();
+    req.id = EventId::new();
+    let mut retry = req.clone();
+    retry.id = EventId::new();
+    let (a, b) = tokio::join!(
+        events.accept_webhook(&req, "request-1"),
+        events.accept_webhook(&retry, "request-1")
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.0, b.0);
+    assert_ne!(a.1, b.1);
+    retry.payload = json!({"changed":true});
+    assert!(matches!(
+        events.accept_webhook(&retry, "request-1").await,
+        Err(RustflowError::Conflict(_))
+    ));
+    assert_eq!(events.queue_depth(Lane::Publish).await.unwrap().pending, 1);
+    retry.id = EventId::new();
+    retry.resource_id = "other-slug".into();
+    assert!(events.accept_webhook(&retry, "request-1").await.unwrap().1);
 }

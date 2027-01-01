@@ -59,6 +59,42 @@ pub(super) async fn insert_event(
 
 #[async_trait]
 impl EventRepo for PostgresStorage {
+    async fn accept_webhook(&self, event: &Event, key: &str) -> Result<(Event, bool)> {
+        let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
+        let inserted = sqlx::query(
+            "INSERT INTO webhook_keys(slug,request_key,event_id) VALUES ($1,$2,$3)
+            ON CONFLICT (slug,request_key) DO NOTHING",
+        )
+        .bind(&event.resource_id)
+        .bind(key)
+        .bind(event.id.into_uuid())
+        .execute(&mut *tx)
+        .await
+        .map_err(map_pg_err)?
+        .rows_affected()
+            == 1;
+        if inserted {
+            insert_event(&mut tx, event).await?;
+        }
+        let row = sqlx::query(
+            "SELECT e.* FROM events e JOIN webhook_keys k ON k.event_id=e.id
+            WHERE k.slug=$1 AND k.request_key=$2",
+        )
+        .bind(&event.resource_id)
+        .bind(key)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+        let saved = row_to_event(&row)?;
+        if !inserted && saved.payload != event.payload {
+            return Err(rustflow_core::RustflowError::Conflict(
+                "Idempotency-Key was already used for a different payload".into(),
+            ));
+        }
+        tx.commit().await.map_err(map_pg_err)?;
+        Ok((saved, inserted))
+    }
+
     async fn get_event(&self, id: EventId) -> Result<Event> {
         let row = sqlx::query("SELECT * FROM events WHERE id=$1")
             .bind(id.into_uuid())

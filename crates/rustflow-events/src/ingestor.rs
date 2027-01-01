@@ -60,6 +60,20 @@ impl EventIngestor {
         &self.broker
     }
 
+    pub async fn webhook(&self, event: Event, key: Option<&str>) -> Result<Event> {
+        let Some(key) = key else {
+            return self.ingest(event).await;
+        };
+        let (saved, inserted) = self.storage.events().accept_webhook(&event, key).await?;
+        if inserted {
+            if let Some(hook) = &self.on_ingested {
+                hook(1);
+            }
+            self.wake.notify_one();
+        }
+        Ok(saved)
+    }
+
     /// Persists a single event and schedules delivery.
     pub async fn ingest(&self, event: Event) -> Result<Event> {
         let _ = self.ingest_batch(vec![event.clone()]).await?;

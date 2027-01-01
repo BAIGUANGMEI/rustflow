@@ -1865,6 +1865,11 @@ fn build_paths(
                         "schema": { "type": "string" }
                     },
                     {
+                        "name":"Idempotency-Key", "in":"header", "required":false,
+                        "description":"Scoped to the webhook slug. Reuse with the same JSON to return the original event. Different JSON returns 409.",
+                        "schema":{"type":"string","minLength":1,"maxLength":256}
+                    },
+                    {
                         "name": "X-Rustflow-Webhook-Token",
                         "in": "header",
                         "required": false,

@@ -1830,7 +1830,21 @@ async fn receive_webhook(
         received_at: now,
     };
 
-    match state.events.ingest(event).await {
+    let mut keys = headers.get_all("idempotency-key").iter();
+    let key = match keys.next() {
+        None => None,
+        Some(v) => match v.to_str() {
+            Ok(key) if !key.trim().is_empty() && key.len() <= 256 && keys.next().is_none() => {
+                Some(key)
+            }
+            _ => {
+                return error_response(RustflowError::InvalidInput(
+                    "provide one nonblank Idempotency-Key of at most 256 bytes".into(),
+                ));
+            }
+        },
+    };
+    match state.events.webhook(event, key).await {
         Ok(saved) => (StatusCode::ACCEPTED, Json(json!({ "event": saved }))).into_response(),
         Err(RustflowError::Database(_)) => unavailable(),
         Err(err) => error_response(err),

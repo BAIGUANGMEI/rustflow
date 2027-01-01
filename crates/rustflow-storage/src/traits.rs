@@ -642,6 +642,9 @@ pub trait LeaseRepo: Send + Sync {
 /// Domain event persistence and dynamic querying.
 #[async_trait]
 pub trait EventRepo: crate::DeliveryRepo + Send + Sync {
+    /// Return the original event on retries. The boolean identifies a new insert.
+    async fn accept_webhook(&self, event: &Event, key: &str) -> Result<(Event, bool)>;
+
     async fn get_event(&self, id: rustflow_core::EventId) -> Result<Event>;
 
     /// Persists a batch of domain events inside a single transaction.
