@@ -1499,6 +1499,38 @@ async fn conformance_atomic_work_claiming_no_duplicates(backend: Arc<dyn Storage
     }
 
     assert_eq!(seen_ids, ready_ids, "must claim exactly the 10 ready runs");
+    // The database may return UPDATE rows in heap order. A multi-row grant
+    // must retain queue selection order and have one audit per granted run.
+    let mut expected = Vec::new();
+    for i in [3, 9, 2, 4, 1, 7, 6, 8, 5] {
+        let mut cmd = CreateFlowRun::new(
+            flow.id,
+            format!("order-{i}"),
+            RunState::scheduled(Some(now - Duration::seconds(i))),
+        );
+        cmd.work_pool_id = Some(pool.id);
+        let run = backend.flow_runs().create_flow_run(cmd).await.unwrap();
+        expected.push((i, run.id));
+    }
+    expected.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
+    let ordered = backend
+        .flow_runs()
+        .claim_pending_flow_runs(pool.id, 32, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        ordered.iter().map(|r| r.id).collect::<Vec<_>>(),
+        expected.iter().map(|r| r.1).collect::<Vec<_>>()
+    );
+    for run in ordered {
+        let audit = backend
+            .flow_runs()
+            .list_state_transitions(RunKind::Flow, run.id.into_uuid())
+            .await
+            .unwrap();
+        assert_eq!(audit.len(), 2);
+        assert_eq!(audit[1].to_state, StateType::Pending);
+    }
     for future_id in future_ids {
         let run = backend
             .flow_runs()

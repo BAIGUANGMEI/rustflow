@@ -782,16 +782,12 @@ impl FlowRunRepo for PostgresStorage {
         // deployments so uncapped rows stay lock-free (full SKIP LOCKED parallelism) and claim
         // never takes row-level FOR UPDATE locks on work_queues/deployments after locking flow_runs
         // (preventing worker-vs-worker and claim-vs-delete AB-BA deadlocks).
-        let queue_rows = sqlx::query(
-            "SELECT id, concurrency_limit FROM work_queues WHERE work_pool_id = $1 AND concurrency_limit IS NOT NULL",
-        )
-        .bind(pool_uuid)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(map_pg_err)?;
-        let dep_rows = sqlx::query(
+        let resources = sqlx::query(
             r#"
-            SELECT id, concurrency_limit
+            SELECT TRUE AS is_queue,id,concurrency_limit FROM work_queues
+            WHERE work_pool_id = $1 AND concurrency_limit IS NOT NULL
+            UNION ALL
+            SELECT FALSE,id,concurrency_limit
             FROM deployments
             WHERE concurrency_limit IS NOT NULL
               AND ($2::uuid IS NULL OR id = $2)
@@ -813,23 +809,18 @@ impl FlowRunRepo for PostgresStorage {
         .await
         .map_err(map_pg_err)?;
 
-        let mut lock_keys: Vec<i64> = Vec::with_capacity(queue_rows.len() + dep_rows.len());
-        let mut queue_limits: HashMap<Uuid, i64> = HashMap::new();
-        for row in queue_rows {
-            let qid = row.get::<Uuid, _>("id");
-            if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
-                queue_limits.insert(qid, cap);
-                lock_keys.push(advisory_lock_key(QUEUE_LOCK_DOMAIN, qid));
-            }
-        }
-
-        let mut dep_limits: HashMap<Uuid, i64> = HashMap::new();
-        for row in dep_rows {
-            let did = row.get::<Uuid, _>("id");
-            if let Some(cap) = row.get::<Option<i64>, _>("concurrency_limit") {
-                dep_limits.insert(did, cap);
-                lock_keys.push(advisory_lock_key(DEPLOYMENT_LOCK_DOMAIN, did));
-            }
+        let mut lock_keys = Vec::with_capacity(resources.len());
+        let mut queue_limits = HashMap::new();
+        let mut dep_limits = HashMap::new();
+        for row in resources {
+            let id: Uuid = row.get("id");
+            let (limits, domain) = if row.get::<bool, _>("is_queue") {
+                (&mut queue_limits, QUEUE_LOCK_DOMAIN)
+            } else {
+                (&mut dep_limits, DEPLOYMENT_LOCK_DOMAIN)
+            };
+            limits.insert(id, row.get::<i64, _>("concurrency_limit"));
+            lock_keys.push(advisory_lock_key(domain, id));
         }
 
         if !lock_keys.is_empty() {
@@ -846,37 +837,31 @@ impl FlowRunRepo for PostgresStorage {
             .map_err(map_pg_err)?;
         }
 
-        let mut queue_active: HashMap<Uuid, i64> = HashMap::new();
-        if !queue_limits.is_empty() {
-            let queue_ids: Vec<Uuid> = queue_limits.keys().copied().collect();
-            let active_rows = sqlx::query(
-                "SELECT work_queue_id, COUNT(*) AS active FROM flow_runs
-                 WHERE work_queue_id = ANY($1) AND state_type IN ('pending', 'running', 'cancelling')
-                 GROUP BY work_queue_id",
-            )
-            .bind(&queue_ids)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_pg_err)?;
-            for row in active_rows {
-                queue_active.insert(row.get("work_queue_id"), row.get("active"));
-            }
-        }
-
-        let mut dep_active: HashMap<Uuid, i64> = HashMap::new();
-        if !dep_limits.is_empty() {
-            let dep_ids: Vec<Uuid> = dep_limits.keys().copied().collect();
-            let active_dep_rows = sqlx::query(
-                "SELECT deployment_id, COUNT(*) AS active FROM flow_runs
-                 WHERE deployment_id = ANY($1) AND state_type IN ('pending', 'running', 'cancelling')
+        // Counts must come from a fresh snapshot *after* the advisory locks.
+        let mut queue_active = HashMap::new();
+        let mut dep_active = HashMap::new();
+        if !lock_keys.is_empty() {
+            let rows = sqlx::query(
+                "SELECT TRUE AS is_queue,work_queue_id AS id,COUNT(*) AS active FROM flow_runs
+                 WHERE work_queue_id=ANY($1) AND state_type IN ('pending','running','cancelling')
+                 GROUP BY work_queue_id
+                 UNION ALL
+                 SELECT FALSE,deployment_id,COUNT(*) FROM flow_runs
+                 WHERE deployment_id=ANY($2) AND state_type IN ('pending','running','cancelling')
                  GROUP BY deployment_id",
             )
-            .bind(&dep_ids)
+            .bind(queue_limits.keys().copied().collect::<Vec<_>>())
+            .bind(dep_limits.keys().copied().collect::<Vec<_>>())
             .fetch_all(&mut *tx)
             .await
             .map_err(map_pg_err)?;
-            for row in active_dep_rows {
-                dep_active.insert(row.get("deployment_id"), row.get("active"));
+            for row in rows {
+                let active = if row.get::<bool, _>("is_queue") {
+                    &mut queue_active
+                } else {
+                    &mut dep_active
+                };
+                active.insert(row.get::<Uuid, _>("id"), row.get::<i64, _>("active"));
             }
         }
 
@@ -942,11 +927,11 @@ impl FlowRunRepo for PostgresStorage {
                 break;
             }
             let fetched = candidate_rows.len();
-            let mut claimed_in_page = 0usize;
+            let mut selected = Vec::with_capacity(fetched);
             let mut skipped_in_page = 0usize;
 
             for candidate in candidate_rows {
-                if claimed.len() >= limit as usize {
+                if claimed.len() + selected.len() >= limit as usize {
                     break;
                 }
                 let id: Uuid = candidate.get("id");
@@ -982,52 +967,58 @@ impl FlowRunRepo for PostgresStorage {
                     continue;
                 }
 
-                let updated = sqlx::query(
-                    r#"
-                    UPDATE flow_runs
-                    SET state_type = 'pending',
-                        state_name = 'Pending',
-                        state_message = 'claimed by worker pool',
-                        worker_id = $3,
-                        worker_session_id = $4,
-                        version = version + 1,
-                        updated_at = $1
-                    WHERE id = $2
-                    RETURNING
-                        id, flow_id, deployment_id, work_pool_id, work_queue_id, worker_id, worker_session_id, orphan_requeue_count, skip_late_expiration, parent_task_run_id, root_flow_run_id,
-                        name, state_type, state_name, state_message, state_data_ref, state_details, parameters,
-                        idempotency_key, scheduled_start_time, start_time, end_time, version, created_at, updated_at
-                    "#,
-                )
-                .bind(committed_ts)
-                .bind(id)
-                .bind(resolved_worker_id)
-                .bind(resolved_session_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(map_pg_err)?;
-
-                sqlx::query(
-                    r#"
-                    INSERT INTO state_transitions (id, run_kind, run_id, from_state, to_state, state_name, reason, details, occurred_at)
-                    VALUES ($1, 'flow', $2, 'scheduled', 'pending', 'Pending', 'claimed by worker pool', '{}'::jsonb, $3)
-                    "#,
-                )
-                .bind(StateTransitionId::new().into_uuid())
-                .bind(id)
-                .bind(committed_ts)
-                .execute(&mut *tx)
-                .await
-                .map_err(map_pg_err)?;
-
+                // Capacity reservations are visible to subsequent candidates
+                // in this same locked page before we issue the bulk update.
+                selected.push(id);
                 if let Some(q) = qid {
                     *queue_active.entry(q).or_insert(0) += 1;
                 }
                 if let Some(d) = did {
                     *dep_active.entry(d).or_insert(0) += 1;
                 }
-                claimed_in_page += 1;
-                claimed.push(row_to_flow_run(&updated)?);
+            }
+            let claimed_in_page = selected.len();
+            if claimed_in_page > 0 {
+                let transitions = selected
+                    .iter()
+                    .map(|_| StateTransitionId::new().into_uuid())
+                    .collect::<Vec<_>>();
+                let updated=sqlx::query(
+                    r#"
+                    WITH chosen AS (
+                        SELECT * FROM unnest($1::uuid[],$2::uuid[]) WITH ORDINALITY
+                        AS input(run_id,transition_id,pos)
+                    ), moved AS (
+                        UPDATE flow_runs f
+                        SET state_type='pending',state_name='Pending',
+                            state_message='claimed by worker pool',
+                            worker_id=$3,worker_session_id=$4,
+                            version=version+1,updated_at=$5
+                        FROM chosen c
+                        WHERE f.id=c.run_id AND f.state_type='scheduled'
+                        RETURNING f.*,c.transition_id,c.pos
+                    ), audited AS (
+                        INSERT INTO state_transitions
+                            (id,run_kind,run_id,from_state,to_state,state_name,reason,details,occurred_at)
+                        SELECT transition_id,'flow',id,'scheduled','pending','Pending',
+                               'claimed by worker pool','{}'::jsonb,$5
+                        FROM moved RETURNING run_id
+                    )
+                    SELECT moved.* FROM moved JOIN audited ON moved.id=audited.run_id
+                    ORDER BY moved.pos
+                    "#,
+                )
+                .bind(&selected).bind(transitions)
+                .bind(resolved_worker_id).bind(resolved_session_id).bind(committed_ts)
+                .fetch_all(&mut *tx).await.map_err(map_pg_err)?;
+                if updated.len() != claimed_in_page {
+                    return Err(RustflowError::Conflict(
+                        "locked claim page changed before audit".into(),
+                    ));
+                }
+                for row in &updated {
+                    claimed.push(row_to_flow_run(row)?);
+                }
             }
 
             if fetched < fetch_limit as usize || (claimed_in_page == 0 && skipped_in_page == 0) {
