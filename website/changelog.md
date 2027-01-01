@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.10.4] — 2027-01-01
+
+### Confirmed operator actions
+- Approve or reject requests, send JSON signals and cancel waits from the workbench. Confirm the execution and key, reuse the same request ID after a lost response and refresh the outcome on conflicts.
+
 ## [0.10.3] — 2027-01-01
 
 ### Wait inbox in the workbench
