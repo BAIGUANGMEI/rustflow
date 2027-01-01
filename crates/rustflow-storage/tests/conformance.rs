@@ -4465,6 +4465,40 @@ async fn check_durable_claims(storage: &dyn StorageBackend) {
         occurred_at: now,
         received_at: now,
     };
+    if storage.backend_name() == "postgres" {
+        let mut batch: Vec<_> = (0..513)
+            .map(|i| Event {
+                id: EventId::new(),
+                resource_id: i.to_string(),
+                payload: json!({"n":i,"label":"测试","tags":[true,null]}),
+                ..event.clone()
+            })
+            .collect();
+        let last = batch[512].id;
+        batch[512].id = batch[0].id;
+        assert!(events.insert_events_batch(&batch).await.is_err());
+        assert!(events.get_event(batch[0].id).await.is_err());
+        assert_eq!(events.queue_depth(Lane::Evaluate).await.unwrap().pending, 0);
+        batch[512].id = last;
+        assert_eq!(events.insert_events_batch(&batch).await.unwrap(), 513);
+        assert_eq!(
+            events.get_event(batch[511].id).await.unwrap().payload,
+            batch[511].payload
+        );
+        for kind in [Lane::Publish, Lane::Evaluate] {
+            for expected in batch.chunks(128) {
+                let jobs = events
+                    .claim_jobs(kind, now_utc().timestamp_millis() + 1000, 128)
+                    .await
+                    .unwrap();
+                assert_eq!(jobs.len(), expected.len());
+                for (job, event) in jobs.iter().zip(expected) {
+                    assert_eq!(job.id, event.id.to_string());
+                    assert!(events.finish_job(job).await.unwrap());
+                }
+            }
+        }
+    }
     // A later error must roll back both the event and the pending work.
     assert!(
         events

@@ -27,30 +27,25 @@ pub(super) async fn insert_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     event: &Event,
 ) -> Result<()> {
+    // The event and both delivery lanes have a single statement boundary
+    // even when called from a state transition or webhook transaction.
     sqlx::query(
-                r#"
-                INSERT INTO events (id, name, resource_id, resource_kind, payload, occurred_at, received_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
-                "#,
-            )
-            .bind(event.id.into_uuid())
-            .bind(&event.name)
-            .bind(&event.resource_id)
-            .bind(&event.resource_kind)
-            .bind(&event.payload)
-            .bind(truncate_micros(event.occurred_at))
-            .bind(truncate_micros(event.received_at))
-            .execute(&mut **tx)
-            .await
-            .map_err(map_pg_err)?;
-
-    let now = chrono::Utc::now().timestamp_millis();
-    sqlx::query(
-        "INSERT INTO delivery_jobs(kind,job_id,created_ms,ready_ms)
-        VALUES ('publish',$1,$2,$2),('evaluate',$1,$2,$2)",
+        "WITH saved AS (
+            INSERT INTO events (id,name,resource_id,resource_kind,payload,occurred_at,received_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id
+         )
+         INSERT INTO delivery_jobs(kind,job_id,created_ms,ready_ms)
+         SELECT lane.kind,saved.id::text,$8,$8 FROM saved
+         CROSS JOIN (VALUES ('publish'),('evaluate')) AS lane(kind)",
     )
-    .bind(event.id.to_string())
-    .bind(now)
+    .bind(event.id.into_uuid())
+    .bind(&event.name)
+    .bind(&event.resource_id)
+    .bind(&event.resource_kind)
+    .bind(&event.payload)
+    .bind(truncate_micros(event.occurred_at))
+    .bind(truncate_micros(event.received_at))
+    .bind(Utc::now().timestamp_millis())
     .execute(&mut **tx)
     .await
     .map_err(map_pg_err)?;
@@ -110,15 +105,49 @@ impl EventRepo for PostgresStorage {
         }
 
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
-        let mut inserted = 0u64;
-
-        for event in events {
-            insert_event(&mut tx, event).await?;
-            inserted += 1;
+        // Chunk only the wire buffers. A conflict in the final chunk
+        // still rolls back every previous event and delivery job.
+        for chunk in events.chunks(512) {
+            if let [event] = chunk {
+                insert_event(&mut tx, event).await?;
+                continue;
+            }
+            let mut ids = Vec::with_capacity(chunk.len());
+            let mut names = Vec::with_capacity(chunk.len());
+            let mut resources = Vec::with_capacity(chunk.len());
+            let mut kinds = Vec::with_capacity(chunk.len());
+            let mut payloads = Vec::with_capacity(chunk.len());
+            let mut occurred = Vec::with_capacity(chunk.len());
+            let mut received = Vec::with_capacity(chunk.len());
+            for event in chunk {
+                ids.push(event.id.into_uuid());
+                names.push(event.name.as_str());
+                resources.push(event.resource_id.as_str());
+                kinds.push(event.resource_kind.as_str());
+                payloads.push(sqlx::types::Json(&event.payload));
+                occurred.push(truncate_micros(event.occurred_at));
+                received.push(truncate_micros(event.received_at));
+            }
+            sqlx::query(
+                "WITH input AS (
+                    SELECT * FROM UNNEST($1::uuid[],$2::text[],$3::text[],$4::text[],
+                       $5::jsonb[],$6::timestamptz[],$7::timestamptz[]) WITH ORDINALITY
+                       AS t(id,name,resource_id,resource_kind,payload,occurred_at,received_at,pos)
+                 ), saved AS (
+                    INSERT INTO events (id,name,resource_id,resource_kind,payload,occurred_at,received_at)
+                    SELECT id,name,resource_id,resource_kind,payload,occurred_at,received_at FROM input
+                    RETURNING id
+                 )
+                 INSERT INTO delivery_jobs(kind,job_id,created_ms,ready_ms)
+                 SELECT lane.kind,saved.id::text,$8,$8 FROM saved JOIN input USING(id)
+                 CROSS JOIN (VALUES (1,'publish'),(2,'evaluate')) AS lane(num,kind)
+                 ORDER BY input.pos,lane.num"
+            ).bind(ids).bind(names).bind(resources).bind(kinds).bind(payloads)
+                .bind(occurred).bind(received).bind(Utc::now().timestamp_millis())
+                .execute(&mut *tx).await.map_err(map_pg_err)?;
         }
-
         tx.commit().await.map_err(map_pg_err)?;
-        Ok(inserted)
+        Ok(events.len() as u64)
     }
 
     async fn list_events(
