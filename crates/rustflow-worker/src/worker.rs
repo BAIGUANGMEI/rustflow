@@ -593,7 +593,7 @@ async fn execute_assignment(
 
     // Check for an outstanding cancellation even if the subscription failed,
     // but never start a job when we cannot receive control signals.
-    let initial_signal_stream = match subscription {
+    let mut initial_signal_stream = match subscription {
         Ok(response) => response.into_inner(),
         Err(err) => {
             tracing::warn!(%flow_run_id, error = %err, "cannot subscribe to assignment signals");
@@ -615,6 +615,7 @@ async fn execute_assignment(
         Err(err) => {
             let failure = reporter.report_before_launch(
                 &orch_unary_client,
+                &mut initial_signal_stream,
                 "process_failed",
                 format!("template render failed: {err}"),
             );
@@ -644,6 +645,7 @@ async fn execute_assignment(
     let program_name = rendered.command.first().map_or("<empty>", String::as_str);
     let started = reporter.report_before_launch(
         &orch_unary_client,
+        &mut initial_signal_stream,
         "process_started",
         format!("spawning `{program_name}`"),
     );
@@ -682,17 +684,13 @@ async fn execute_assignment(
                 continue;
             };
 
-            loop {
-                tokio::select! {
-                    () = task_signal_stop.cancelled() => return,
-                    res = stream.message() => match res {
-                        Ok(Some(signal)) if signal.signal_type == "cancel" => {
-                            signal_flag.store(true, Ordering::SeqCst);
-                            signal_cancel.cancel();
-                            return;
-                        }
-                        Ok(Some(_)) => {}
-                        Ok(None) | Err(_) => break,
+            tokio::select! {
+                () = task_signal_stop.cancelled() => return,
+                cancelled = read_cancel_signal(&mut stream) => {
+                    if cancelled {
+                        signal_flag.store(true, Ordering::SeqCst);
+                        signal_cancel.cancel();
+                        return;
                     }
                 }
             }
@@ -820,6 +818,16 @@ async fn finish_log_forwarder(flow_run_id: &str, mut forwarder: AbortOnDropHandl
     }
 }
 
+/// True for a cancellation, false if control of the job was lost.
+async fn read_cancel_signal(stream: &mut tonic::Streaming<v1::ControlSignal>) -> bool {
+    while let Ok(Some(signal)) = stream.message().await {
+        if signal.signal_type == "cancel" {
+            return true;
+        }
+    }
+    false
+}
+
 struct AssignmentReporter<'a> {
     client: WorkerServiceClient<Channel>,
     worker_id: String,
@@ -919,17 +927,27 @@ impl AssignmentReporter<'_> {
     async fn report_before_launch(
         &mut self,
         client: &OrchestrationServiceClient<Channel>,
+        signals: &mut tonic::Streaming<v1::ControlSignal>,
         event_kind: &str,
         message: String,
     ) -> bool {
-        if self
-            .report(event_kind, message, Some(self.claim_version))
-            .await
-        {
-            return true;
+        // Poll the control stream first. A cancellation may be queued while
+        // the job is rendered or while an accepted start is still in flight.
+        let flow_run_id = self.flow_run_id;
+        tokio::select! {
+            biased;
+            cancelled = read_cancel_signal(signals) => {
+                if !cancelled {
+                    tracing::warn!(%flow_run_id, "lost control stream before launch");
+                }
+            }
+            ack = self.report(event_kind, message, Some(self.claim_version)) => {
+                if ack {
+                    return true;
+                }
+            }
         }
-        // A cancellation can race the version check. There will be no
-        // running driver to handle the signal after a rejected start.
+        // Resolve any pending cancellation against the original claim only.
         self.is_pending(client).await;
         false
     }

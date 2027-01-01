@@ -122,6 +122,7 @@ enum BeforeLaunch {
     CompletedBeforeStart,
     ReassignedBeforeStart,
     CancelledBeforeStart,
+    CancelledWhileAcknowledging,
     SessionReplaced,
 }
 
@@ -175,8 +176,11 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
     let observed = Arc::new(Calls::default());
     let calls = observed.clone();
     let control = storage.clone();
-    let app = rustflow_server::build_router(ServerState::new(storage.clone())).layer(
-        axum::middleware::from_fn(move |req: Request, next: Next| {
+    let state = ServerState::new(storage.clone());
+    let coordinator = state.coordinator();
+    let app = rustflow_server::build_router(state).layer(axum::middleware::from_fn(
+        move |req: Request, next: Next| {
+            let coordinator = coordinator.clone();
             let storage = control.clone();
             let trigger = trigger.clone();
             let calls = calls.clone();
@@ -231,6 +235,16 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
                         // Inject the race after the worker's read, before the server
                         // can acknowledge the launch.
                         let state = match scenario {
+                            BeforeLaunch::CancelledWhileAcknowledging => {
+                                // The server accepted the launch, but its response hasn't
+                                // reached the worker. Cancellation must work independently.
+                                let _accepted = next.run(req).await;
+                                coordinator
+                                    .cancel_flow_run(id, "stop".into())
+                                    .await
+                                    .unwrap();
+                                return std::future::pending().await;
+                            }
                             BeforeLaunch::CompletedBeforeStart => Some(RunState::completed()),
                             BeforeLaunch::ReassignedBeforeStart => Some(RunState::pending()),
                             BeforeLaunch::CancelledBeforeStart => Some(RunState::cancelling()),
@@ -254,8 +268,8 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
                 }
                 next.run(req).await
             }
-        }),
-    );
+        },
+    ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let _server = AbortOnDropHandle::new(tokio::spawn(async move {
@@ -294,7 +308,7 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
     }
     let expected_reports = match scenario {
         _ if launched => 2,
-        BeforeLaunch::CancelledBeforeStart => 2,
+        BeforeLaunch::CancelledBeforeStart | BeforeLaunch::CancelledWhileAcknowledging => 2,
         BeforeLaunch::StartRejected
         | BeforeLaunch::Cancelling
         | BeforeLaunch::CompletedBeforeStart
@@ -366,4 +380,13 @@ async fn launch_retries_only_temporary_read_failures_within_a_limit() {
 async fn launch_requires_a_signal_subscription_and_recovers_from_a_temporary_outage() {
     check_launch(BeforeLaunch::SubscriptionDenied, StateType::Pending).await;
     check_launch(BeforeLaunch::RetrySubscription, StateType::Pending).await;
+}
+
+#[tokio::test]
+async fn launch_handles_a_cancel_signal_even_if_the_start_response_stalls() {
+    check_launch(
+        BeforeLaunch::CancelledWhileAcknowledging,
+        StateType::Cancelled,
+    )
+    .await;
 }
