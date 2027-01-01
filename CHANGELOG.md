@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.8.0] - 2027-01-01
+
+### Dynamic DAG scheduling
+- Validate dependencies and cycles before dispatch with a shared Rust scheduler. Python DAG stages support forward references, bounded parallel task submission and adding nodes based on completed results. See docs/dynamic-dag.md.
+
 ## [0.7.6] - 2027-01-01
 
 ### Durable recovery verification
