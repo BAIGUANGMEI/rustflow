@@ -70,7 +70,7 @@ channel_capacity = 4096
 [observability]
 log_level = "info"
 log_format = "pretty"
-# Reserved for future OpenTelemetry exporter integration (not yet wired; logs a warning if set):
+# Optional server traces via an OpenTelemetry OTLP/gRPC collector
 # otlp_endpoint = "http://127.0.0.1:4317"
 
 [scheduler]

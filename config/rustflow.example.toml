@@ -93,5 +93,5 @@ max_orphan_requeues = 3
 [observability]
 log_level = "info"
 log_format = "pretty" # "pretty" | "json"
-# Reserved for future OpenTelemetry exporter integration (not yet wired; logs a warning if set):
+# Optional server traces via an OpenTelemetry OTLP/gRPC collector
 # otlp_endpoint = "http://127.0.0.1:4317"
