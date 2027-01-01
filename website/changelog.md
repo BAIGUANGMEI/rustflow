@@ -2,6 +2,13 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.4.2] — 2027-01-01
+
+### Dead letters and recovery
+- Inspect publication, evaluation and action queues in Events → Delivery or through the new deliveries API. The workbench supports English and Chinese.
+- Global admins can review and requeue one failed job with an audited reason and a generation check. Review external outcomes before replay.
+- Queue depths, oldest age and dead letters appear in Prometheus and health diagnostics. Stop previous instances before schema migration. See docs/event-recovery.md for retry limits.
+
 ## [0.4.1] — 2027-01-01
 
 ### Durable automation actions
