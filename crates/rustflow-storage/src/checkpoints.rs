@@ -47,7 +47,7 @@ pub trait CheckpointRepo: Send + Sync {
     ) -> Result<Checkpoint>;
 }
 
-fn validate_key(key: &str) -> Result<()> {
+pub(crate) fn validate_key(key: &str) -> Result<()> {
     if key.len() <= 160
         && key
             .as_bytes()

@@ -34,10 +34,13 @@ mod claim_contention;
 
 #[path = "conformance/checkpoints.rs"]
 mod checkpoints;
+#[path = "conformance/waits.rs"]
+mod waits;
 
 async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     backend.health_check().await.expect("health check passes");
     checkpoints::exercise(backend.clone()).await;
+    waits::exercise(backend.clone()).await;
     assert_eq!(backend.overview().await.unwrap(), Default::default());
 
     check_durable_claims(backend.as_ref()).await;

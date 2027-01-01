@@ -145,6 +145,9 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
     /// Durable state addressed by logical execution and step.
     fn checkpoints(&self) -> &dyn crate::CheckpointRepo;
 
+    /// Versioned waits survive changes in worker ownership.
+    fn waits(&self) -> &dyn crate::WaitRepo;
+
     /// Visual artifacts repository.
     fn artifacts(&self) -> &dyn ArtifactRepo;
 

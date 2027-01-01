@@ -284,6 +284,10 @@ impl StorageBackend for SqliteStorage {
         self
     }
 
+    fn waits(&self) -> &dyn crate::WaitRepo {
+        self
+    }
+
     fn artifacts(&self) -> &dyn crate::traits::ArtifactRepo {
         self
     }
