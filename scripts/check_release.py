@@ -50,6 +50,11 @@ def check_versions(tag: str | None) -> str:
     lock = json.loads((web / "package-lock.json").read_bytes())
     versions["web/package-lock.json"] = lock["version"]
     versions["workbench lock entry"] = lock["packages"][""]["version"]
+    chart = (ROOT / "deploy/helm/rustflow/Chart.yaml").read_text(encoding="utf8")
+    for field in ("version", "appVersion"):
+        entries = [line.split(":", 1)[1].strip().strip('"') for line in chart.splitlines()
+                   if line.startswith(field + ":")]
+        require(entries == [version], f"chart {field} must match {version}")
     for name, actual in versions.items():
         require(actual == version, f"{name} has version {actual}, expected {version}")
     return version
