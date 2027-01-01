@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.9.5] — 2027-01-01
+
+### Wait cancellation and late signals
+- Cancel pending waits from the CLI, Python or HTTP with an authenticated identity and reason. A cancellation cannot replace a completed or expired wait, and late signals cannot restart a cancelled run.
+
 ## [0.9.4] — 2027-01-01
 
 ### Wait inbox and operator CLI
