@@ -131,9 +131,19 @@ impl AutomationEngine {
                 .subscribe_group_ack(AUTOMATION_CONSUMER_GROUP)
                 .await?
         };
-        let recovered = self
+        let recovered = match self
             .recover_pending_buckets(&mut delay_queue, &mut active_keys)
-            .await?;
+            .await
+        {
+            Ok(count) => count,
+            Err(err) if self.durable => {
+                // An initial storage outage must not permanently stop the inbox.
+                // The regular sweep reloads both new and overdue timers.
+                tracing::warn!(error=%err,"timer recovery deferred to next sweep");
+                0
+            }
+            Err(err) => return Err(err),
+        };
         if recovered > 0 {
             tracing::info!(recovered, "recovered pending proactive automation buckets");
         }
