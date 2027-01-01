@@ -557,15 +557,12 @@ async fn execute_assignment(
         worker_id,
         session_id,
         flow_run_id: &flow_run_id,
+        claim_version: flow_run.version,
         headers: &headers,
     };
     // Subscribe before reading the run so cancellation cannot fall between them.
-    let check = reporter.pending_version(&mut orch_unary_client);
-    let Some(Some(version)) = cancel.run_until_cancelled(check).await else {
-        return;
-    };
-    if version != flow_run.version {
-        tracing::info!(%flow_run_id, assigned_version = flow_run.version, version, "skipping a stale assignment");
+    let check = reporter.is_pending(&mut orch_unary_client);
+    if cancel.run_until_cancelled(check).await != Some(true) {
         return;
     }
 
@@ -585,7 +582,6 @@ async fn execute_assignment(
                 &mut orch_unary_client,
                 "process_failed",
                 format!("template render failed: {err}"),
-                version,
             );
             cancel.run_until_cancelled(failure).await;
             return;
@@ -615,7 +611,6 @@ async fn execute_assignment(
         &mut orch_unary_client,
         "process_started",
         format!("spawning `{program_name}`"),
-        version,
     );
     if cancel.run_until_cancelled(started).await != Some(true) {
         return;
@@ -795,6 +790,7 @@ struct AssignmentReporter<'a> {
     worker_id: String,
     session_id: String,
     flow_run_id: &'a str,
+    claim_version: i64,
     headers: &'a RequestHeaders,
 }
 
@@ -833,11 +829,8 @@ impl AssignmentReporter<'_> {
     }
 
     /// Resolve outstanding cancellation while the worker still owns the
-    /// unstarted assignment. Only a pending run can return a launch version.
-    async fn pending_version(
-        &mut self,
-        client: &mut OrchestrationServiceClient<Channel>,
-    ) -> Option<i64> {
+    /// unstarted assignment. The same session can claim a later retry of this run.
+    async fn is_pending(&mut self, client: &mut OrchestrationServiceClient<Channel>) -> bool {
         let flow_run_id = self.flow_run_id;
         let request = auth_req(
             v1::GetFlowRunRequest {
@@ -849,30 +842,37 @@ impl AssignmentReporter<'_> {
             Ok(response) => response.into_inner(),
             Err(err) => {
                 tracing::warn!(%flow_run_id, error = %err, "could not verify assignment before launch");
-                return None;
+                return false;
             }
         };
         if current.id != flow_run_id {
             tracing::warn!(%flow_run_id, actual = %current.id, "server returned a different flow run");
-            return None;
+            return false;
         }
         let state = current
             .state
             .and_then(|s| v1::StateType::try_from(s.state_type).ok());
         match state {
-            Some(v1::StateType::Pending) => Some(current.version),
-            Some(v1::StateType::Cancelling) => {
+            Some(v1::StateType::Pending) if current.version == self.claim_version => true,
+            // Cancelling is the first transition after our pending claim. Any
+            // intervening transition belongs to another execution or its SDK.
+            Some(v1::StateType::Cancelling)
+                if self.claim_version.checked_add(1) == Some(current.version) =>
+            {
                 self.report(
                     "process_cancelled",
                     "cancelled before process spawn".to_string(),
                     Some(current.version),
                 )
                 .await;
-                None
+                false
             }
             _ => {
-                tracing::info!(%flow_run_id, ?state, "skipping a non-pending assignment");
-                None
+                tracing::info!(
+                    %flow_run_id, ?state, assigned_version = self.claim_version,
+                    version = current.version, "skipping a stale assignment"
+                );
+                false
             }
         }
     }
@@ -882,14 +882,16 @@ impl AssignmentReporter<'_> {
         client: &mut OrchestrationServiceClient<Channel>,
         event_kind: &str,
         message: String,
-        version: i64,
     ) -> bool {
-        if self.report(event_kind, message, Some(version)).await {
+        if self
+            .report(event_kind, message, Some(self.claim_version))
+            .await
+        {
             return true;
         }
         // A cancellation can race the version check. There will be no
         // running driver to handle the signal after a rejected start.
-        self.pending_version(client).await;
+        self.is_pending(client).await;
         false
     }
 }

@@ -113,6 +113,7 @@ enum BeforeLaunch {
     Cancelling,
     Cancelled,
     Reassigned,
+    NewClaimCancelling,
     StartRejected,
     CompletedBeforeStart,
     ReassignedBeforeStart,
@@ -183,6 +184,11 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
                         BeforeLaunch::Cancelling => Some(RunState::cancelling()),
                         BeforeLaunch::Cancelled => Some(RunState::cancelled()),
                         BeforeLaunch::Reassigned => Some(RunState::pending()),
+                        BeforeLaunch::NewClaimCancelling => {
+                            // The same worker/session may receive a later claim on this run.
+                            change_state(&storage, id, RunState::pending()).await;
+                            Some(RunState::cancelling())
+                        }
                         _ => None,
                     };
                     if let Some(state) = next_state {
@@ -270,6 +276,11 @@ async fn launch_requires_a_current_pending_assignment() {
 async fn launch_finalizes_an_outstanding_cancellation_only_once() {
     check_launch(BeforeLaunch::Cancelling, StateType::Cancelled).await;
     check_launch(BeforeLaunch::Cancelled, StateType::Cancelled).await;
+}
+
+#[tokio::test]
+async fn old_assignment_cannot_finalize_a_new_claims_cancellation() {
+    check_launch(BeforeLaunch::NewClaimCancelling, StateType::Cancelling).await;
 }
 
 #[tokio::test]
