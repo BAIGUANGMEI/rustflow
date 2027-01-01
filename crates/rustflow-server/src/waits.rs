@@ -145,3 +145,39 @@ pub(crate) async fn wake_loop(
         }
     }
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Page {
+    kind: Option<rustflow_storage::WaitKind>,
+    limit: Option<u32>,
+    after_execution: Option<String>,
+    after_key: Option<String>,
+}
+
+pub(crate) async fn list(
+    State(state): State<HttpState>,
+    axum::extract::Query(page): axum::extract::Query<Page>,
+) -> Response {
+    let repo = state.coordinator.storage().waits();
+    let cursor = match (page.after_execution.as_deref(), page.after_key.as_deref()) {
+        (Some(id), Some(key)) => Some((id, key)),
+        (None, None) => None,
+        _ => {
+            return error_response(rustflow_core::RustflowError::InvalidInput(
+                "both after_execution and after_key are required".into(),
+            ));
+        }
+    };
+    match repo
+        .pending_waits(page.kind, cursor, page.limit.unwrap_or(50))
+        .await
+    {
+        Ok(waits) => (
+            [("cache-control", "no-store")],
+            Json(serde_json::json!({"waits":waits})),
+        )
+            .into_response(),
+        Err(err) => error_response(err),
+    }
+}

@@ -110,8 +110,24 @@ pub struct WaitRecord {
     pub status: WaitStatus,
 }
 
+/// An operator can discover work without fetching prompts or signal contents.
+#[derive(Debug, Serialize)]
+pub struct WaitInfo {
+    pub execution_id: String,
+    pub key: String,
+    pub kind: String,
+    pub created_ms: i64,
+    pub deadline_ms: Option<i64>,
+}
+
 #[async_trait]
 pub trait WaitRepo: Send + Sync {
+    async fn pending_waits(
+        &self,
+        kind: Option<WaitKind>,
+        after: Option<(&str, &str)>,
+        limit: u32,
+    ) -> Result<Vec<WaitInfo>>;
     async fn ready_wait_runs(&self) -> Result<Vec<(rustflow_core::FlowRunId, i64)>>;
     async fn register_wait(
         &self,
@@ -142,6 +158,32 @@ macro_rules! waits {
     ($backend:ty, $read:ident, $write:ident, $clock:literal, $execution:literal, $key:literal) => {
         #[async_trait]
         impl WaitRepo for $backend {
+            async fn pending_waits(&self, kind: Option<WaitKind>, after: Option<(&str,&str)>, limit: u32) -> Result<Vec<WaitInfo>> {
+                if !(1..=200).contains(&limit) {
+                    return Err(RustflowError::InvalidInput("wait limit must be 1..=200".into()));
+                }
+                if let Some((execution, key)) = after {
+                    validate_key(execution)?;
+                    validate_key(key)?;
+                }
+                let (execution, key) = after.unwrap_or(("", ""));
+                let filter = match kind {
+                    None => "",
+                    Some(WaitKind::Timer) => "timer",
+                    Some(WaitKind::Signal) => "signal",
+                    Some(WaitKind::Approval) => "approval",
+                };
+                let rows: Vec<(String,String,String,i64,Option<i64>)> = sqlx::query_as(concat!(
+                    "SELECT execution_id,wait_key,kind,created_ms,deadline_ms FROM execution_waits
+                     WHERE (execution_id,wait_key)>($1,$2) AND (CAST($3 AS TEXT)='' OR kind=$3)
+                       AND outcome_json IS NULL AND (deadline_ms IS NULL OR deadline_ms>", $clock,
+                    ") ORDER BY execution_id,wait_key LIMIT $4"
+                )).bind(execution).bind(key).bind(filter).bind(i64::from(limit))
+                    .fetch_all(self.$read()).await.map_err(db_error)?;
+                Ok(rows.into_iter().map(|(execution_id,key,kind,created_ms,deadline_ms)|
+                    WaitInfo { execution_id,key,kind,created_ms,deadline_ms }).collect())
+            }
+
             async fn ready_wait_runs(&self) -> Result<Vec<(rustflow_core::FlowRunId, i64)>> {
                 // Join only paused, still-routable deployments. A matching
                 // version is required again when scheduling the run.

@@ -440,7 +440,10 @@ fn is_secret_reveal(method: &Method, path: &str) -> bool {
 }
 
 fn required_role(method: &Method, path: &str) -> Role {
-    if path.starts_with("/api/v1/checkpoints/") || path.starts_with("/api/v1/waits/") {
+    if path.starts_with("/api/v1/checkpoints/")
+        || path == "/api/v1/waits"
+        || path.starts_with("/api/v1/waits/")
+    {
         return Role::Operator;
     }
     if path.starts_with("/api/v1/deliveries")

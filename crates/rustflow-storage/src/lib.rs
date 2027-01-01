@@ -8,7 +8,7 @@
 mod checkpoints;
 mod waits;
 pub use checkpoints::{Checkpoint, CheckpointInfo, CheckpointRepo};
-pub use waits::{WaitKind, WaitOutcome, WaitRecord, WaitRepo, WaitSpec, WaitStatus};
+pub use waits::{WaitInfo, WaitKind, WaitOutcome, WaitRecord, WaitRepo, WaitSpec, WaitStatus};
 mod collision;
 mod delivery;
 pub use delivery::{DeadLetter, ReplayRequest};
