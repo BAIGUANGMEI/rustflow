@@ -1,5 +1,37 @@
 # Benchmarks
 
+## v0.6.0 million-run history
+
+The [raw samples](performance/0.6.0.json) compare v0.5.6 and v0.6.0
+debug CLI binaries on Windows, PostgreSQL 17 in local Docker. Both use
+the same database, upgraded between runs. Setup, index creation and a
+warm-up request per query are excluded. Each group of ten records has
+a common timestamp. The client checks the expected IDs in order for
+every response, including ties, a non-aligned page boundary and an
+empty active set. Timings cover 30 sequential loopback HTTP requests
+per case including JSON parsing. At this sample size p99 is the maximum.
+
+| Query, 50 per page | Old p50 ms | New p50 ms | Old p95 ms | New p95 ms |
+|---|---:|---:|---:|---:|
+| Latest | 123.74 | 29.97 | 129.34 | 33.35 |
+| Offset 500,003 | 266.75 | 76.75 | 339.36 | 80.20 |
+| Failed | 30.48 | 16.00 | 34.11 | 30.94 |
+| One of 1,000 deployments | 30.46 | 15.61 | 31.41 | 30.62 |
+| Active (empty) | 15.34 | 15.29 | 28.02 | 28.22 |
+
+The flow_runs table with indexes grew from 287.5 to 438.7 MiB.
+Migration 19 builds three indexes and can block writes. Plan space and
+maintenance time. Deep offset still walks earlier entries. Results for
+short requests vary with client timing. This fixture has synthetic runs,
+no child tasks and no competing writers.
+
+```sh
+python scripts/bench_history.py target/debug/rustflow --before /path/to/v0.5.6/rustflow --output target/history.json
+```
+
+Omit `--before` for a single binary. Use a local postgres:17-alpine
+image. The harness creates and removes an isolated container.
+
 ## v0.5.6 stress and regression checks
 
 The two reports are single observations on the same Windows host (32 logical
