@@ -88,3 +88,15 @@ The SDK moves blocking checkpoint requests off the event loop. Cancellation
 waits for a write already in flight to settle. If the operation was interrupted,
 check the persisted state before retrying. A pending intent requires the same
 reconciliation as a synchronous step.
+
+## Inspect an execution
+
+```sh
+rustflow checkpoint list batch-42 --limit 20 --json
+rustflow checkpoint list batch-42 --after item-2 --limit 20 --json
+rustflow checkpoint get batch-42 item-2 --json
+```
+
+List returns only keys, revisions and update times in database key order.
+Pass the last key as `--after` for the next page. The explicit get command
+prints the full value. Keep its output out of shared logs.

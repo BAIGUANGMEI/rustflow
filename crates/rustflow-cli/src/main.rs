@@ -222,6 +222,12 @@ enum Commands {
         command: WorkerCommands,
     },
 
+    /// Inspect the durable state of a logical execution.
+    Checkpoint {
+        #[command(subcommand)]
+        command: CheckpointCommands,
+    },
+
     /// Inspect registered flows.
     Flow {
         #[command(subcommand)]
@@ -534,6 +540,27 @@ enum VariableCommands {
     /// Delete a variable by key.
     Delete {
         key: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CheckpointCommands {
+    /// List metadata only. Pass the last step key to --after to continue.
+    List {
+        execution: String,
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=200))]
+        limit: u32,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+    /// Print the checkpoint including its potentially sensitive JSON value.
+    Get {
+        execution: String,
+        step: String,
         #[command(flatten)]
         api: ApiOpts,
     },
@@ -1615,6 +1642,40 @@ async fn run() -> Result<()> {
                 Ok(())
             }
         },
+        Commands::Checkpoint { command } => {
+            let (api, path) = match command {
+                CheckpointCommands::List {
+                    execution,
+                    after,
+                    limit,
+                    api,
+                } => {
+                    let mut path = format!(
+                        "/api/v1/checkpoints/{}?limit={limit}",
+                        encode_path_segment(&execution)
+                    );
+                    if let Some(step) = after {
+                        path.push_str(&format!("&after={}", encode_path_segment(&step)));
+                    }
+                    (api, path)
+                }
+                CheckpointCommands::Get {
+                    execution,
+                    step,
+                    api,
+                } => (
+                    api,
+                    format!(
+                        "/api/v1/checkpoints/{}/{}",
+                        encode_path_segment(&execution),
+                        encode_path_segment(&step)
+                    ),
+                ),
+            };
+            let res = api.client().request_json(Method::GET, &path, None).await?;
+            print_output(&res, api.json);
+            Ok(())
+        }
         Commands::Artifact { command } => match command {
             ArtifactCommands::List {
                 flow_run_id,

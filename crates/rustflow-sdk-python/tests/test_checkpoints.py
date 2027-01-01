@@ -53,3 +53,24 @@ def test_checkpoint_rejects_unknown_responses(monkeypatch, status, payload):
     monkeypatch.setattr("rustflow.checkpoints._request_json", lambda *a: (status, payload))
     with pytest.raises(RustflowError):
         Checkpoints("key").load("step")
+
+def test_checkpoint_cli_metadata_and_fetch(rustflow_server):
+    import json
+    import subprocess
+    from rustflow_test_support import cli_bin
+
+    def cli(action, *args):
+        out = subprocess.check_output([cli_bin(), "checkpoint", action, "cli-check", *args,
+                                       "--api-url", rustflow_server, "--json"])
+        return json.loads(out)
+
+    state = Checkpoints("cli-check", api_url=rustflow_server)
+    for part in ("step-2", "step-1"):
+        state.save(part, {"marker": "result"})
+    page = cli("list", "--limit", "1")["checkpoints"]
+    assert len(page) == 1
+    assert set(page[0]) == {"step", "revision", "updated_at_ms"}
+    assert page[0]["step"] == "step-1"
+    page = cli("list", "--after", page[0]["step"])["checkpoints"]
+    assert [item["step"] for item in page] == ["step-2"]
+    assert cli("get", "step-2")["value"] == {"marker": "result"}
