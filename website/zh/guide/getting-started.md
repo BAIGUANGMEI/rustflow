@@ -11,15 +11,13 @@ rustflow 是用 Rust 编写的开源工作流编排引擎。**工作流（Flow�
 
 本地运行只需 SQLite。要定时执行，先注册部署，再启动同一工作池中的 Worker。Worker 可通过本地进程、Docker 容器或 Kubernetes Job 运行工作流。
 
-## 内置控制台 {#workbench}
+## 内置工作台 {#workbench}
 
 启动服务后打开 `http://127.0.0.1:4200/`，在总览中查看近期运行、即将触发的调度和 Worker 状态。
 
-![近期运行和调度总览](/assets/webui-dashboard.png)
+打开「运行记录」中的 `daily_orders-run`，依次查看任务依赖、重试耗时和三个渠道的销售日报。录屏使用 120 笔模拟订单。选择下方时间点即可暂停查看对应画面。
 
-打开一条运行记录，可以查看任务依赖、对比各步骤耗时，并检查日志和结果。
-
-![单次运行的任务依赖和详情](/assets/webui-inspector.png)
+<RunRecording />
 
 ::: details 通过反向代理访问控制台
 

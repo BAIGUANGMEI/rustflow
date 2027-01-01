@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "docs/assets/**"
+      - "docs/performance/0.6.6-scale/**"
+      - "web/package.json"
       - "shared/schema.ts"
       - "crates/rustflow-core/tests/fixtures/parameters.json"
       - ".github/workflows/pages.yml"

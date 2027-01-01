@@ -1,6 +1,6 @@
 # Architecture
 
-`rustflow` is a dynamic, code-first workflow orchestration engine written in Rust (`edition = "2024"`, `unsafe_code = "forbid"`). It exposes unified gRPC (`h2c`), HTTP/JSON REST, SSE, and an embedded Web UI on a single TCP port while supporting both single-binary SQLite deployments and horizontally scaled PostgreSQL clusters.
+The CLI, SDKs and embedded dashboard connect to one server port (default `4200`). The server uses HTTP, gRPC and server-sent events. Workers connect to the same port to receive assignments and report run status.
 
 <ArchitectureDiagram />
 

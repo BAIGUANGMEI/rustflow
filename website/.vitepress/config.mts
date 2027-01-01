@@ -6,7 +6,7 @@ const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
 
 export default defineConfigWithTheme<DefaultTheme.Config & { version?: string }>({
   base,
-  appearance: 'dark',
+  appearance: true,
   cleanUrls: true,
   lastUpdated: false,
   title: 'rustflow',
@@ -15,17 +15,18 @@ export default defineConfigWithTheme<DefaultTheme.Config & { version?: string }>
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
     ['meta', { name: 'theme-color', content: '#f97316' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:title', content: 'rustflow — Workflows in Python and Rust' }],
-    [
-      'meta',
-      {
-        property: 'og:description',
-        content:
-          'Run the scheduler, API and dashboard in one binary. Start with SQLite or deploy workers with PostgreSQL.',
-      },
-    ],
-    ['meta', { property: 'og:image', content: `${base}assets/webui-dashboard.png` }],
   ],
+  transformHead({ pageData }) {
+    const zh = pageData.relativePath.startsWith('zh/')
+    const image = zh ? 'orders-zh.png' : 'orders-en.png'
+    return [
+      ['meta', { property: 'og:title', content: pageData.title + ' · rustflow' }],
+      ['meta', { property: 'og:description', content: pageData.description || (zh
+        ? '使用 Python 或 Rust 编写工作流，在同一进程中启动调度器、API 和 Web 工作台。'
+        : 'Write workflows in Python or Rust. Run the scheduler, API and dashboard in one binary.') }],
+      ['meta', { property: 'og:image', content: 'https://raw.githubusercontent.com/BAIGUANGMEI/rustflow/main/docs/assets/' + image }],
+    ]
+  },
   themeConfig: {
     version,
     logo: '/logo.svg',

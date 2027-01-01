@@ -15,11 +15,9 @@ Run locally with SQLite. For scheduled jobs, register a deployment and start a w
 
 Open `http://127.0.0.1:4200/` after starting the server. The overview shows recent runs, upcoming schedules and worker health.
 
-![Overview of recent runs and upcoming schedules](/assets/webui-dashboard.png)
+Open the `daily_orders-run` record to trace the retry, compare task durations and inspect the sales report. The recording uses 120 sample orders. Select a timestamp to pause at that scene.
 
-Open a run to trace task dependencies, compare durations and inspect logs and results.
-
-![Task dependencies and details for a single run](/assets/webui-inspector.png)
+<RunRecording />
 
 ::: details Serving the dashboard behind a proxy
 

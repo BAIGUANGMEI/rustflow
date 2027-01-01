@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useData } from 'vitepress'
+import enDiagram from '../../../../docs/assets/architecture-en.svg'
+import zhDiagram from '../../../../docs/assets/architecture-zh.svg'
 
 const { lang } = useData()
 const isZh = computed(() => lang.value.startsWith('zh'))
@@ -54,14 +56,14 @@ const nodes: ArchNode[] = [
     subtitle: 'Single TCP Port (:4200)',
     crates: 'rustflow-server, rustflow-proto',
     protocol: 'HTTP/1.1 + HTTP/2 (h2c)',
-    summaryEn: 'Single-port gRPC (19 RPCs), REST API, RBAC/Basic/Workspace auth with Audit middleware, broadcast LogHub (/api/v1/logs/stream), SSE, and Prometheus /metrics.',
-    summaryZh: '单一端口承载 gRPC (19 RPC)、REST API、RBAC/Basic/Workspace 鉴权与审计中间件、广播 LogHub (/api/v1/logs/stream)、SSE 与 Prometheus /metrics。',
+    summaryEn: 'Single-port gRPC, REST API, RBAC/Basic/Workspace auth with Audit middleware, broadcast LogHub (/api/v1/logs/stream), SSE, and Prometheus /metrics.',
+    summaryZh: '单一端口承载 gRPC、REST API、RBAC/Basic/Workspace 鉴权与审计中间件、广播 LogHub (/api/v1/logs/stream)、SSE 与 Prometheus /metrics。',
   },
   {
     id: 'rule-pipeline',
     tier: 'server',
     label: 'RulePipeline',
-    subtitle: '149–453 ns · Pure',
+    subtitle: 'In-memory rules',
     crates: 'rustflow-orchestration',
     protocol: 'In-memory (Zero I/O)',
     summaryEn: 'Evaluates TerminalStateGuard, CancellationPropagator, CacheLookup, ConcurrencyGate, and RetryPolicy deterministically—verified with proptest.',
@@ -84,8 +86,8 @@ const nodes: ArchNode[] = [
     subtitle: 'SQLite WAL / PG 17',
     crates: 'rustflow-storage',
     protocol: 'sqlx + sea-query',
-    summaryEn: 'SQLite WAL pool split or PostgreSQL 17 (SKIP LOCKED), 15 repository traits, 19-scenario conformance suite, DAG edges, artifacts, blocks, workspaces, api_keys, audit_logs, and automation_event_dedup (0011 migrations).',
-    summaryZh: 'SQLite WAL 读写池分离或 PostgreSQL 17（SKIP LOCKED），15 个仓储 trait 与 19 场景一致性套件，通过 0011 迁移支持 DAG 边、artifacts、blocks、workspaces、api_keys、audit_logs 与 automation_event_dedup 事件去重。',
+    summaryEn: 'SQLite WAL separates the writer and concurrent readers. PostgreSQL uses SKIP LOCKED so multiple workers can claim runs concurrently.',
+    summaryZh: 'SQLite WAL 分离写入和并发读取连接。PostgreSQL 使用 SKIP LOCKED 让多个 Worker 并发认领运行。',
   },
   {
     id: 'event-bus',
@@ -145,47 +147,57 @@ function nodesForTier(tier: ArchNode['tier']): ArchNode[] {
 </script>
 
 <template>
-  <div class="arch-root rf-card">
-    <div class="arch-tiers">
-      <div v-for="tier in tiers" :key="tier.key" class="arch-tier">
-        <div class="arch-tier-label">{{ tier.title }}</div>
-        <div class="arch-nodes" :class="`cols-${nodesForTier(tier.key).length}`">
-          <button
-            v-for="node in nodesForTier(tier.key)"
-            :key="node.id"
-            type="button"
-            class="arch-node"
-            :class="[`tier-${tier.key}`, { active: node.id === selectedId }]"
-            @click="selectedId = node.id"
-          >
-            <span class="arch-node-title">{{ node.label }}</span>
-            <span class="arch-node-sub rf-mono">{{ node.subtitle }}</span>
-          </button>
+  <a :href="isZh ? zhDiagram : enDiagram" target="_blank" rel="noopener">
+    <img :src="isZh ? zhDiagram : enDiagram" width="1200" height="568"
+      :alt="isZh ? '服务端在同一端口连接客户端与 Worker，分别管理持久化状态和实时事件。点击放大。' : 'Clients and workers share one port. The server stores state and distributes live events. Open the full-size diagram.'" />
+  </a>
+  <details>
+    <summary>{{ isZh ? '按组件查看对应的 Rust 模块和协议' : 'Explore Rust crates and protocols by component' }}</summary>
+    <div class="arch-root">
+      <div class="arch-tiers">
+        <div v-for="tier in tiers" :key="tier.key" class="arch-tier">
+          <div class="arch-tier-label">{{ tier.title }}</div>
+          <div class="arch-nodes" :class="`cols-${nodesForTier(tier.key).length}`">
+            <button
+              v-for="node in nodesForTier(tier.key)"
+              :key="node.id"
+              type="button"
+              class="arch-node"
+              :class="[`tier-${tier.key}`, { active: node.id === selectedId }]"
+              :aria-pressed="node.id === selectedId"
+              @click="selectedId = node.id"
+            >
+              <span class="arch-node-title">{{ node.label }}</span>
+              <span class="arch-node-sub rf-mono">{{ node.subtitle }}</span>
+            </button>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div class="arch-inspector">
-      <div class="arch-inspector-head">
-        <div>
-          <span class="rf-badge rf-badge-brand">{{ activeNode.protocol }}</span>
-          <h3 class="arch-inspector-title">{{ activeNode.label }}</h3>
+      <div class="arch-inspector">
+        <div class="arch-inspector-head">
+          <div>
+            <span class="rf-badge rf-badge-brand">{{ activeNode.protocol }}</span>
+            <h3 class="arch-inspector-title">{{ activeNode.label }}</h3>
+          </div>
+          <code class="arch-crates rf-mono">{{ activeNode.crates }}</code>
         </div>
-        <code class="arch-crates rf-mono">{{ activeNode.crates }}</code>
-      </div>
-      <p class="arch-inspector-copy">
-        {{ isZh ? activeNode.summaryZh : activeNode.summaryEn }}
-      </p>
-      <div class="arch-hint">
-        {{ isZh ? '点击上方任意模块查看对应 crate、协议与设计职责。' : 'Click any node above to inspect its crates, protocols, and design role.' }}
+        <p class="arch-inspector-copy">
+          {{ isZh ? activeNode.summaryZh : activeNode.summaryEn }}
+        </p>
+        <div class="arch-hint">
+          {{ isZh ? '点击上方任意模块查看对应 crate、协议与设计职责。' : 'Click any node above to inspect its crates, protocols, and design role.' }}
+        </div>
       </div>
     </div>
-  </div>
+  </details>
 </template>
 
 <style scoped>
+img { width: 100%; height: auto; }
+summary { cursor: pointer; font-weight: 600; color: var(--vp-c-brand-1); }
 .arch-root {
-  padding: 20px;
+  padding-top: 16px;
   display: flex;
   flex-direction: column;
   gap: 18px;

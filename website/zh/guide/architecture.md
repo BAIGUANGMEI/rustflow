@@ -1,6 +1,6 @@
 # 系统架构
 
-`rustflow` 是基于 Rust Edition 2024（`unsafe_code = "forbid"`）构建的动态代码优先工作流编排引擎，在单一 TCP 端口上同时暴露 gRPC (`h2c`)、HTTP/JSON REST、SSE 与内嵌 Web UI，兼顾单二进制 SQLite 部署与横向扩展的 PostgreSQL 集群。
+命令行工具、SDK 和内置工作台共用一个服务端口（默认为 `4200`）。服务端支持 HTTP、gRPC 和 SSE，Worker 也通过该端口接收任务并上报运行状态。
 
 <ArchitectureDiagram />
 
