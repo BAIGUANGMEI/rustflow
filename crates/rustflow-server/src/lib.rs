@@ -335,6 +335,11 @@ fn spawn_background_services(
             }))
             .with_cancel_handler(cancel_cb),
     );
+    let action_handle = tokio::spawn(rustflow_events::run_action_worker(
+        state.storage.clone(),
+        executor.clone(),
+        shutdown.child_token(),
+    ));
     let auto_metrics = state.metrics.clone();
     let automation_engine =
         AutomationEngine::new(state.storage.clone(), state.broker.clone(), executor)
@@ -349,7 +354,7 @@ fn spawn_background_services(
             tracing::error!(error = %err, "automation engine exited with error");
         }
     });
-    vec![sched_handle, reaper_handle, auto_handle]
+    vec![sched_handle, reaper_handle, auto_handle, action_handle]
 }
 
 fn spawn_cancel_relay(

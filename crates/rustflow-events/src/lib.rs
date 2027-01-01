@@ -1,6 +1,8 @@
 //! Event ingestion, action executors, and reactive/proactive automation engine.
 
 pub mod actions;
+mod jobs;
+pub use jobs::run_action_worker;
 pub mod engine;
 pub mod ingestor;
 

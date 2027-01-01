@@ -430,10 +430,25 @@ impl AutomationEngine {
         let (window_end, _) = compute_window_end(now, within_ms)?;
 
         let event_id_str = event.id.to_string();
+        let ctx = ActionContext {
+            automation_id: auto.id,
+            automation_name: auto.name.clone(),
+            trigger_kind: "reactive".to_string(),
+            reason: format!("event `{}` reached threshold {threshold}", event.name),
+            resource_id: event.resource_id.clone(),
+            resource_kind: event.resource_kind.clone(),
+            event: Some(event.clone()),
+            triggered_at: now,
+        };
+        let jobs = if self.durable {
+            crate::jobs::prepare(&ctx, &actions)?
+        } else {
+            vec![]
+        };
         let fired = self
             .storage
             .automations()
-            .record_reactive_event_and_maybe_trigger(
+            .record_reactive_with_actions(
                 auto.id,
                 &bucket_key,
                 &event_id_str,
@@ -441,23 +456,13 @@ impl AutomationEngine {
                 window_end,
                 threshold,
                 EVENT_DEDUP_RETENTION_SECS,
+                &jobs,
             )
             .await?;
         if fired {
-            let ctx = ActionContext {
-                automation_id: auto.id,
-                automation_name: auto.name.clone(),
-                trigger_kind: "reactive".to_string(),
-                reason: format!("event `{}` reached threshold {threshold}", event.name),
-                resource_id: event.resource_id.clone(),
-                resource_kind: event.resource_kind.clone(),
-                event: Some(event.clone()),
-                triggered_at: now,
-            };
-            self.spawn_actions(actions, ctx, action_tasks, action_sem)
+            self.after_trigger(actions, ctx, action_tasks, action_sem)
                 .await;
         }
-
         Ok(())
     }
 
@@ -568,17 +573,8 @@ impl AutomationEngine {
         };
 
         let now = now_utc();
-        let won = self
-            .storage
-            .automations()
-            .mark_bucket_triggered_if_due(automation_id, &bucket_key, now)
-            .await?;
-        if !won {
-            return Ok(());
-        }
-
-        let actions: Vec<ActionSpec> =
-            serde_json::from_value(auto.actions_spec.clone()).unwrap_or_default();
+        let actions: Vec<ActionSpec> = serde_json::from_value(auto.actions_spec.clone())
+            .map_err(|e| RustflowError::Serialization(e.to_string()))?;
         let resource_id = bucket_key
             .strip_prefix(PROACTIVE_PREFIX)
             .unwrap_or(&bucket_key)
@@ -594,9 +590,38 @@ impl AutomationEngine {
             event: None,
             triggered_at: now,
         };
-        self.spawn_actions(actions, ctx, action_tasks, action_sem)
-            .await;
+        let jobs = if self.durable {
+            crate::jobs::prepare(&ctx, &actions)?
+        } else {
+            vec![]
+        };
+        if self
+            .storage
+            .automations()
+            .fire_due_with_actions(automation_id, &bucket_key, now, &jobs)
+            .await?
+        {
+            self.after_trigger(actions, ctx, action_tasks, action_sem)
+                .await;
+        }
         Ok(())
+    }
+
+    async fn after_trigger(
+        &self,
+        actions: Vec<ActionSpec>,
+        ctx: ActionContext,
+        action_tasks: &mut JoinSet<()>,
+        action_sem: &Arc<Semaphore>,
+    ) {
+        if self.durable {
+            if let Some(hook) = &self.on_triggered {
+                hook();
+            }
+        } else {
+            self.spawn_actions(actions, ctx, action_tasks, action_sem)
+                .await;
+        }
     }
 
     async fn spawn_actions(
