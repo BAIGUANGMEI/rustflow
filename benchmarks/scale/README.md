@@ -73,3 +73,51 @@ The protocol tests these configurations. Task serialization, dispatch
 policy, authentication and log persistence differ across engines. Setup,
 cold starts, retries, cache hits and multi-machine scaling need separate
 experiments.
+
+## Reproduce the rustflow-only panels
+
+Run these on an otherwise idle host after the five services have stopped.
+The published native observations used Windows x86-64. On Windows use
+`target/release/rustflow-bench.exe` and set `$env:CRITERION_HOME` to a new
+directory in PowerShell. The commands below use a POSIX shell.
+
+```sh
+cargo build --locked --release -p rustflow-bench
+docker pull postgres:17-alpine
+python scripts/check_performance.py target/release/rustflow-bench --profile stress --repeat 3 --output target/scale/sqlite.json
+python scripts/check_performance.py target/release/rustflow-bench --profile stress --repeat 3 --postgres --output target/scale/postgres.json
+export CRITERION_HOME="$PWD/target/scale/criterion"
+cargo bench --locked -p rustflow-orchestration --bench pipeline_bench -- --noplot
+cargo bench --locked -p rustflow-services --bench schedule_bench -- --noplot
+python benchmarks/scale/criterion_data.py "$CRITERION_HOME" --output target/scale/criterion.json
+```
+
+## Audit or regenerate the figures
+
+The first three commands need only the Python standard library and use the
+checked-in observations. The renderer uses Matplotlib 3.9.2 and NumPy
+1.26.4. To use new measurements, first run `results.py --data target/scale
+--write` to create a fresh summary, then pass `--data target/scale` to
+`figures.py`. Use a separate output path until the new figures are reviewed.
+
+```sh
+python -m unittest discover -s benchmarks/scale
+python benchmarks/scale/results.py
+python benchmarks/scale/tables.py
+python -m pip install matplotlib==3.9.2 numpy==1.26.4
+python benchmarks/scale/figures.py --output target/figures --preview
+```
+
+The tables check reads the committed data and verifies the numeric rows in
+both READMEs and the detailed report. Use `tables.py --write` to update those
+rows when replacing the dataset. Review the surrounding prose separately.
+
+The rate estimate is the median of the three group rates, with whiskers
+spanning the smallest and largest measured rates. Completion percentiles
+use nearest ranks on pooled observations at each client count. The
+strip plot includes all measured workflows at 16 clients. It spreads the
+points vertically to expose overlapping times. Client polling can produce
+visible bands. Only the Criterion panel shows confidence intervals.
+It uses the arithmetic
+mean of the 100 per-sample times per iteration and Criterion's 95%
+bootstrap interval for that mean.

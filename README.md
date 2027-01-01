@@ -330,58 +330,62 @@ docker compose --profile nats up -d nats
 
 ## Performance & Benchmarks
 
-For the 0.5 series, see [background workloads, scheduling and queue recovery](docs/benchmarks.md).
-The current harness starts background services for gRPC, checks every burst
-schedule key and measures queue drain. Use temporary databases only.
+### Order processing on five workflow services
 
-### Historical comparisons
+Each service ran **1,008 workflows** on one Linux Docker host with a fresh
+PostgreSQL 17 database. Each workflow processed 1,000 synthetic orders in five
+dependent Python tasks. All 5,040 measured workflows passed the output digest
+check. The database counts matched the expected runs and tasks.
 
-> All figures below were measured directly in `--release` mode (`Windows 10`, 14 logical CPUs, `rustc 1.96.0`). See [docs/benchmarks.md](docs/benchmarks.md) for full methodology and raw outputs.
+![Median workflow throughput at 1, 4 and 16 clients and empirical completion times at 16 clients](docs/assets/order-etl-066.svg)
 
-### Real-Business Orchestrator Comparison (`rustflow` vs Prefect 3 vs Dagster)
+<!-- scale:services -->
 
-All engines ran the **exact same Python e-commerce ETL workload** (`benchmarks/workloads.py`: 500 JSON orders/flow, validation, FX enrichment, region/tier aggregation, SHA-256 digest) in isolated Python `3.12.12` venvs on the same host (`Windows 10`, 14 logical CPUs, `rustc 1.96.0`).
+| Service | 1 client (flows/s) | 4 clients (flows/s) | 16 clients (flows/s) | 16-client p50 (ms) | 16-client p95 (ms) |
+|---|---:|---:|---:|---:|---:|
+| Windmill 1.924.2 | 3.33 | 12.63 | 41.36 | 422.8 | 438.9 |
+| rustflow 0.6.6 | 3.19 | 10.89 | 39.32 | 418.5 | 533.6 |
+| Apache Airflow 3.4.1 | 0.66 | 2.27 | 3.90 | 4,084.2 | 5,053.5 |
+| Dagster 1.13.35 | 0.72 | 2.51 | 3.84 | 4,063.1 | 5,392.5 |
+| Prefect 3.10.0 | 0.55 | 1.89 | 3.83 | 4,107.4 | 4,964.7 |
 
-![Real-business ETL comparison: rustflow vs Prefect 3 vs Dagster](docs/assets/bench-orchestrators.svg)
+At 16 clients, Windmill completed **41.36 workflows/s** and rustflow completed
+**39.32 workflows/s**. Their p95 times to confirmed completion were **439 ms**
+and **534 ms**. The three-trial throughput ranges of Airflow, Dagster and
+Prefect overlapped. The [serial Python reference](docs/performance/0.6.6-scale/summary.csv)
+ran the shared logic in a median of 2.72 ms per batch.
 
-| Metric | Python Baseline | **`rustflow 0.1.0`** | Prefect `3.9.9` | Dagster `1.13.35`† |
-| --- | ---: | ---: | ---: | ---: |
-| **Execution Mode** | In-process (no DB) | Live gRPC (`h2c`) + SQLite WAL | Live HTTP + SQLite | In-process SQLite direct |
-| **Cold Server Startup** | — | **576.8 ms** | 8,509.6 ms (`14.8x` slower) | — |
-| **Idle / Peak Server RSS** | — | **16.1 / 21.8 MB** | 226.4 / 248.5 MB (`11.4x` peak) | — |
-| **5-Step ETL p50 / p95 (ms)** | 1.64 / 2.22 | **29.94 / 57.20** | 194.48 / 2,531.11 | 2,321.19 / 2,470.53 |
-| **5-Step ETL Throughput** | 2,850.0 tasks/s | **174.61 tasks/s** | 8.02 tasks/s (`21.8x` lower) | 2.16 tasks/s (`80.8x` lower) |
-| **4-Worker Conc p50 / p95 (ms)** | 1.60 / 2.22 | **50.54 / 73.63** | 229.86 / 13,643.22 | 4,326.62 / 5,539.23 |
-| **4-Worker Conc Throughput** | 2,190.6 tasks/s | **344.34 tasks/s** | 6.22 tasks/s (`55.4x` lower) | 3.61 tasks/s (`95.4x` lower) |
-| **Retry + Cache p50 / p95 (ms)** | 0.00 / 0.03 | **43.94 / 62.47** | 251.48 / 2,622.15 | 3,097.80 / 3,379.32\* |
+Rates show the median of three trials. Whiskers show their full range.
+Latency includes submission, queueing, execution and waiting to observe
+success. Panel b shows all 720 observations per service at 16 clients.
+Polling every 100 ms creates visible bands in some distributions.
 
-*Honesty & methodology notes: Prefect `3.9.9` ran against a single dedicated `uvicorn` server (`PREFECT_SERVER_EPHEMERAL_ENABLED=false`, 0 failures) and has a broader mature feature ecosystem. †Dagster `1.13.35` ran `execute_in_process()` directly against a file-backed SQLite `DagsterInstance` without an HTTP/gRPC server hop, and its retry row (\*) measures `RetryPolicy` + op execution (2 tasks/flow) without cross-run cache lookup. Reproduce everything with [benchmarks/compare_orchestrators.py](benchmarks/compare_orchestrators.py).*
+Each service and its workers used eight logical CPUs. PostgreSQL and the
+driver used separate sets of four and two CPUs. Scheduling, data transfer
+between tasks and polling affect these single-host measurements. They do
+not predict multi-node capacity.
 
-### Throughput: SQLite WAL vs PostgreSQL 17
+### rustflow v0.6.6 under load
 
-![rustflow-bench SQLite WAL vs PostgreSQL 17 throughput chart](docs/assets/bench-throughput.svg)
+![Median wall time and range for seven fixed workloads on SQLite WAL and PostgreSQL 17](docs/assets/storage-stress-066.svg)
 
-| Suite | SQLite WAL (Ops/s) | SQLite p50 / p95 / p99 (ms) | PostgreSQL 17 (Ops/s) | PG 17 p50 / p95 / p99 (ms) |
-| --- | ---: | ---: | ---: | ---: |
-| `event_ingest_and_fanout` | **6,380.3** | 0.25 / 1.65 / 25.05 | **1,316.7** | 7.68 / 9.26 / 9.26 |
-| `concurrency_lease_contention` | **3,773.8** | 1.06 / 1.90 / 28.09 | **260.8** | 30.40 / 50.97 / 70.05 |
-| `work_claiming_contention` | **3,176.0** | 1.41 / 3.25 / 26.05 | **1,138.8** | 6.01 / 10.64 / 11.21 |
-| `flow_run_lifecycle` | **685.9** | 6.56 / 35.03 / 38.76 | **318.6** | 22.99 / 41.48 / 53.58 |
-| `grpc_end_to_end` | **122.9** | 63.19 / 109.19 / 149.45 | **72.7** | 102.14 / 138.61 / 151.61 |
+The native release benchmark ran on Windows. SQLite used a local file and
+PostgreSQL ran in Docker over loopback. On PostgreSQL, 128 concurrent
+clients claimed **17,888 runs/s**. In a separate test at concurrency 64,
+1,000 two-task gRPC workflows finished in **8.68 s**. Total time from the
+start through background delivery was **17.13 s**.
 
-*Note: SQLite WAL runs on local SSD with zero network hop; PostgreSQL 17 runs inside local Docker Desktop over loopback TCP. For `event_ingest_and_fanout`, `Ops/s` measures events/sec while latency percentiles measure each 10-event batch.*
+<details>
+<summary>State transition and schedule microbenchmarks</summary>
 
-### In-Memory Hot Paths (Criterion)
+![Samples and 95% bootstrap intervals for the mean of 13 in-memory benchmarks](docs/assets/hotpaths-066.svg)
 
-![RulePipeline and Schedule evaluator latency benchmarks](docs/assets/bench-hotpath.svg)
+Each case has 100 Criterion samples. These timings exclude storage and network
+traffic.
 
-Reproduce locally:
+</details>
 
-```bash
-cargo bench -p rustflow-orchestration --bench pipeline_bench -- --quick
-cargo bench -p rustflow-services --bench schedule_bench -- --quick
-cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --format markdown
-```
+[Detailed results and limits](docs/benchmarks.md) · [Raw measurements](docs/performance/0.6.6-scale/) · [Reproduction commands](benchmarks/scale/README.md)
 
 ### Architectural Positioning
 

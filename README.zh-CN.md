@@ -330,56 +330,44 @@ docker compose --profile nats up -d nats
 
 ## 性能对比与基准图表
 
-0.5 系列的[后台服务、调度与积压恢复实测](docs/benchmarks.md)覆盖完整服务端 gRPC 请求、集中到期和队列排空。请用空的临时数据库复测。
+### 五个工作流平台的订单处理实测
 
-### 历史对照数据
+五个平台在同一台 Linux Docker 主机上依次运行，分别使用全新的 PostgreSQL 17 数据库。每个平台执行 **1,008 条工作流**，每条工作流用 5 个相互依赖的 Python 任务处理 1,000 笔合成订单。共计 5,040 条计时工作流全部通过结果摘要校验，数据库中的工作流和任务完成数均符合预期。
 
-> 以下数据全部来自本机 `--release` 模式实测（`Windows 10`，14 逻辑核，`rustc 1.96.0`），完整数据与测试口径见 [docs/benchmarks.md](docs/benchmarks.md)。
+![五个平台在 1、4、16 并发下的吞吐量，以及 16 并发下从提交到确认完成的耗时分布](docs/assets/order-etl-066.svg)
 
-### 真实业务编排器对比（`rustflow` vs Prefect 3 vs Dagster）
+<!-- scale:services -->
 
-所有引擎在同一台机器（`Windows 10`，14 逻辑核，`rustc 1.96.0`，独立 Python `3.12.12` 虚拟环境）上执行**完全相同的真实电商订单 ETL 业务代码**（[benchmarks/workloads.py](benchmarks/workloads.py)：每批 500 条 JSON 订单解析校验、汇率换算、区域/层级聚合与 SHA-256 摘要输出）。
+| 平台 | 1 并发（条/秒） | 4 并发（条/秒） | 16 并发（条/秒） | 16 并发 P50（毫秒） | 16 并发 P95（毫秒） |
+|---|---:|---:|---:|---:|---:|
+| Windmill 1.924.2 | 3.33 | 12.63 | 41.36 | 422.8 | 438.9 |
+| rustflow 0.6.6 | 3.19 | 10.89 | 39.32 | 418.5 | 533.6 |
+| Apache Airflow 3.4.1 | 0.66 | 2.27 | 3.90 | 4,084.2 | 5,053.5 |
+| Dagster 1.13.35 | 0.72 | 2.51 | 3.84 | 4,063.1 | 5,392.5 |
+| Prefect 3.10.0 | 0.55 | 1.89 | 3.83 | 4,107.4 | 4,964.7 |
 
-![真实业务 ETL 对比图表：rustflow vs Prefect 3 vs Dagster](docs/assets/bench-orchestrators.svg)
+16 并发下，Windmill 和 rustflow 的吞吐量分别为 **41.36** 和 **39.32 条工作流/秒**，P95 耗时分别为 **439** 和 **534 毫秒**。Airflow、Dagster 和 Prefect 的三轮吞吐量范围有重叠。[纯 Python 串行基线](docs/performance/0.6.6-scale/summary.csv)执行相同业务逻辑，单批耗时中位数为 2.72 毫秒。
 
-| 指标 | 纯 Python 基线 | **`rustflow 0.1.0`** | Prefect `3.9.9` | Dagster `1.13.35`† |
-| --- | ---: | ---: | ---: | ---: |
-| **运行模式** | 进程内无持久化 | 独立 gRPC (`h2c`) + SQLite WAL | 独立 HTTP + SQLite | 进程内直写 SQLite |
-| **服务端冷启动** | — | **576.8 ms** | 8,509.6 ms（慢 `14.8x`） | — |
-| **常驻 / 峰值 RSS 内存** | — | **16.1 / 21.8 MB** | 226.4 / 248.5 MB（峰值高 `11.4x`） | — |
-| **5 步 ETL p50 / p95 (ms)** | 1.64 / 2.22 | **29.94 / 57.20** | 194.48 / 2,531.11 | 2,321.19 / 2,470.53 |
-| **5 步 ETL 吞吐** | 2,850.0 tasks/s | **174.61 tasks/s** | 8.02 tasks/s（低 `21.8x`） | 2.16 tasks/s（低 `80.8x`） |
-| **4 并发 p50 / p95 (ms)** | 1.60 / 2.22 | **50.54 / 73.63** | 229.86 / 13,643.22 | 4,326.62 / 5,539.23 |
-| **4 并发吞吐** | 2,190.6 tasks/s | **344.34 tasks/s** | 6.22 tasks/s（低 `55.4x`） | 3.61 tasks/s（低 `95.4x`） |
-| **重试 + 缓存 p50 / p95 (ms)** | 0.00 / 0.03 | **43.94 / 62.47** | 251.48 / 2,622.15 | 3,097.80 / 3,379.32\* |
+左图的点表示三轮吞吐量中位数，误差线表示最小值到最大值。右图包含每个平台在 16 并发下的全部 720 条记录，耗时覆盖提交、排队、执行及确认完成。客户端每隔 100 毫秒查询一次状态，因此部分样本呈带状分布。
 
-*公平性与边界说明：Prefect `3.9.9` 连接单一专用 `uvicorn` 服务（`PREFECT_SERVER_EPHEMERAL_ENABLED=false`，全场景 0 失败），且具备更成熟的生态能力面。†Dagster `1.13.35` 使用 `execute_in_process()` 直写本地 SQLite（无服务端网络跳），重试项（\*）仅测原生 `RetryPolicy` + op 执行（2 tasks/flow）未包含跨 run 缓存跳过。复现脚本见 [benchmarks/compare_orchestrators.py](benchmarks/compare_orchestrators.py)。*
+每个平台的服务和 Worker 共用 8 个逻辑核，数据库与压测客户端分别使用另外 4 核和 2 核。调度方式、任务间的数据传递和状态轮询都会影响结果，不能据此推算多节点集群容量。
 
-### 吞吐量对比：SQLite WAL vs PostgreSQL 17
+### rustflow v0.6.6 压力测试
 
-![rustflow-bench SQLite WAL 与 PostgreSQL 17 吞吐量对比](docs/assets/bench-throughput.svg)
+![七组固定负载下 SQLite WAL 与 PostgreSQL 17 的耗时中位数和三轮范围](docs/assets/storage-stress-066.svg)
 
-| 基准场景 | SQLite WAL (Ops/s) | SQLite p50 / p95 / p99 (ms) | PostgreSQL 17 (Ops/s) | PG 17 p50 / p95 / p99 (ms) |
-| --- | ---: | ---: | ---: | ---: |
-| `event_ingest_and_fanout` | **6,380.3** | 0.25 / 1.65 / 25.05 | **1,316.7** | 7.68 / 9.26 / 9.26 |
-| `concurrency_lease_contention` | **3,773.8** | 1.06 / 1.90 / 28.09 | **260.8** | 30.40 / 50.97 / 70.05 |
-| `work_claiming_contention` | **3,176.0** | 1.41 / 3.25 / 26.05 | **1,138.8** | 6.01 / 10.64 / 11.21 |
-| `flow_run_lifecycle` | **685.9** | 6.56 / 35.03 / 38.76 | **318.6** | 22.99 / 41.48 / 53.58 |
-| `grpc_end_to_end` | **122.9** | 63.19 / 109.19 / 149.45 | **72.7** | 102.14 / 138.61 / 151.61 |
+Windows 上的原生基准使用 release 构建，分别连接本地 SQLite 文件和 Docker 中的 PostgreSQL。在 PostgreSQL 上，128 个并发客户端每秒认领 **17,888** 条运行。另一组 gRPC 测试用 64 并发执行 1,000 条双任务工作流，客户端全部完成用时 **8.68 秒**，从开始到后台投递全部排空共用 **17.13 秒**。
 
-*注：SQLite WAL 运行于本地 SSD 无网络开销；PostgreSQL 17 运行于本地 Docker Desktop 容器（loopback TCP）。`event_ingest_and_fanout` 的 `Ops/s` 为事件/秒，延迟列为每 10 条事件批次耗时。*
+<details>
+<summary>查看状态转换与调度计算微基准</summary>
 
-### 纯内存核心热路径（Criterion）
+![13 项纯内存计算的样本分布和均值的 95% 自助法置信区间](docs/assets/hotpaths-066.svg)
 
-![RulePipeline 与 Schedule 计算耗时基准](docs/assets/bench-hotpath.svg)
+每项包含 100 个 Criterion 样本，耗时不含数据库读写和网络通信。
 
-一键复现基准测试：
+</details>
 
-```bash
-cargo bench -p rustflow-orchestration --bench pipeline_bench -- --quick
-cargo bench -p rustflow-services --bench schedule_bench -- --quick
-cargo run --release -p rustflow-bench -- --iterations 200 --concurrency 8 --format markdown
-```
+[详细结果与适用范围](docs/benchmarks.md) · [原始数据](docs/performance/0.6.6-scale/) · [复现命令](benchmarks/scale/README.md)
 
 ### 工程架构定位对比
 

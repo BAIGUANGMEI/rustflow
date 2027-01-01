@@ -3,6 +3,156 @@
 See [Endurance and recovery verification](soak.md) for the separate timed
 Webhook-to-Worker workload and failure drills.
 
+## v0.6.6 order processing across five services
+
+The January 1, 2027 test submitted the same [five-stage order workload](../benchmarks/workloads.py)
+to five running installations. The 16-client medians for Windmill and rustflow were
+41.36 and 39.32 completed workflows per second. Windmill also had a shorter
+time to confirmed completion at p95, 439 ms compared with 534 ms. On one client,
+the three-trial throughput ranges of the two services overlap. At 16 clients, the ranges for
+Airflow, Prefect and Dagster also overlap. Three trials on a single host
+do not establish a general ranking.
+
+![Throughput and empirical time to confirmation](assets/order-etl-066.svg)
+
+### Trial results
+
+The Flows/s column gives the median across three trials and the range gives the
+smallest and largest rates. Quantiles use the nearest rank over all measured
+workflows at that client count. At one client there are 60 observations per
+engine, so p99 is the maximum. The slowest completions stay in the sample.
+
+<!-- scale:services -->
+
+| Service | Clients | Runs | Flows/s | Range (flows/s) | p50 (ms) | p95 (ms) | p99 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Windmill 1.924.2 | 1 | 60 | 3.33 | 2.99–3.46 | 315.4 | 332.7 | 429.3 |
+| Windmill 1.924.2 | 4 | 228 | 12.63 | 12.38–12.66 | 316.2 | 322.8 | 330.1 |
+| Windmill 1.924.2 | 16 | 720 | 41.36 | 39.82–41.40 | 422.8 | 438.9 | 448.4 |
+| rustflow 0.6.6 | 1 | 60 | 3.19 | 3.16–3.35 | 313.6 | 318.6 | 427.7 |
+| rustflow 0.6.6 | 4 | 228 | 10.89 | 10.88–11.04 | 314.6 | 418.4 | 519.9 |
+| rustflow 0.6.6 | 16 | 720 | 39.32 | 38.69–39.43 | 418.5 | 533.6 | 544.2 |
+| Apache Airflow 3.4.1 | 1 | 60 | 0.66 | 0.65–0.66 | 1,530.3 | 1,641.2 | 1,745.0 |
+| Apache Airflow 3.4.1 | 4 | 228 | 2.27 | 2.26–2.30 | 1,730.3 | 1,886.4 | 2,132.5 |
+| Apache Airflow 3.4.1 | 16 | 720 | 3.90 | 3.78–4.01 | 4,084.2 | 5,053.5 | 5,432.3 |
+| Dagster 1.13.35 | 1 | 60 | 0.72 | 0.70–0.73 | 1,400.4 | 1,510.2 | 1,969.2 |
+| Dagster 1.13.35 | 4 | 228 | 2.51 | 2.50–2.54 | 1,543.4 | 1,725.9 | 2,021.0 |
+| Dagster 1.13.35 | 16 | 720 | 3.84 | 3.81–3.90 | 4,063.1 | 5,392.5 | 5,789.3 |
+| Prefect 3.10.0 | 1 | 60 | 0.55 | 0.53–0.55 | 1,911.1 | 2,232.4 | 2,368.1 |
+| Prefect 3.10.0 | 4 | 228 | 1.89 | 1.87–1.93 | 2,100.8 | 2,503.9 | 2,694.7 |
+| Prefect 3.10.0 | 16 | 720 | 3.83 | 3.78–3.92 | 4,107.4 | 4,964.7 | 5,278.5 |
+
+The [serial Python reference](performance/0.6.6-scale/python.jsonl) processed the same
+1,008 batches at 360.46 batches/s with a median batch time of 2.72 ms.
+It executes the five functions in one interpreter and excludes scheduling,
+storage and transport.
+
+### What was measured
+
+- The host used an AMD Ryzen 9 9950X and Docker 29.10.2 on WSL2 Linux x86-64.
+  Docker could see 32 logical CPUs and about 30 GiB of memory. The five
+  installations ran one after another, with CPUs 0–7 for the engine and its
+  workers, 8–11 for its PostgreSQL 17.12 database and 12–13 for the Python
+  load generator. CPU affinity does not prevent other host activity.
+- Each installation processed 1,008,000 synthetic order records. A workflow
+  generated and parsed 1,000 JSON orders, validated them, converted currencies,
+  aggregated by region and tier, then checked a deterministic report digest.
+  The driver computed the expected digest outside the timed interval.
+  The first task generated the data again inside that interval.
+- The two warm-ups per service are excluded. Each measured run required a
+  distinct run ID and a successful terminal state. The final database check
+  counted exactly 1,010 successful runs and 5,050 successful task records per
+  service including warm-ups. All five installations passed. The three
+  client counts rotated through the first, second and third positions.
+- Each client submitted its next run after observing the previous completion.
+  Each rate divides verified completions by the time from dispatch to the
+  last confirmation in that group. The client slept 100 ms before each
+  status request. The distribution therefore includes polling delay and
+  stair steps. A faster polling loop would also impose a different API load.
+- All five deployments used Python 3.12 for the order logic. rustflow used
+  the released Linux binary and SDK with a process worker. Windmill used
+  a deployed OpenFlow with 16 worker containers. Airflow used LocalExecutor
+  and XCom. Prefect used a server and a served flow. Dagster launched each
+  run through GraphQL with an in-process step executor. The service controls
+  when to spawn processes, how to move intermediate values and how to persist
+  logs and state. These differences contribute to the times.
+- The workload has a short dependency chain with no deliberate retries,
+  external business APIs or cache hits. It does not measure cold startup,
+  a multi-node deployment, or sustained peak capacity. The v0.1.0 single-process
+  and mixed-backend results below used another protocol and are unsuitable
+  for estimating speedup across releases.
+
+[Reproduce the test](../benchmarks/scale/README.md) · [Summary](performance/0.6.6-scale/summary.csv) · [Database checks](performance/0.6.6-scale/verification.txt) ·
+[Per-run data](performance/0.6.6-scale/)
+
+## v0.6.6 native stress tests
+
+The following experiments ran separately on the Windows host using the
+v0.6.6 release profile built by rustc 1.101.0. Each suite used a fresh
+local SQLite WAL file or a fresh PostgreSQL 17.12 database in Docker over
+loopback. Three runs per back end used the same stress profile. Storage
+location and the network hop affect the comparison.
+
+![Wall time for each fixed workload](assets/storage-stress-066.svg)
+
+<!-- scale:native -->
+
+| Workload | Unit | SQLite WAL | PostgreSQL 17 |
+|---|---|---:|---:|
+| Cold scan of 10,000 schedules | ms | 77.04 | 58.29 |
+| Idle scan, p95 of 100 ticks | ms | 0.11 | 2.20 |
+| 1,000 simultaneous due slots | ms | 529.53 | 804.62 |
+| 10,000 claims, 128 clients | runs/s | 6,864.55 | 17,888.04 |
+| 10,000 events | events/s | 10,587.18 | 1,046.13 |
+| 1,000 two-task workflows | flows/s | 228.32 | 115.27 |
+| gRPC latency, p99 | ms | 387.25 | 631.57 |
+| gRPC through delivery drain | ms | 4,725.17 | 17,126.95 |
+| 10,000 events through both queues | ms | 963.37 | 13,055.93 |
+
+Each entry is the median of three trial statistics. For example, gRPC p99
+is the median of three within-trial p99 values. The burst creates one
+run per due deployment among 10,000 schedules and checks for duplicate
+slots on an immediate repeat. Claims use batches of up to 16, 128 async
+claimers and a 16-connection PostgreSQL pool. Publication uses batches
+of ten events. The two-task gRPC workload runs at concurrency 64 with
+1,000 idle deployments and 1,000 unrelated rules. Its drain time is
+cumulative from the same start. The backlog fixture loads two delivery
+lanes for 10,000 events. The broker is in memory. No Python worker
+runs in these storage benchmarks.
+
+[SQLite samples](performance/0.6.6-scale/sqlite.json) · [PostgreSQL samples](performance/0.6.6-scale/postgres.json)
+
+## v0.6.6 in-memory benchmarks
+
+The points in the two panels below show measured time divided by the
+number of iterations in each of 100 samples. Criterion 0.8.2 estimates
+the mean and its 95% bootstrap confidence interval. Each case used a
+three-second warm-up, a five-second measurement target and 100,000
+resamples. Times exclude database I/O, queuing and RPCs. The long-history
+cases start in January 2020 and query a window starting in December 2026.
+
+![In-memory rule and schedule timings](assets/hotpaths-066.svg)
+
+<!-- scale:criterion -->
+
+| Benchmark | Mean (ns) | 95% interval (ns) |
+|---|---:|---:|
+| `pipeline/accept_pending_to_running` | 135.48 | 134.69–136.32 |
+| `pipeline/cache_hit_short_circuit` | 241.23 | 240.52–242.02 |
+| `pipeline/retry_policy_reject` | 356.12 | 355.21–357.17 |
+| `pipeline/parent_cancelled_abort` | 125.51 | 124.96–126.07 |
+| `pipeline/concurrency_gate_exhausted` | 163.93 | 162.95–165.02 |
+| `schedule/cron_utc_20_runs` | 4,872.21 | 4,859.04–4,886.48 |
+| `schedule/cron_asia_shanghai_7_runs` | 3,344.77 | 3,249.02–3,448.28 |
+| `schedule/interval_anchored_20_runs` | 279.26 | 278.41–280.30 |
+| `schedule/rrule_20_runs` | 2,260.53 | 2,199.50–2,332.78 |
+| `schedule/rrule_six_years_20_runs` | 2,437.71 | 2,358.01–2,514.25 |
+| `schedule/rrule_six_years_latest` | 1,811.32 | 1,752.75–1,869.13 |
+| `schedule/rrule_local_six_years_20_runs` | 21,729.39 | 21,673.60–21,793.23 |
+| `schedule/rrule_local_six_years_latest` | 18,472.51 | 18,362.88–18,619.20 |
+
+[Sample times, iteration counts and estimates](performance/0.6.6-scale/criterion.json)
+
 ## v0.6.6 candidate recheck
 
 The [history samples](performance/0.6.6-history.json) repeat the v0.6.0
