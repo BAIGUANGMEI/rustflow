@@ -56,3 +56,19 @@ Alert on increases in `rustflow_event_publish_failures_total`. After a failure,
 `/healthz` reports degraded and `/readyz` returns 503 for 30 seconds on that
 process. This cooldown allows new requests to probe recovery. Use `/livez`
 for process liveness. The diagnostic endpoints do not expose payloads.
+
+## Durable actions since 0.4.1
+
+Upgrade all servers together. The winning rule transaction stores the action
+list and context. A retry uses the original snapshot even after rule edits.
+Keep the database and backups protected because snapshots can contain webhook
+headers. Deployments are resolved at execution. Each action waits for its
+predecessor. Unrelated rules can proceed concurrently. Unfinished leases can be
+reclaimed after 60 seconds. The `rf:action:` run key prefix is reserved.
+
+Deployment creation reuses its stored action identity across attempts. Every
+outbound automation webhook carries that identity in `Idempotency-Key`,
+overriding custom values for this header. The receiver must deduplicate the
+key with its own side effects. Timeouts can occur after a receiver commits.
+Log alerts can repeat. A unique flow run by itself does not make arbitrary
+business effects inside the run idempotent.

@@ -1047,3 +1047,66 @@ async fn redis_publish_failure_is_visible() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn retry_uses_original_action_key_and_keeps_siblings_in_order() {
+    let srv = M3TestServer::start().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let app = Router::new().route(
+        "/receive",
+        post(move |headers: http::HeaderMap| {
+            let tx = tx.clone();
+            let first = first.clone();
+            async move {
+                let key = headers["idempotency-key"].to_str().unwrap().to_owned();
+                tx.send(key).await.unwrap();
+                if first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::OK
+                }
+            }
+        }),
+    );
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let action = json!({"kind":"webhook","url":format!("http://{addr}/receive")});
+    let (status,_) = srv.http_json(Method::POST,"/api/v1/automations",Some(json!({
+        "name":"two-actions","enabled":true,
+        "trigger":{"kind":"reactive","event_name_prefix":"rustflow.webhook.retry-test","threshold":1,"within_ms":10000},
+        "actions":[action,action]
+    }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, saved) = srv
+        .http_json(Method::POST, "/webhooks/retry-test", Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let first = rx.recv().await.unwrap();
+        assert!(first.contains(saved["event"]["id"].as_str().unwrap()));
+        assert_eq!(first, rx.recv().await.unwrap());
+        let next = rx.recv().await.unwrap();
+        assert_ne!(next, first);
+        assert!(next.ends_with(":1"));
+        while srv
+            .storage
+            .events()
+            .queue_depth(rustflow_storage::Lane::Action)
+            .await
+            .unwrap()
+            .pending
+            != 0
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("one retry, then the next action");
+    assert!(rx.try_recv().is_err());
+    srv.shutdown().await;
+    task.abort();
+}
