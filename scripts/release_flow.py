@@ -55,6 +55,28 @@ def main() -> None:
     endpoint = sys.argv[1]
     observed = []
 
+    if version >= (0, 7, 6):
+        from rustflow import CheckpointConflict, DurableExecution
+
+        state = DurableExecution("release-smoke", version="1", api_url=endpoint)
+        calls = []
+
+        def once(n):
+            calls.append(n)
+            return {"fraction": n / 107}
+
+        for _ in range(2):
+            if state.run("step", once, 12) != {"fraction": 12 / 107}:
+                raise SystemExit("durable step result changed")
+        if calls != [12]:
+            raise SystemExit("committed step ran twice")
+        try:
+            state.checkpoints.save("step", None)
+        except CheckpointConflict:
+            pass
+        else:
+            raise SystemExit("unconditional replacement of a committed step")
+
     @flow(name="release-serve", namespace="ci", api_url=endpoint)
     def served(label: str):
         observed.append(label)
