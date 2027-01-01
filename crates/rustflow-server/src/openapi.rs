@@ -478,7 +478,7 @@ fn build_paths(
     let mut map = serde_json::Map::new();
     map.insert(
         "/healthz".to_string(),
-        json!({"get":{"operationId":"getHealthz","tags":["System"],"summary":"Storage and recent event publication status","responses":{"200":json_response("Health snapshot",json!({"type":"object"}))}}}),
+        json!({"get":{"operationId":"getHealthz","tags":["System"],"summary":"Storage and recent event publication status","responses":{"200":json_response("Healthy or degraded",json!({"type":"object"})),"503":json_response("Storage unavailable or probe timed out",json!({"type":"object"}))}}}),
     );
     map.insert(
         "/livez".to_string(),

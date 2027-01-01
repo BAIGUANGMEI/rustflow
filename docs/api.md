@@ -39,9 +39,10 @@ Source of truth: [`crates/rustflow-server/src/http.rs`](../crates/rustflow-serve
 
 | Method & Path | Query | Description |
 | --- | --- | --- |
-| `GET /healthz` | — | Liveness probe returning `{"status":"ok"}` |
-| `GET /readyz` | — | Readiness probe verifying DB connectivity (`200` / `503`) |
-| `GET /metrics` | — | Prometheus text format (`0.0.4`) counters |
+| `GET /livez` | — | Process liveness, independent of storage and brokers. |
+| `GET /healthz` | — | HTTP 200 for ok or degraded delivery, HTTP 503 when the queue snapshot fails or exceeds two seconds. |
+| `GET /readyz` | — | Storage and durable delivery capacity with a two-second budget. HTTP 503 on error, timeout or saturation. |
+| `GET /metrics` | — | Prometheus 0.0.4 counters, histograms and gauges. Concurrent storage collectors each have a two-second budget. |
 | `GET /openapi.json` | — | OpenAPI 3.1.0 specification document |
 | `GET /api/v1/stats` | — | `storage_backend`, `messaging_broker`, and atomic counter snapshot |
 | `GET /api/v1/overview` | — | `work_pool_count`, `online_worker_count` and `enabled_automation_count` count the entire database, including paused pools. `work_pools` previews the first five pools ordered by name with per-pool `workers` (all statuses), `online` and `draining` counts. |
@@ -116,6 +117,19 @@ The server validates the original parameters against the current schema and
 rejects paused deployments, changed routing, and collisions that would cancel
 work. It leaves the source run unchanged. See the
 [recovery procedure](durable-execution.md#resume-a-deployment) before re-entry.
+
+### Probe behavior
+
+Use `/livez` to restart an unresponsive process and `/readyz` to drain traffic.
+Set the caller timeout above two seconds. Since v0.10.2, `/healthz` returns HTTP 503
+if delivery storage cannot be read. A disconnected broker or recent publish
+failure can still yield HTTP 200 with `status=degraded` while durable buffering
+remains available. Inspect dead letters and backlog before restarting a server.
+
+A scrape continues to return HTTP 200 with process metrics during database
+outages. Alert on `rustflow_collector_up{collector=~"delivery|waits"} == 0`.
+The server omits unavailable gauges to avoid showing a false zero. The operator
+wait summary also returns HTTP 503 if its two-second budget expires.
 
 ### Durable waits
 

@@ -246,9 +246,9 @@ pub(crate) async fn cancel(
 }
 
 pub(crate) async fn summary(State(state): State<HttpState>) -> Response {
-    match state.coordinator.storage().waits().wait_summary().await {
-        Ok(snapshot) => ([("cache-control", "no-store")], Json(snapshot)).into_response(),
-        Err(_) => (
+    match crate::http::probe(state.coordinator.storage().waits().wait_summary()).await {
+        Some(snapshot) => ([("cache-control", "no-store")], Json(snapshot)).into_response(),
+        None => (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({"error":"wait summary unavailable"})),
         )

@@ -432,6 +432,16 @@ async fn openapi_json() -> impl IntoResponse {
     )
 }
 
+/// Stay within the Helm probe timeout even when the pool or database stalls.
+pub(crate) async fn probe<T>(
+    query: impl std::future::Future<Output = rustflow_core::Result<T>>,
+) -> Option<T> {
+    tokio::time::timeout(std::time::Duration::from_secs(2), query)
+        .await
+        .ok()?
+        .ok()
+}
+
 async fn depths(
     state: &HttpState,
 ) -> rustflow_core::Result<std::collections::BTreeMap<&'static str, rustflow_storage::QueueDepth>> {
@@ -508,7 +518,19 @@ async fn replay_delivery(
 async fn prometheus_metrics(State(state): State<HttpState>) -> impl IntoResponse {
     use std::fmt::Write;
     let mut out = state.metrics.render_prometheus();
-    if let Ok(summary) = state.coordinator.storage().waits().wait_summary().await {
+    let (waits, delivery) = tokio::join!(
+        probe(state.coordinator.storage().waits().wait_summary()),
+        probe(depths(&state))
+    );
+    out.push_str("# TYPE rustflow_collector_up gauge\n");
+    for (name, ok) in [("waits", waits.is_some()), ("delivery", delivery.is_some())] {
+        let _ = writeln!(
+            out,
+            "rustflow_collector_up{{collector=\"{name}\"}} {}",
+            u8::from(ok)
+        );
+    }
+    if let Some(summary) = waits {
         out.push_str("# TYPE rustflow_wait_pending gauge\n");
         for (kind, count) in [
             ("timer", summary.timers),
@@ -544,7 +566,7 @@ async fn prometheus_metrics(State(state): State<HttpState>) -> impl IntoResponse
             let _ = writeln!(out, "rustflow_db_pool_{label} {value}");
         }
     }
-    if let Ok(queues) = depths(&state).await {
+    if let Some(queues) = delivery {
         out.push_str("# TYPE rustflow_delivery_pending gauge\n# TYPE rustflow_delivery_oldest_age_seconds gauge\n# TYPE rustflow_dead_letters gauge\n");
         for (lane, depth) in queues {
             let _ = writeln!(
@@ -595,16 +617,22 @@ async fn get_overview(State(state): State<HttpState>) -> Response {
 async fn healthz(State(state): State<HttpState>) -> impl IntoResponse {
     let failed = state.metrics.recently_failed();
     let connecting = state.broker.connecting();
-    let Ok(queues) = depths(&state).await else {
-        return Json(json!({"status":"unavailable","storage_ok":false}));
+    let Some(queues) = probe(depths(&state)).await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status":"unavailable","storage_ok":false})),
+        );
     };
     let stalled = queues
         .values()
         .any(|d| d.dead > 0 || d.oldest_age_ms >= 60_000);
-    Json(json!({
-        "status":if failed || stalled || connecting {"degraded"}else{"ok"},
-        "storage_ok":true, "broker_connecting":connecting,"recent_publish_failure":failed,"queues":queues
-    }))
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status":if failed || stalled || connecting {"degraded"}else{"ok"},
+            "storage_ok":true, "broker_connecting":connecting,"recent_publish_failure":failed,"queues":queues
+        })),
+    )
 }
 
 async fn livez() -> impl IntoResponse {
@@ -631,25 +659,16 @@ fn unavailable() -> Response {
 }
 
 async fn readyz(State(state): State<HttpState>) -> Response {
-    if !can_buffer(&state).await {
+    let ready = probe(async {
+        state.coordinator.storage().health_check().await?;
+        Ok(can_buffer(&state).await)
+    })
+    .await;
+    if ready != Some(true) {
         return unavailable();
     }
-    let coord = state.coordinator;
-    match coord.storage().health_check().await {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({
-                "status": "ready",
-                "backend": coord.storage().backend_name(),
-            })),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "status": "unavailable", "error": err.to_string() })),
-        )
-            .into_response(),
-    }
+    Json(json!({"status":"ready","backend":state.coordinator.storage().backend_name()}))
+        .into_response()
 }
 
 async fn list_flows(State(state): State<HttpState>, Query(q): Query<PaginationQuery>) -> Response {
