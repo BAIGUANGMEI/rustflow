@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.9.6] - 2027-01-01
+
+### Approval recovery and DAG snapshots
+- Export logical DAG snapshots with `to_mermaid()`, discover the wait API in OpenAPI, and verify concurrent approval across two API replicas with a shared PostgreSQL database. Release smoke tests now check waits and signal replay.
+
 ## [0.9.5] - 2027-01-01
 
 ### Wait cancellation and late signals
