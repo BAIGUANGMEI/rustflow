@@ -88,3 +88,34 @@ to `POST /api/v1/waits/{execution}/{key}/decision`. Prompt and comment each
 allow up to 4096 UTF-8 bytes. The service records the authenticated actor and
 decision time. The first accepted outcome is immutable. The signal endpoint
 cannot resolve an approval.
+
+## Release worker capacity
+
+Set `DurableExecution(execution_id, version="v1", suspend_on_wait=True)`
+or `Waits(execution_id, version="v1", suspend=True)` in a root deployment.
+Pass a string `execution_id` in the deployment parameters. Call waiting
+helpers from the flow body, between durable steps. Keep them outside tasks,
+`state.run` calls and child flows.
+
+```python
+@flow
+def suspended(execution_id: str):
+    state = DurableExecution(execution_id, version="v1", suspend_on_wait=True)
+    value = state.run("first", first)
+    signal = state.waits.wait_signal("ready", timeout=3600)
+    return state.run("next", advance, value, signal)
+```
+
+When a wait is still pending, the flow unwinds, drains submitted tasks and
+records a paused state. Python cleanup handlers can run. The worker is then
+free for other runs. A background server checks readiness every second and
+reschedules the same run with a version check. A signal that arrives between
+registration and suspension is still visible. Paused deployments and
+deployments with changed routing stay parked until the original route is
+active again. A cancelled run cannot be requeued by a late signal.
+
+The next worker starts the function from the top. Protect external effects
+with durable steps and idempotency. Reuse compatible code and stable keys.
+A timeout or rejection also wakes the flow so its exception handler can run.
+Local functions can use the default polling mode without a deployment. For
+suspension, upgrade every API and background server as well as the worker SDK.

@@ -388,7 +388,11 @@ impl NativeFlowSession {
         let st = StateType::from_str(&state_type).map_err(to_py_err)?;
         let mut target = RunState::new(st);
         if let Some(msg) = message {
-            target = target.with_message(msg);
+            if st == StateType::Paused {
+                target = target.with_details(serde_json::json!({"rustflow_wait": msg}));
+            } else {
+                target = target.with_message(msg);
+            }
         }
 
         let signal_task = self
@@ -420,6 +424,26 @@ impl NativeFlowSession {
         let accepted = py
             .detach(move || {
                 rt.block_on(async move {
+                    if target.state_type == StateType::Paused {
+                        // Never retry a suspension against another assignment's
+                        // version. An ambiguous response can already be followed
+                        // by a new worker claiming the same run.
+                        if let Some(handle) = signal_task {
+                            handle.abort();
+                        }
+                        let flushed = if let Some(batcher) = log_batcher {
+                            batcher.flush_and_close().await?
+                        } else {
+                            0
+                        };
+                        let (decision, _) = client.propose_flow_run_state(
+                            flow_run_id, known_version, target, None
+                        ).await?;
+                        return match decision {
+                            TransitionDecision::Accept { state } if state.state_type == StateType::Paused => Ok(flushed),
+                            _ => Err(rustflow_core::RustflowError::Conflict("wait suspension was not accepted".into())),
+                        };
+                    }
                     for attempt in 0..3 {
                         let latest_state = match client.get_flow_run(flow_run_id).await {
                             Ok(run) => {

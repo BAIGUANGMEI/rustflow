@@ -9,9 +9,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from .checkpoints import _identifier, _validate_json
-from .context import _current_flow
+from .context import _current_flow, get_task_context
 from .exceptions import FlowCancelledError, RustflowError
 from .variables import _request_json, _resolve_endpoint
+
+
+class _SuspendFlow(BaseException):
+    """Internal flow control caught only by the root flow wrapper."""
+
+    def __init__(self, key: str):
+        self.key = key
 
 
 class WaitConflict(RustflowError):
@@ -60,7 +67,11 @@ class Waits:
     """Wait records shared by all attempts of a versioned logical execution."""
 
     def __init__(self, execution_id: str, *, version: str, api_url: str | None = None,
-                 api_key: str | None = None, workspace: str | None = None):
+                 api_key: str | None = None, workspace: str | None = None,
+                 suspend: bool = False):
+        if type(suspend) is not bool:
+            raise TypeError("suspend must be a boolean")
+        self._suspend = suspend
         self.execution_id = _identifier(execution_id)
         self.version = _identifier(version)
         self._url, self._token, self._workspace = _resolve_endpoint(api_url, api_key, workspace)
@@ -91,9 +102,18 @@ class Waits:
         return self._request("PUT", key, {"kind": "timer", "version": self.version,
                                           "timeout_ms": _milliseconds(seconds)})
 
+    def _before_wait(self, key: str) -> None:
+        _check_cancelled()
+        if self._suspend:
+            ctx = _current_flow.get()
+            if (ctx is None or ctx.attached_execution != self.execution_id
+                    or ctx.api_url.rstrip("/") != self._url.rstrip("/") or get_task_context() is not None):
+                raise RustflowError("suspension requires a deployed root flow with matching execution_id")
+            raise _SuspendFlow(key)
+
     def _wait(self, key: str, record: Wait) -> Wait:
         while record.status == "waiting":
-            _check_cancelled()
+            self._before_wait(key)
             time.sleep(_delay(record))
             record = self.get(key)
         _check_cancelled()
@@ -101,7 +121,7 @@ class Waits:
 
     async def _wait_async(self, key: str, record: Wait) -> Wait:
         while record.status == "waiting":
-            _check_cancelled()
+            self._before_wait(key)
             await asyncio.sleep(_delay(record))
             record = await asyncio.to_thread(self.get, key)
         _check_cancelled()

@@ -40,6 +40,7 @@ from .context import (
     _pending_task_meta,
 )
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
+from .waits import _SuspendFlow
 from .pull import _validate_deployment_step
 from .results import LocalResultStore, ResultStore, default_result_store
 from .runner import (
@@ -742,6 +743,10 @@ def _bind_started_session(
         result_store=resolved_store,
         executor=executor,
     )
+    if parent_flow is None and start_kwargs["attach_flow_run_id"]:
+        params = json.loads(start_kwargs["parameters_json"] or "{}")
+        if isinstance(params, dict):
+            flow_ctx.attached_execution = params.get("execution_id")
     ctx_token = _current_flow.set(flow_ctx)
     # Clear override while executing the flow body so nested subflows create their own child runs.
     override_token = _attach_flow_override.set(None)
@@ -848,6 +853,9 @@ def flow(
                             raise
                     if session.is_cancelled():
                         raise FlowCancelledError("flow run was cancelled")
+                except _SuspendFlow as wait:
+                    await _native_step(session.finish, "paused", wait.key)
+                    return None
                 except BaseException as exc:
                     cancelled = isinstance(exc, (FlowCancelledError, asyncio.CancelledError))
                     state = "cancelled" if cancelled or session.is_cancelled() else "failed"
@@ -881,6 +889,9 @@ def flow(
                             result = fn(*call.args, **call.kwargs)
                         finally:
                             flow_ctx._shutdown_executor()
+                except _SuspendFlow as wait:
+                    session.finish("paused", wait.key)
+                    return None
                 except FlowCancelledError as exc:
                     try:
                         session.finish("cancelled", str(exc))

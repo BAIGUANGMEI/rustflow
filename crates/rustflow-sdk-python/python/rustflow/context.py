@@ -52,6 +52,7 @@ class FlowRunContext:
     workspace: Optional[str] = None
     result_store: Any = None
     executor: Optional[ThreadPoolExecutor] = None
+    attached_execution: Optional[str] = None
     _pending_submissions: int = field(default=0, init=False, repr=False, compare=False)
     _drained: Condition = field(default_factory=Condition, init=False, repr=False, compare=False)
 

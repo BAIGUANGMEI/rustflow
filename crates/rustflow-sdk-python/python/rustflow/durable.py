@@ -44,12 +44,13 @@ class DurableExecution:
     """
 
     def __init__(self, execution_id: str, *, version: str, api_url: str | None = None,
-                 api_key: str | None = None, workspace: str | None = None):
+                 api_key: str | None = None, workspace: str | None = None,
+                 suspend_on_wait: bool = False):
         self.version = _identifier(version)
         self.checkpoints = Checkpoints(execution_id, api_url=api_url,
                                        api_key=api_key, workspace=workspace)
         self.waits = Waits(execution_id, version=version, api_url=api_url,
-                           api_key=api_key, workspace=workspace)
+                           api_key=api_key, workspace=workspace, suspend=suspend_on_wait)
 
     def _read(self, step: str) -> Checkpoint | None:
         record = self.checkpoints.load(step)
