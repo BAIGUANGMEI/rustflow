@@ -67,6 +67,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_automation_dedup_and_saturated_queue_claiming(backend.clone()).await;
     conformance_atomic_reactive_trigger_and_event_dedup(backend.clone()).await;
     conformance_overview(backend.as_ref()).await;
+    waits::wake_pages(backend.as_ref()).await;
     concurrent_idempotent_inserts(backend.clone(), backend).await;
 }
 

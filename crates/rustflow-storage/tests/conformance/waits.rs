@@ -118,3 +118,77 @@ async fn signals(db: Arc<dyn StorageBackend>) {
     }
     assert_eq!(successes, 1);
 }
+
+pub(super) async fn wake_pages(db: &dyn StorageBackend) {
+    let flow = db
+        .flows()
+        .upsert_flow(UpsertFlow::new("wake", "pages"))
+        .await
+        .unwrap();
+    let pool = db
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("wake-pages", "process"))
+        .await
+        .unwrap();
+    let mut expected = Vec::new();
+    for paused in [false, true] {
+        let dep = db
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                work_pool_id: Some(pool.id),
+                paused,
+                ..UpsertDeployment::new(flow.id, format!("gate-{paused}"))
+            })
+            .await
+            .unwrap();
+        for i in 0..6 {
+            let mut state = RunState::new(StateType::Paused);
+            state.details = json!({"rustflow_wait": if i==5 {"delay"} else {"now"}});
+            let mut cmd = CreateFlowRun::new(flow.id, format!("gate-{paused}-{i}"), state);
+            cmd.parameters = json!({"execution_id":"clock"});
+            cmd.work_pool_id = Some(pool.id);
+            cmd.deployment_id = Some(dep.id);
+            let run = db.flow_runs().create_flow_run(cmd).await.unwrap();
+            if !paused && i != 5 {
+                expected.push((run.id, run.version));
+            }
+        }
+    }
+    expected.sort_unstable();
+    let waits = db.waits();
+    assert_eq!(waits.ready_wait_runs().await.unwrap(), expected);
+    assert!(waits.ready_wait_runs_after(None, 0).await.is_err());
+    assert!(waits.ready_wait_runs_after(None, 513).await.is_err());
+    let mut after = None;
+    // Leave the entire first page paused, as if every transition failed.
+    for chunk in expected.chunks(2) {
+        let page = waits.ready_wait_runs_after(after, 2).await.unwrap();
+        assert_eq!(page, chunk);
+        after = page.last().map(|r| r.0);
+    }
+    assert!(
+        waits
+            .ready_wait_runs_after(after, 2)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let (id, version) = expected.remove(0);
+    let apply = |state| ApplyFlowRunState {
+        flow_run_id: id,
+        expected_version: version,
+        state,
+        reason: None,
+    };
+    db.flow_runs()
+        .apply_flow_run_state(apply(RunState::cancelled()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        db.flow_runs()
+            .apply_flow_run_state(apply(RunState::scheduled(None)))
+            .await,
+        Err(RustflowError::VersionMismatch { .. })
+    ));
+    assert_eq!(waits.ready_wait_runs().await.unwrap(), expected);
+}

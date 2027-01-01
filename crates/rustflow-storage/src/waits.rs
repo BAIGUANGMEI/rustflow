@@ -1,6 +1,6 @@
 //! Database time anchors each wait. Re-entry never resets a deadline.
 use async_trait::async_trait;
-use rustflow_core::{Result, RustflowError};
+use rustflow_core::{FlowRunId, Result, RustflowError};
 use serde::{Deserialize, Serialize};
 
 use crate::{PostgresStorage, SqliteStorage, checkpoints::validate_key};
@@ -142,7 +142,15 @@ pub trait WaitRepo: Send + Sync {
         after: Option<(&str, &str)>,
         limit: u32,
     ) -> Result<Vec<WaitInfo>>;
-    async fn ready_wait_runs(&self) -> Result<Vec<(rustflow_core::FlowRunId, i64)>>;
+    async fn ready_wait_runs(&self) -> Result<Vec<(FlowRunId, i64)>> {
+        self.ready_wait_runs_after(None, 128).await
+    }
+    /// Return a bounded page in UUID order, strictly after the last attempted run.
+    async fn ready_wait_runs_after(
+        &self,
+        after: Option<FlowRunId>,
+        limit: u32,
+    ) -> Result<Vec<(FlowRunId, i64)>>;
     async fn register_wait(
         &self,
         execution: &str,
@@ -169,7 +177,7 @@ fn codec_error(err: serde_json::Error) -> RustflowError {
 }
 
 macro_rules! waits {
-    ($backend:ty, $read:ident, $write:ident, $clock:literal, $execution:literal, $key:literal) => {
+    ($backend:ty, $read:ident, $write:ident, $clock:literal, $execution:literal, $key:literal, $bind:expr) => {
         #[async_trait]
         impl WaitRepo for $backend {
             async fn pending_waits(&self, kind: Option<WaitKind>, after: Option<(&str,&str)>, limit: u32) -> Result<Vec<WaitInfo>> {
@@ -198,7 +206,10 @@ macro_rules! waits {
                     WaitInfo { execution_id,key,kind,created_ms,deadline_ms }).collect())
             }
 
-            async fn ready_wait_runs(&self) -> Result<Vec<(rustflow_core::FlowRunId, i64)>> {
+            async fn ready_wait_runs_after(&self, after: Option<FlowRunId>, limit: u32) -> Result<Vec<(FlowRunId, i64)>> {
+                if !(1..=512).contains(&limit) {
+                    return Err(RustflowError::InvalidInput("wake page limit must be 1..=512".into()));
+                }
                 // Join only paused, still-routable deployments. A matching
                 // version is required again when scheduling the run.
                 let rows: Vec<(String, i64)> = sqlx::query_as(concat!(
@@ -211,8 +222,8 @@ macro_rules! waits {
                     " AND w.wait_key=", $key,
                     " WHERE f.state_type='paused' AND f.parent_task_run_id IS NULL
                       AND (w.outcome_json IS NOT NULL OR w.deadline_ms<=", $clock,
-                    ") ORDER BY f.created_at,f.id LIMIT 128"
-                )).fetch_all(self.$read()).await.map_err(db_error)?;
+                    ") AND (f.id > $1 OR $1 IS NULL) ORDER BY f.id LIMIT $2"
+                )).bind(after.map($bind)).bind(i64::from(limit)).fetch_all(self.$read()).await.map_err(db_error)?;
                 rows.into_iter().map(|(id, version)| {
                     let id = id.parse().map_err(|_| RustflowError::Serialization("invalid paused flow ID".into()))?;
                     Ok((id, version))
@@ -292,7 +303,8 @@ waits!(
     pool,
     "CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT)",
     "(f.parameters->>'execution_id')",
-    "(f.state_details->>'rustflow_wait')"
+    "(f.state_details->>'rustflow_wait')",
+    FlowRunId::into_uuid
 );
 waits!(
     SqliteStorage,
@@ -300,5 +312,6 @@ waits!(
     write_pool,
     "CAST(unixepoch('subsec') * 1000 AS INTEGER)",
     "json_extract(f.parameters_json, '$.execution_id')",
-    "json_extract(f.state_details_json, '$.rustflow_wait')"
+    "json_extract(f.state_details_json, '$.rustflow_wait')",
+    |id: FlowRunId| id.to_string()
 );
