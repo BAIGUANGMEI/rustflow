@@ -415,6 +415,7 @@ export interface AuthConfig {
 export type RouteId =
   | 'overview'
   | 'runs'
+  | 'waits'
   | 'artifacts'
   | 'logs'
   | 'events'

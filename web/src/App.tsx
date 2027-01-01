@@ -14,6 +14,7 @@ import { OverviewView } from './views/OverviewView';
 const RunDrawer = lazy(() => import('./components/RunDrawer').then((m) => ({ default: m.RunDrawer })));
 const views = {
   overview: OverviewView,
+  waits: lazy(() => import('./views/WaitsView').then((m) => ({ default: m.WaitsView }))),
   runs: lazy(() => import('./views/FlowRunsView').then((m) => ({ default: m.FlowRunsView }))),
   artifacts: lazy(() => import('./views/ArtifactsView').then((m) => ({ default: m.ArtifactsView }))),
   logs: lazy(() => import('./views/GlobalLogsView').then((m) => ({ default: m.GlobalLogsView }))),

@@ -40,6 +40,7 @@ export interface RunsNavPreset {
 const VALID_ROUTES = new Set<RouteId>([
   'overview',
   'runs',
+  'waits',
   'artifacts',
   'logs',
   'events',
