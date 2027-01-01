@@ -101,3 +101,27 @@ Rule changes can affect the result. Do not put credentials into a replay reason.
 Monitor rustflow_delivery_pending, rustflow_delivery_oldest_age_seconds and
 rustflow_dead_letters by queue. Health degrades after 60 seconds of outstanding
 work, while any dead letters remain, or for 30 seconds after a publish failure.
+
+## Release verification since 0.4.3
+
+A server can start while the configured remote broker is unreachable. It
+reports degraded health and retries the original broker. An invalid Redis URL
+or unavailable build feature remains a configuration error. Start a background
+instance as well if using API-only roles.
+
+Run the same drill as CI with Docker, Python 3.11+ and local copies of
+postgres:17-alpine, redis:7-alpine and nats:2-alpine.
+
+    cargo build --locked -p rustflow-cli --features rustflow-messaging/nats
+    python scripts/test_delivery_recovery.py target/debug/rustflow
+
+Use target/debug/rustflow.exe on Windows. The harness creates private containers,
+binds ephemeral loopback ports, starts its own servers and removes them on exit.
+It simulates a Redis write refusal, database rollback, live-stream trimming,
+a cold start during broker downtime, lost acknowledgements, process termination,
+a database restart, concurrent retries on two replicas and a JetStream pause.
+The lost-ack case waits for the original 60-second leases to expire.
+The assertions compare ten distinct accepted business keys against their own
+deployment run keys. They check creation, queue recovery and broker delivery.
+Worker execution, downstream business effects, failover to another database
+host, throughput and long-duration availability need separate qualification.

@@ -147,8 +147,8 @@ def exercise(binary, stack):
                      "(SELECT 1 FROM flow_runs f WHERE f.idempotency_key LIKE "
                      "'rf:action:%:' || e.id::text || ':0')") == 0
 
-    def drained():
-        eventually("all durable work drained", lambda: count("delivery_jobs") == 0, 35)
+    def drained(timeout=35):
+        eventually("all durable work drained", lambda: count("delivery_jobs") == 0, timeout)
 
     eventually("PostgreSQL ready", db_ready)
     first, host = start()
@@ -237,11 +237,11 @@ def exercise(binary, stack):
     if current_database != database:
         print("PostgreSQL test port remapped after restart", flush=True)
     env.update(RUSTFLOW_STORAGE__URL=f"postgres://postgres:{password}@{current_database}/postgres")
-    # Advance only the expired-lease deadline in this private test database.
-    sql("UPDATE delivery_jobs SET ready_ms=0 WHERE lease IS NOT NULL")
+    # Both replicas must respect the stored lease and recover without operator intervention.
     a, ha = start()
     b, hb = start()
-    drained()
+    drained(timeout=90)
+    print("PASS expired claims recovered without editing their deadlines", flush=True)
     check_runs(7)
     assert redis_cmd("XRANGE", "fault:stream", "-", "+").count(lost) >= 2
     with ThreadPoolExecutor(max_workers=8) as threads:
