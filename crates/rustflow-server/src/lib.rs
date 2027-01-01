@@ -255,6 +255,7 @@ pub fn build_router(state: ServerState) -> Router {
 /// Builds the multiplexed Axum + Tonic router wired to `shutdown` so long-lived
 /// SSE and gRPC streams terminate promptly on graceful shutdown.
 pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToken) -> Router {
+    let request_metrics = state.metrics.clone();
     let coordinator = state.coordinator();
     let auth = ApiAuth::new(state.api_keys.clone())
         .with_scoped_keys(state.scoped_keys.clone())
@@ -299,7 +300,32 @@ pub fn build_router_with_shutdown(state: ServerState, shutdown: CancellationToke
         axum::middleware::from_fn_with_state(auth, auth::grpc_auth_middleware),
     );
 
-    http_router.merge(grpc_router)
+    http_router
+        .merge(grpc_router)
+        .layer(axum::middleware::from_fn_with_state(
+            request_metrics,
+            measure_request,
+        ))
+}
+
+async fn measure_request(
+    axum::extract::State(metrics): axum::extract::State<Arc<MetricsRegistry>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let grpc = request
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"application/grpc"));
+    let histogram = if grpc {
+        &metrics.grpc_latency
+    } else {
+        &metrics.http_latency
+    };
+    let start = std::time::Instant::now();
+    let response = next.run(request).await;
+    histogram.observe(start.elapsed());
+    response
 }
 
 fn spawn_background_services(

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 /// Process-local atomic counters surfaced at `GET /metrics` and `GET /api/v1/stats`.
 #[derive(Debug, Default)]
 pub struct MetricsRegistry {
+    pub(crate) http_latency: RequestLatency,
+    pub(crate) grpc_latency: RequestLatency,
     flow_runs_created: AtomicU64,
     flow_runs_completed: AtomicU64,
     flow_runs_failed: AtomicU64,
@@ -202,6 +204,71 @@ impl MetricsRegistry {
             self.webhook_requests.load(Ordering::Relaxed),
         );
 
+        self.http_latency
+            .render(&mut out, "rustflow_http_response_seconds");
+        self.grpc_latency
+            .render(&mut out, "rustflow_grpc_response_seconds");
         out
+    }
+}
+
+const BOUNDS_US: [u64; 13] = [
+    1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2500000, 5000000,
+    10000000,
+];
+
+#[derive(Debug, Default)]
+pub(crate) struct RequestLatency {
+    // Increment exactly one counter per observation. Cumulate only at scrape time.
+    bins: [AtomicU64; BOUNDS_US.len() + 1],
+    sum_us: AtomicU64,
+}
+
+impl RequestLatency {
+    pub(crate) fn observe(&self, elapsed: std::time::Duration) {
+        let us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        let i = BOUNDS_US.partition_point(|bound| *bound < us);
+        self.sum_us.fetch_add(us, Ordering::Relaxed);
+        self.bins[i].fetch_add(1, Ordering::Relaxed);
+    }
+    fn render(&self, out: &mut String, name: &str) {
+        use std::fmt::Write;
+        let _ = writeln!(
+            out,
+            "# HELP {name} Request seconds until response headers.\n# TYPE {name} histogram"
+        );
+        let mut count = 0;
+        for (i, bin) in self.bins.iter().enumerate() {
+            count += bin.load(Ordering::Relaxed);
+            let bound = BOUNDS_US
+                .get(i)
+                .map_or_else(|| "+Inf".into(), |x| (*x as f64 / 1e6).to_string());
+            let _ = writeln!(out, "{name}_bucket{{le=\"{bound}\"}} {count}");
+        }
+        let sum = self.sum_us.load(Ordering::Relaxed) as f64 / 1e6;
+        let _ = writeln!(out, "{name}_sum {sum}\n{name}_count {count}");
+    }
+}
+
+#[cfg(test)]
+mod latency_tests {
+    use super::*;
+    #[test]
+    fn cumulative_buckets_include_the_boundary_and_overflow() {
+        let reg = MetricsRegistry::new();
+        for us in [1000, 1001, 11_000_000] {
+            reg.grpc_latency
+                .observe(std::time::Duration::from_micros(us));
+        }
+        let text = reg.render_prometheus();
+        for line in [
+            "bucket{le=\"0.001\"} 1",
+            "bucket{le=\"0.0025\"} 2",
+            "bucket{le=\"+Inf\"} 3",
+            "count 3",
+        ] {
+            assert!(text.contains(&format!("rustflow_grpc_response_seconds_{line}\n")));
+        }
+        assert!(text.contains("rustflow_http_response_seconds_count 0\n"));
     }
 }
