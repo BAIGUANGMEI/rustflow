@@ -1086,6 +1086,7 @@ async fn run() -> Result<()> {
                     .with_allow_unauthenticated_webhooks(cfg.server.allow_unauthenticated_webhooks)
                     .with_allow_private_webhooks(cfg.server.allow_private_webhooks)
                     .with_scheduler_config(sched_cfg)
+                    .with_scheduler_sharding(cfg.scheduler.sharding)
                     .with_reaper_config(reaper_cfg)
                     .with_graceful_shutdown_timeout(std::time::Duration::from_secs(
                         cfg.server.graceful_shutdown_secs.max(1),

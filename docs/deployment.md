@@ -1,5 +1,28 @@
 # Deployment Guide
 
+## PostgreSQL scheduler replicas
+
+For two or more background or all-in-one replicas using the same PostgreSQL
+database, set `sharding = true` under `[scheduler]` on **all** of them
+(or set `RUSTFLOW_SCHEDULER__SHARDING=true`). Use the same timing settings.
+SQLite and API-only replicas do not participate. The default is off.
+
+PostgreSQL migration 20 stores ephemeral membership. Each tick renews the
+local member using database time. The lease spans three poll intervals,
+clamped to 3 seconds through 24 hours. Replicas rank active members by ID
+and split deployment evaluation by UUID modulo the member count. Discovery
+queries are still shared across the whole deployment set. Membership
+changes rebuild the affected timing caches, including unchanged deployments
+that were previously owned elsewhere.
+
+Allow for lease expiry plus polling and scan time after failure. Keep the
+catch-up window longer than this interval if the business requires missed
+slots to run. Slow ticks or membership changes can cause overlapping
+evaluations, so the persistent schedule keys remain essential. Sharding
+does not grant exclusive execution of arbitrary external side effects.
+Run `python scripts/test_scheduler_failover.py target/debug/rustflow` with
+a cached postgres:17-alpine image to exercise a crash, takeover and rejoin.
+
 ## 1. Single-Binary Local Mode (SQLite WAL)
 
 ```bash

@@ -73,6 +73,8 @@ channel_capacity = 4096
 # stream_name = "RUSTFLOW_EVENTS"
 
 [scheduler]
+# Enable on every PostgreSQL scheduler replica to share deployment evaluation.
+sharding = false
 poll_interval_secs = 5
 lookahead_secs = 60
 max_runs_per_deployment = 10

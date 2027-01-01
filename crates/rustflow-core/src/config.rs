@@ -31,6 +31,8 @@ pub struct RustflowConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SchedulerSettings {
+    /// Opt in to membership-based PostgreSQL scheduling across replicas.
+    pub sharding: bool,
     pub poll_interval_secs: u64,
     pub lookahead_secs: u64,
     pub max_runs_per_deployment: usize,
@@ -41,6 +43,7 @@ pub struct SchedulerSettings {
 impl Default for SchedulerSettings {
     fn default() -> Self {
         Self {
+            sharding: false,
             poll_interval_secs: 5,
             lookahead_secs: 60,
             max_runs_per_deployment: 10,

@@ -94,6 +94,7 @@ pub struct SchedulerTickSummary {
 /// A new service or a backwards clock rebuilds the index from durable data.
 #[derive(Default)]
 struct ScheduleCursor {
+    partition: Option<(usize, usize)>,
     revision: Option<i64>,
     last_tick: Option<DateTime<Utc>>,
     deadlines: BTreeSet<(DateTime<Utc>, DeploymentId)>,
@@ -153,6 +154,7 @@ fn evaluation_width(maximum: u32) -> usize {
 pub struct SchedulerService {
     storage: Arc<dyn StorageBackend>,
     config: SchedulerConfig,
+    member: Option<rustflow_storage::traits::SchedulerMember>,
     cursor: Arc<tokio::sync::Mutex<ScheduleCursor>>,
     catchup_progress: Arc<tokio::sync::Mutex<HashMap<DeploymentId, CatchUpProgress>>>,
     work_notifier: Option<WorkAvailableCallback>,
@@ -175,11 +177,18 @@ impl SchedulerService {
         Self {
             storage,
             config,
+            member: None,
             cursor: Arc::default(),
             catchup_progress: Arc::default(),
             work_notifier: None,
             cancel_notifier: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_sharding(mut self, enabled: bool) -> Self {
+        self.member = enabled.then(rustflow_storage::traits::SchedulerMember::default);
+        self
     }
 
     #[must_use]
@@ -647,10 +656,34 @@ impl SchedulerService {
     /// only at the end also makes cancellation safe.
     pub async fn tick(&self, now: DateTime<Utc>) -> Result<SchedulerTickSummary> {
         let mut cursor = self.cursor.lock().await;
+        let partition = if let Some(member) = self.member {
+            let ttl = self
+                .config
+                .poll_interval
+                .as_secs()
+                .saturating_mul(3)
+                .clamp(3, 86400);
+            self.storage.scheduler_partition(member, ttl as i64).await?
+        } else {
+            (0, 1)
+        };
+        let (rank, total) = partition;
+        if rank >= total {
+            return Err(rustflow_core::RustflowError::Internal(
+                "invalid scheduler membership".into(),
+            ));
+        }
+        let owns = |id: &DeploymentId| id.into_uuid().as_u128() % total as u128 == rank as u128;
         let repo = self.storage.deployments();
         let revision = repo.scheduler_revision().await?;
-        let due = repo.due_deployments(now).await?;
-        let incremental = matches!((cursor.revision,revision),(Some(old),Some(new)) if old<=new)
+        let mut due = repo.due_deployments(now).await?;
+        if let Some(ids) = &mut due
+            && total > 1
+        {
+            ids.retain(owns);
+        }
+        let incremental = cursor.partition == Some(partition)
+            && matches!((cursor.revision,revision),(Some(old),Some(new)) if old<=new)
             && cursor.last_tick.is_some_and(|t| t <= now)
             && due.is_some();
         let mut wake: Vec<_> = cursor
@@ -662,7 +695,7 @@ impl SchedulerService {
         if let Some(ids) = &due {
             wake.extend(ids);
         }
-        let deployments = if incremental {
+        let mut deployments = if incremental {
             if wake.is_empty() && cursor.revision == revision {
                 cursor.last_tick = Some(now);
                 return Ok(SchedulerTickSummary::default());
@@ -672,6 +705,11 @@ impl SchedulerService {
         } else {
             repo.list_active_scheduled_deployments().await?
         };
+        // A change of rank or count forces a full pass. A former peer's
+        // deadlines were never in this process's incremental cursor.
+        if total > 1 {
+            deployments.retain(|dep| owns(&dep.id));
+        }
         let mut updates = Vec::with_capacity(deployments.len());
         let until = now + self.config.lookahead;
         {
@@ -738,6 +776,7 @@ impl SchedulerService {
         for (id, at) in updates {
             cursor.schedule(id, at);
         }
+        cursor.partition = Some(partition);
         cursor.revision = revision;
         cursor.last_tick = Some(now);
         drop(cursor);

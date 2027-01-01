@@ -72,6 +72,7 @@ pub struct ServerState {
     pub allow_unauthenticated_webhooks: bool,
     pub allow_private_webhooks: bool,
     pub scheduler_config: SchedulerConfig,
+    pub scheduler_sharding: bool,
     pub reaper_config: ReaperConfig,
     pub graceful_shutdown_timeout: std::time::Duration,
 }
@@ -110,6 +111,7 @@ impl ServerState {
             allow_unauthenticated_webhooks: false,
             allow_private_webhooks: false,
             scheduler_config: SchedulerConfig::default(),
+            scheduler_sharding: false,
             reaper_config: ReaperConfig::default(),
             graceful_shutdown_timeout: std::time::Duration::from_secs(30),
         }
@@ -206,6 +208,12 @@ impl ServerState {
     #[must_use]
     pub fn with_allow_unauthenticated_webhooks(mut self, allow: bool) -> Self {
         self.allow_unauthenticated_webhooks = allow;
+        self
+    }
+
+    #[must_use]
+    pub fn with_scheduler_sharding(mut self, enabled: bool) -> Self {
+        self.scheduler_sharding = enabled;
         self
     }
 
@@ -314,6 +322,7 @@ fn spawn_background_services(
             sched_signals.publish(flow_run_id, signal);
         });
     let scheduler = SchedulerService::new(state.storage.clone(), state.scheduler_config)
+        .with_sharding(state.scheduler_sharding)
         .with_work_notifier(Arc::new(move |pool_id| notify_hub.notify_pool(pool_id)))
         .with_cancel_notifier(cancel_cb.clone());
     let reaper_notify_hub = state.work_hub.clone();
