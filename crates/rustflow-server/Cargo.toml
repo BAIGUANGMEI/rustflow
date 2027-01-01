@@ -37,6 +37,7 @@ flate2.workspace = true
 ring.workspace = true
 
 [dev-dependencies]
+redis.workspace = true
 flate2.workspace = true
 http.workspace = true
 http-body-util.workspace = true

@@ -67,6 +67,16 @@ jobs:
     name: Redis 7 Streams Integration
     runs-on: ubuntu-latest
     services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rustflow
+          POSTGRES_PASSWORD: rustflow
+          POSTGRES_DB: rustflow_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd="pg_isready -U rustflow -d rustflow_test"
+          --health-interval=5s --health-timeout=5s --health-retries=12
       redis:
         image: redis:7-alpine
         ports:
@@ -77,12 +87,14 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     env:
+      RUSTFLOW_TEST_POSTGRES_URL: postgres://rustflow:rustflow@127.0.0.1:5432/rustflow_test
       RUSTFLOW_TEST_REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p rustflow-messaging --test redis_integration -- --ignored --nocapture
+      - run: cargo test --locked -p rustflow-server --test m3_events_automations -- --ignored --nocapture --test-threads=1
 
   test-nats:
     name: NATS 2 JetStream Integration

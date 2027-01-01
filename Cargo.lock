@@ -2833,6 +2833,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "redis",
  "ring",
  "rustflow-core",
  "rustflow-events",

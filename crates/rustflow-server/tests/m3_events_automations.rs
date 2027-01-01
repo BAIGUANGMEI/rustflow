@@ -54,10 +54,15 @@ impl M3TestServer {
                 .expect("sqlite wal"),
         );
 
+        let state = ServerState::new(storage).with_allow_private_webhooks(true);
+        Self::with_state(temp_dir, state).await
+    }
+
+    async fn with_state(temp_dir: TempDir, state: ServerState) -> Self {
+        let storage = state.storage.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local addr");
         let shutdown = CancellationToken::new();
-        let state = ServerState::new(storage.clone()).with_allow_private_webhooks(true);
         let task_shutdown = shutdown.clone();
         let task = tokio::spawn(async move {
             rustflow_server::serve(listener, state, task_shutdown)
@@ -912,4 +917,76 @@ async fn idempotent_create_emits_one_event_and_counts_one_run() {
     );
     drop(client);
     srv.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL and Redis test instance"]
+async fn redis_publish_failure_is_visible() {
+    let db = std::env::var("RUSTFLOW_TEST_POSTGRES_URL").unwrap();
+    let redis_url = std::env::var("RUSTFLOW_TEST_REDIS_URL").unwrap();
+    let storage = Arc::new(
+        rustflow_storage::PostgresStorage::connect(&db, 6, 1, 5, true)
+            .await
+            .unwrap(),
+    );
+    let prefix = format!("rf:{}", uuid::Uuid::now_v7());
+    let broker = rustflow_messaging::RedisStreamsBroker::connect(&redis_url, &prefix)
+        .await
+        .unwrap();
+    let key = broker.stream_key().to_owned();
+    let mut conn = redis::Client::open(redis_url)
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    // Reject XADD deterministically without changing any server-wide Redis settings.
+    redis::cmd("SET")
+        .arg(&key)
+        .arg("wrong-type")
+        .arg("EX")
+        .arg(60)
+        .query_async::<()>(&mut conn)
+        .await
+        .unwrap();
+    let state = ServerState::new(storage)
+        .with_broker(Arc::new(broker))
+        .with_background_services(false);
+    let server = M3TestServer::with_state(TempDir::new().unwrap(), state).await;
+    let (status, body) = server
+        .http_json(Method::POST, "/webhooks/incident", Some(json!({"n":2})))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let pool = sqlx::PgPool::connect(&db).await.unwrap();
+    let persisted: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM events WHERE id::text=$1)")
+            .bind(body["event"]["id"].as_str().unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(persisted);
+    assert_eq!(
+        server.http_json(Method::GET, "/livez", None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        server.http_json(Method::GET, "/readyz", None).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        server.http_json(Method::GET, "/healthz", None).await.1["status"],
+        "degraded"
+    );
+    assert!(
+        server
+            .http_raw(Method::GET, "/metrics", None)
+            .await
+            .2
+            .contains("rustflow_event_publish_failures_total 1")
+    );
+    redis::cmd("DEL")
+        .arg(&key)
+        .query_async::<i64>(&mut conn)
+        .await
+        .unwrap();
+    server.shutdown().await;
 }
