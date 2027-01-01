@@ -1,5 +1,14 @@
 # Benchmarks
 
+## v0.5.2 rule matching
+
+Use the gRPC command below with 100 deployments and vary `--rules`.
+For 120 two-task flows at concurrency 8 on local PostgreSQL 17, total time
+through queue drain was 4547, 4546 and 4559 ms at 100, 1,000 and 10,000
+unrelated rules. The v0.5.1 binary took 8018 ms at 1,000 rules in a separate
+run on this host. Setup, including rule insertion, is excluded. Matching
+rules that take actions will add work. These are single observations.
+
 ## v0.5.1 incremental scheduling
 
 Using the v0.5.0 commands on the same host, the PostgreSQL 17 cold pass at
