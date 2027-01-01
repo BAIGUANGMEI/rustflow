@@ -71,6 +71,14 @@ struct Cli {
     #[arg(long, default_value_t = 0)]
     rules: usize,
 
+    /// Maximum runs per successful claim. Throughput counts runs and latency samples count batches.
+    #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..=1000))]
+    claim_batch: u32,
+
+    /// Maximum PostgreSQL database connections or SQLite read connections.
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..=1024))]
+    pool_size: Option<u32>,
+
     /// Output format (`table`, `markdown`, or `json`).
     #[arg(long, value_enum, default_value_t = OutputFormat::Markdown)]
     format: OutputFormat,
@@ -86,6 +94,7 @@ struct BenchResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     drained_ms: Option<f64>,
     ops_per_sec: f64,
+    latency_samples: usize,
     p50_ms: f64,
     p95_ms: f64,
     p99_ms: f64,
@@ -122,6 +131,7 @@ fn summarize(
         elapsed_ms,
         drained_ms: None,
         ops_per_sec,
+        latency_samples: latencies_ms.len(),
         p50_ms: percentile(&latencies_ms, 0.50),
         p95_ms: percentile(&latencies_ms, 0.95),
         p99_ms: percentile(&latencies_ms, 0.99),
@@ -215,6 +225,7 @@ async fn bench_flow_run_lifecycle(
 }
 
 async fn bench_work_claiming_contention(
+    claim_batch: u32,
     storage: Arc<dyn StorageBackend>,
     iterations: usize,
     concurrency: usize,
@@ -256,7 +267,7 @@ async fn bench_work_claiming_contention(
                 let t0 = Instant::now();
                 let batch = storage
                     .flow_runs()
-                    .claim_pending_flow_runs(pool_id, 1, now_utc())
+                    .claim_pending_flow_runs(pool_id, claim_batch, now_utc())
                     .await?;
                 if batch.is_empty() {
                     break;
@@ -695,6 +706,7 @@ async fn run_benchmarks(
     iterations: usize,
     concurrency: usize,
     suite: Suite,
+    claim_batch: u32,
 ) -> Result<Vec<BenchResult>> {
     let mut results = vec![];
     let selected = |s| suite == Suite::All || suite == s;
@@ -710,8 +722,10 @@ async fn run_benchmarks(
         results.push(bench_flow_run_lifecycle(storage.clone(), iterations, concurrency).await?);
     }
     if selected(Suite::Claims) {
-        results
-            .push(bench_work_claiming_contention(storage.clone(), iterations, concurrency).await?);
+        results.push(
+            bench_work_claiming_contention(claim_batch, storage.clone(), iterations, concurrency)
+                .await?,
+        );
     }
     if selected(Suite::Leases) {
         results.push(bench_concurrency_lease_contention(storage, iterations, concurrency).await?);
@@ -808,12 +822,14 @@ async fn run() -> Result<()> {
                 "benchmark requires an empty disposable PostgreSQL database".into(),
             ));
         }
-        Arc::new(PostgresStorage::connect(pg_url, 16, 2, 10, true).await?)
+        let size = cli.pool_size.unwrap_or(16);
+        Arc::new(PostgresStorage::connect(pg_url, size, 2.min(size), 10, true).await?)
     } else {
         let dir = TempDir::new()
             .map_err(|err| RustflowError::Internal(format!("tempdir failed: {err}")))?;
         let path = dir.path().join("rustflow_bench.db");
-        let s = Arc::new(SqliteStorage::connect(&path, 4, 5_000, true).await?);
+        let s =
+            Arc::new(SqliteStorage::connect(&path, cli.pool_size.unwrap_or(4), 5_000, true).await?);
         _temp_dir = Some(dir);
         s
     };
@@ -837,7 +853,14 @@ async fn run() -> Result<()> {
         if cli.deployments > 0 {
             seed_schedules(storage.as_ref(), cli.deployments).await?;
         }
-        run_benchmarks(storage, cli.iterations, cli.concurrency, cli.suite).await?
+        run_benchmarks(
+            storage,
+            cli.iterations,
+            cli.concurrency,
+            cli.suite,
+            cli.claim_batch,
+        )
+        .await?
     };
     print!("{}", render_results(&results, cli.format));
     Ok(())
@@ -884,10 +907,18 @@ mod tests {
                 .expect("sqlite wal"),
         );
         seed_rules(storage.as_ref(), 3).await.unwrap();
-        let results = run_benchmarks(storage, 10, 2, Suite::All)
+        let results = run_benchmarks(storage, 10, 2, Suite::All, 4)
             .await
             .expect("benchmarks complete");
         assert_eq!(results.len(), 5);
+        assert_eq!(
+            results
+                .iter()
+                .find(|r| r.suite == "work_claiming_contention")
+                .unwrap()
+                .latency_samples,
+            3
+        );
         assert!(results[0].drained_ms.unwrap() >= results[0].elapsed_ms);
         for res in &results {
             assert_eq!(res.ops, 10);
