@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.10.0] — 2027-01-01
+
+### Fair recovery of suspended runs
+- Scan up to four indexed pages per tick on PostgreSQL and SQLite. The wake cursor advances past failed transitions, wraps at the end and keeps version checks for cancellation races.
+
 ## [0.9.6] — 2027-01-01
 
 ### Approval recovery and DAG snapshots
