@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.9.1] — 2027-01-01
+
+### External signals
+- Open a durable mailbox with an optional deadline. The first accepted signal wins and identical retries return the recorded result. Python supports synchronous and asynchronous waiting.
+
 ## [0.9.0] — 2027-01-01
 
 ### Durable timers
