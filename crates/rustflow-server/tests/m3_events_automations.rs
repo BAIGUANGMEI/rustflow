@@ -1219,3 +1219,111 @@ async fn dead_letters_require_global_admin_and_replay_one_generation() {
     }
     srv.shutdown().await;
 }
+
+#[tokio::test]
+async fn replay_after_deployment_repair_runs_the_saved_action_once() {
+    use rustflow_storage::Lane;
+    let srv = M3TestServer::start().await;
+    let flow = srv
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("repair", "target"))
+        .await
+        .unwrap();
+    let pool = srv
+        .storage
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("repair", "process"))
+        .await
+        .unwrap();
+    let mut definition = UpsertDeployment {
+        work_pool_id: Some(pool.id),
+        parameter_schema: json!({"type":"object","required":["env"],"properties":{"env":{"type":"string"}}}),
+        ..UpsertDeployment::new(flow.id, "repair")
+    };
+    let dep = srv
+        .storage
+        .deployments()
+        .upsert_deployment(definition.clone())
+        .await
+        .unwrap();
+    let mut rule = json!({
+        "name":"repair","enabled":true,
+        "trigger":{"kind":"reactive","event_name_prefix":"rustflow.webhook.repair","threshold":1,"within_ms":10000},
+        "actions":[{"kind":"trigger_deployment","deployment_id":dep.id,"name_prefix":"original"}]
+    });
+    assert_eq!(
+        srv.http_json(Method::POST, "/api/v1/automations", Some(rule.clone()))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (status, event) = srv
+        .http_json(Method::POST, "/webhooks/repair", Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let jobs = srv.storage.events();
+    let failed = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(dead) = jobs.dead_letters(0, 1).await.unwrap().pop() {
+                break dead;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(failed.kind, "action");
+    assert!(
+        failed
+            .job_id
+            .contains(event["event"]["id"].as_str().unwrap())
+    );
+    rule["actions"][0]["name_prefix"] = json!("edited");
+    assert_eq!(
+        srv.http_json(Method::POST, "/api/v1/automations", Some(rule))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    definition.parameters = json!({"env":"fixed"});
+    srv.storage
+        .deployments()
+        .upsert_deployment(definition)
+        .await
+        .unwrap();
+    let body = json!({"kind":failed.kind,"job_id":failed.job_id,"replays":failed.replays,"reason":"Repaired defaults"});
+    for expected in [StatusCode::ACCEPTED, StatusCode::CONFLICT] {
+        assert_eq!(
+            srv.http_json(
+                Method::POST,
+                "/api/v1/deliveries/replay",
+                Some(body.clone())
+            )
+            .await
+            .0,
+            expected
+        );
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while jobs.queue_depth(Lane::Action).await.unwrap().pending > 0 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.dead_letters(0, 10).await.unwrap().is_empty());
+    let runs = srv
+        .storage
+        .flow_runs()
+        .list_flow_runs(&Default::default(), rustflow_core::Pagination::new(10, 0))
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].name, "original-repair");
+    assert_eq!(
+        runs[0].idempotency_key.as_deref(),
+        Some(failed.job_id.as_str())
+    );
+    srv.shutdown().await;
+}
