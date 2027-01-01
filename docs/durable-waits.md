@@ -140,3 +140,23 @@ for another page. The equivalent API is `GET /api/v1/waits` with optional
 `kind`, `limit` (1–200), `after_execution` and `after_key` query parameters.
 The result is a live view. Refresh from the first page to see new records
 sorted before the cursor.
+
+## Cancel an unresolved wait
+
+An authenticated operator can withdraw a pending timer, signal or approval.
+
+```sh
+rustflow wait cancel execution-42 review --version v1 --request-id stop-1 --reason "Withdrawn"
+```
+
+The command sends `version`, `request_id` and a nonblank `reason` of up
+to 4096 UTF-8 bytes to `POST /api/v1/waits/{execution}/{key}/cancel`.
+In Python, call `waits.cancel(key, request_id="stop-1", reason="Withdrawn")`.
+Cancellation competes with completion under the same atomic update. A late
+decision, signal or conflicting cancellation returns 409. A waiting flow
+observes `WaitCancelled` (a `FlowCancelledError`) on its next check or
+re-entry. The handler can inspect `exc.record.outcome`.
+
+Cancelling a flow run directly is a separate action. It prevents that run
+from resuming even if a late signal is recorded. It preserves the logical
+wait for inspection or another attempt with the same execution ID.

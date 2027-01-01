@@ -39,6 +39,14 @@ class Wait:
     outcome: dict[str, Any] | None = None
 
 
+class WaitCancelled(FlowCancelledError):
+    """A recorded operator cancellation, distinct from rejection and expiry."""
+
+    def __init__(self, record: Wait):
+        self.record = record
+        super().__init__("durable wait cancelled")
+
+
 class ApprovalRejected(RustflowError):
     """A reviewer rejected the request. Inspect record.outcome for details."""
 
@@ -102,6 +110,13 @@ class Waits:
         return self._request("PUT", key, {"kind": "timer", "version": self.version,
                                           "timeout_ms": _milliseconds(seconds)})
 
+    def cancel(self, key: str, *, reason: str, request_id: str) -> Wait:
+        """Cancel an unresolved wait across all attempts of this execution."""
+        if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf8")) > 4096:
+            raise ValueError("expected a cancellation reason of 1 to 4096 UTF-8 bytes")
+        return self._request("POST", key, {"version": self.version, "reason": reason,
+                                           "request_id": _identifier(request_id)}, "/cancel")
+
     def _before_wait(self, key: str) -> None:
         _check_cancelled()
         if self._suspend:
@@ -117,6 +132,8 @@ class Waits:
             time.sleep(_delay(record))
             record = self.get(key)
         _check_cancelled()
+        if record.status == "cancelled":
+            raise WaitCancelled(record)
         return record
 
     async def _wait_async(self, key: str, record: Wait) -> Wait:
@@ -125,6 +142,8 @@ class Waits:
             await asyncio.sleep(_delay(record))
             record = await asyncio.to_thread(self.get, key)
         _check_cancelled()
+        if record.status == "cancelled":
+            raise WaitCancelled(record)
         return record
 
     def sleep(self, key: str, seconds: float) -> None:

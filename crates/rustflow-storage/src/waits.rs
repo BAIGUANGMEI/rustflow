@@ -22,6 +22,7 @@ pub enum WaitStatus {
     TimedOut,
     Approved,
     Rejected,
+    Cancelled,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -88,6 +89,19 @@ impl WaitOutcome {
     fn validate(&self, kind: WaitKind) -> Result<()> {
         validate_key(&self.request_id)?;
         match (kind, self.status) {
+            (_, WaitStatus::Cancelled) => {
+                if self
+                    .value
+                    .as_str()
+                    .is_some_and(|v| !v.trim().is_empty() && v.len() <= 4096)
+                {
+                    Ok(())
+                } else {
+                    Err(RustflowError::InvalidInput(
+                        "cancellation requires a reason of 1..=4096 bytes".into(),
+                    ))
+                }
+            }
             (WaitKind::Signal, WaitStatus::Signalled) => Ok(()),
             (WaitKind::Approval, WaitStatus::Approved | WaitStatus::Rejected)
                 if self.value.is_null() || self.value.as_str().is_some_and(|v| v.len() <= 4096) =>

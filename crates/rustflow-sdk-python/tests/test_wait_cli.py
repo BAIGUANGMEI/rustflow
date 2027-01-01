@@ -58,3 +58,38 @@ def test_wait_cli_and_pending_queue(tmp_path, postgres):
         command(url, token, "signal", key, "ready", *args, "--value", '{"ok":true}')
         assert waits.wait_signal("ready") == {"ok": True}
         command(url, token, "signal", key, "ready", *args, "--value", "false", success=False)
+
+def test_wait_cancel_is_a_first_writer_outcome(tmp_path):
+    import asyncio
+    from rustflow import WaitCancelled, WaitConflict
+
+    token = uuid4().hex
+    config = tmp_path / "cancel.toml"
+    config.write_text(f'[server]\napi_keys=["{token}"]\n', encoding="utf8")
+    with recovery_server(tmp_path, False, config=config) as url:
+        state = Waits("cancel-job", version="v1", api_url=url, api_key=token)
+        state.timer("timer", 60)
+        state.open_signal("signal")
+        state.request_approval("review", "Proceed?")
+        opts = ["--version", "v1", "--request-id", "withdraw", "--reason", "Stopped"]
+        result = command(url, token, "cancel", "cancel-job", "review", *opts)
+        assert result["status"] == "cancelled"
+        for key in ("timer", "signal", "review"):
+            record = state.cancel(key, reason="Stopped", request_id="withdraw")
+            assert record.outcome["actor"] == "static-api-key"
+            assert record.outcome["value"] == "Stopped"
+        with pytest.raises(WaitConflict):
+            state.cancel("signal", reason="Changed", request_id="withdraw")
+        with pytest.raises(WaitConflict):
+            state.send_signal("signal", 3, request_id="late")
+        with pytest.raises(WaitConflict):
+            state.decide("review", approve=True, request_id="late")
+        with pytest.raises(WaitCancelled):
+            state.sleep("timer", 60)
+        with pytest.raises(WaitCancelled):
+            asyncio.run(state.wait_signal_async("signal"))
+        with pytest.raises(WaitCancelled):
+            state.wait_approval("review", "Proceed?")
+        state.timer("already-done", 0)
+        with pytest.raises(WaitConflict):
+            state.cancel("already-done", reason="Late", request_id="withdraw")

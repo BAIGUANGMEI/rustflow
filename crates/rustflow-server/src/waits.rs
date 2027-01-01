@@ -181,3 +181,38 @@ pub(crate) async fn list(
         Err(err) => error_response(err),
     }
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Cancel {
+    version: String,
+    request_id: String,
+    reason: String,
+}
+
+pub(crate) async fn cancel(
+    State(state): State<HttpState>,
+    axum::Extension(principal): axum::Extension<crate::auth::AuthPrincipal>,
+    Path((execution, key)): Path<(String, String)>,
+    Json(request): Json<Cancel>,
+) -> Response {
+    if principal.is_anonymous {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error":"authenticated operator required"})),
+        )
+            .into_response();
+    }
+    let result = rustflow_storage::WaitOutcome {
+        status: rustflow_storage::WaitStatus::Cancelled,
+        request_id: request.request_id,
+        actor: principal.actor,
+        value: serde_json::Value::String(request.reason),
+        recorded_ms: Some(rustflow_core::now_utc().timestamp_millis()),
+    };
+    let repo = state.coordinator.storage().waits();
+    reply(
+        repo.finish_wait(&execution, &key, &request.version, &result)
+            .await,
+    )
+}

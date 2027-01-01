@@ -56,6 +56,13 @@ pub(super) enum Command {
         #[arg(long)]
         value: String,
     },
+    /// Cancel an unresolved wait and record the reason.
+    Cancel {
+        #[command(flatten)]
+        write: Write,
+        #[arg(long)]
+        reason: String,
+    },
     /// Submit an authenticated, immutable approval decision.
     Decide {
         #[command(flatten)]
@@ -118,6 +125,9 @@ impl Command {
             Self::Get(target) => {
                 let path = target.path();
                 (target.api, path)
+            }
+            Self::Cancel { write, reason } => {
+                return write.send("cancel", json!({"reason": reason})).await;
             }
             Self::Signal { write, value } => {
                 let value: Value = serde_json::from_str(&value)
