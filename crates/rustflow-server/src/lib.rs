@@ -2,6 +2,7 @@
 
 mod assets;
 pub mod auth;
+mod checkpoints;
 pub mod coordinator;
 pub mod event_grpc;
 pub mod grpc;

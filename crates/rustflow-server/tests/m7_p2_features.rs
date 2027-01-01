@@ -412,6 +412,58 @@ async fn typed_blocks_schema_validation_encryption_and_masking() {
 }
 
 #[tokio::test]
+async fn operator_checkpoint_contract() {
+    let srv = M7TestServer::start(|s| {
+        s.with_scoped_keys(vec![
+            ScopedApiKeyConfig {
+                name: "reader".into(),
+                key: "read-only".into(),
+                role: Role::Viewer,
+                workspace: "default".into(),
+            },
+            ScopedApiKeyConfig {
+                name: "worker".into(),
+                key: "worker-key".into(),
+                role: Role::Operator,
+                workspace: "default".into(),
+            },
+        ])
+    })
+    .await;
+    let url = "/api/v1/checkpoints/exec-1/part.0";
+    let operator = Some("Bearer worker-key");
+    let payload = Some(json!({"expected_revision":0,"value":null}));
+    for (method, body) in [(Method::GET, None), (Method::PUT, payload.clone())] {
+        assert_eq!(
+            srv.http_req(method, url, Some("Bearer read-only"), None, body)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        srv.http_req(Method::GET, url, operator, None, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, saved) = srv
+        .http_req(Method::PUT, url, operator, None, payload.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["revision"], 1);
+    assert!(saved["value"].is_null());
+    assert_eq!(
+        srv.http_req(Method::PUT, url, operator, None, payload)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        srv.http_req(Method::GET, url, operator, None, None).await.1,
+        saved
+    );
+}
+
+#[tokio::test]
 async fn rbac_basic_auth_dynamic_keys_workspaces_and_audit_logs() {
     let srv = M7TestServer::start(|s| {
         s.with_api_keys(vec!["admin-static".to_string()])

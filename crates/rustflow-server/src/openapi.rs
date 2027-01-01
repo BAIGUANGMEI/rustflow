@@ -955,6 +955,40 @@ fn build_paths(
             }
         }),
     );
+    let checkpoint_response = json_response(
+        "Current checkpoint",
+        json!({
+            "type": "object", "required": ["revision", "updated_at_ms", "value"],
+            "properties": {
+                "revision": {"type":"integer", "minimum":1},
+                "updated_at_ms": {"type":"integer"}, "value": {}
+            }
+        }),
+    );
+    map.insert(
+        "/api/v1/checkpoints/{execution}/{step}".to_string(),
+        json!({
+            "parameters": (["execution","step"].map(|name| json!({
+                "name": name, "in":"path", "required":true,
+                "schema":{"type":"string", "pattern":"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"}
+            }))),
+            "get": {
+                "operationId":"getCheckpoint", "tags":["Flows & Runs"],
+                "summary":"Read a logical step checkpoint (operator)",
+                "responses":merge_responses(json!({"200":checkpoint_response}), error_responses())
+            },
+            "put": {
+                "operationId":"saveCheckpoint", "tags":["Flows & Runs"],
+                "summary":"Save with the current revision or zero to create (operator)",
+                "requestBody":{"required":true,"content":{"application/json":{"schema":{
+                    "type":"object", "additionalProperties":false,
+                    "required":["expected_revision","value"],
+                    "properties":{"expected_revision":{"type":"integer","minimum":0},"value":{}}
+                }}}},
+                "responses":merge_responses(json!({"200":checkpoint_response}), error_responses())
+            }
+        }),
+    );
     map.insert(
         "/api/v1/variables".to_string(),
         json!({

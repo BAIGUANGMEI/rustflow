@@ -283,6 +283,10 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
         .with_state(state.clone());
 
     let protected_routes = Router::new()
+        .route(
+            "/api/v1/checkpoints/{execution}/{step}",
+            get(crate::checkpoints::read).put(crate::checkpoints::write),
+        )
         .route("/api/v1/stats", get(get_stats))
         .route("/api/v1/deliveries", get(list_deliveries))
         .route("/api/v1/deliveries/replay", post(replay_delivery))

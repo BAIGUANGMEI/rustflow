@@ -103,6 +103,27 @@ HTTP archives and S3 steps accept optional integer `max_bytes` (1–104857600) a
 ]
 ```
 
+### Durable checkpoints
+
+Use `/api/v1/checkpoints/{execution}/{step}` with an operator or admin credential.
+Choose a stable execution ID across retries and a different ID for independent
+runs. Both identifiers match `[A-Za-z0-9][A-Za-z0-9._:-]{0,159}`. Keys are
+instance-wide. Keep secrets and personal data out of keys and payloads.
+
+- `GET` returns `{"revision":1,"updated_at_ms":1700000000000,"value":null}`
+  or HTTP 404 for an absent step. A stored JSON null is a real checkpoint.
+- `PUT` with `{"expected_revision":0,"value":{"offset":12}}` creates a record.
+  Supply the last observed positive revision to replace the record. Each
+  successful write returns HTTP 200 and the new record. A revision conflict
+  returns HTTP 409 without changing the stored value. Read after an ambiguous
+  network failure before deciding whether to retry.
+
+SQLite and PostgreSQL keep one current JSON value per key (up to 1 MiB after
+compact serialization). Use a durable object reference for larger outputs.
+Checkpoints outlive individual flow runs and are not automatically expired.
+The database transaction covers the checkpoint only. External side effects
+still need an idempotency key or reconciliation with their target system.
+
 ### Variables & Secrets
 
 | Method & Path | Parameters / Body | Response |
