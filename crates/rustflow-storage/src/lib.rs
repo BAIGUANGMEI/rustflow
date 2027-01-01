@@ -6,7 +6,7 @@
 //! - PostgreSQL: row-level locking and `SELECT ... FOR UPDATE SKIP LOCKED`.
 
 mod checkpoints;
-pub use checkpoints::{Checkpoint, CheckpointRepo};
+pub use checkpoints::{Checkpoint, CheckpointInfo, CheckpointRepo};
 mod collision;
 mod delivery;
 pub use delivery::{DeadLetter, ReplayRequest};

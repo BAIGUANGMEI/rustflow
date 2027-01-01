@@ -17,8 +17,24 @@ pub struct Checkpoint {
     pub value: Value,
 }
 
+/// Metadata-only inspection. Never includes application values.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CheckpointInfo {
+    pub step: String,
+    pub revision: i64,
+    pub updated_at_ms: i64,
+}
+
 #[async_trait]
 pub trait CheckpointRepo: Send + Sync {
+    /// Ordered page of metadata after an exclusive step cursor.
+    async fn list_checkpoints(
+        &self,
+        execution: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<CheckpointInfo>>;
+
     async fn checkpoint(&self, execution: &str, step: &str) -> Result<Option<Checkpoint>>;
 
     /// Zero means create only. Otherwise the persisted revision must match.
@@ -62,10 +78,45 @@ const UPDATE: &str = "UPDATE execution_checkpoints
     SET value_json=$1, updated_at_ms=$2, revision=revision+1
     WHERE execution_id=$3 AND step_key=$4 AND revision=$5 RETURNING revision";
 
+const LIST: &str = "SELECT step_key,revision,updated_at_ms FROM execution_checkpoints
+    WHERE execution_id=$1 AND step_key>$2 ORDER BY step_key LIMIT $3";
+
 macro_rules! checkpoint_repo {
     ($backend:ty, $read:ident, $write:ident) => {
         #[async_trait]
         impl CheckpointRepo for $backend {
+            async fn list_checkpoints(
+                &self,
+                execution: &str,
+                after: Option<&str>,
+                limit: u32,
+            ) -> Result<Vec<CheckpointInfo>> {
+                validate_key(execution)?;
+                if let Some(cursor) = after {
+                    validate_key(cursor)?;
+                }
+                if !(1..=200).contains(&limit) {
+                    return Err(RustflowError::InvalidInput(
+                        "checkpoint limit must be 1..=200".into(),
+                    ));
+                }
+                let rows: Vec<(String, i64, i64)> = sqlx::query_as(LIST)
+                    .bind(execution)
+                    .bind(after.unwrap_or(""))
+                    .bind(i64::from(limit))
+                    .fetch_all(self.$read())
+                    .await
+                    .map_err(db_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|(step, revision, updated_at_ms)| CheckpointInfo {
+                        step,
+                        revision,
+                        updated_at_ms,
+                    })
+                    .collect())
+            }
+
             async fn checkpoint(&self, execution: &str, step: &str) -> Result<Option<Checkpoint>> {
                 validate_key(execution)?;
                 validate_key(step)?;

@@ -2,6 +2,33 @@ use super::*;
 
 pub(super) async fn exercise(db: Arc<dyn StorageBackend>) {
     let repo = db.checkpoints();
+    for step in ["part3", "part1", "part2"] {
+        repo.save_checkpoint("pages", step, 0, &json!("private"))
+            .await
+            .unwrap();
+    }
+    let first = repo.list_checkpoints("pages", None, 2).await.unwrap();
+    assert_eq!(
+        first.iter().map(|r| r.step.as_str()).collect::<Vec<_>>(),
+        ["part1", "part2"]
+    );
+    assert!(!serde_json::to_string(&first).unwrap().contains("private"));
+    let next = repo
+        .list_checkpoints("pages", Some(&first[1].step), 2)
+        .await
+        .unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].step, "part3");
+    assert!(
+        repo.list_checkpoints("other", None, 2)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(repo.list_checkpoints("pages", Some(".."), 2).await.is_err());
+    for limit in [0, 201] {
+        assert!(repo.list_checkpoints("pages", None, limit).await.is_err());
+    }
     assert!(repo.checkpoint("job-1", "part:1").await.unwrap().is_none());
     for expected in [0, 1] {
         let mut tasks = tokio::task::JoinSet::new();
