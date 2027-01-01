@@ -306,6 +306,10 @@ All SDK and Worker hot paths use Tonic gRPC on the same port (`http://127.0.0.1:
 | `PollDeploymentWork` | Unary | Claim only the specified deployment with a registered worker, current session, positive batch limit and worker capacity |
 | `ReportInfraEvent` | Unary | Report worker/infrastructure lifecycle events |
 
+`ReportInfraEventRequest.expected_version` is optional. A mismatch returns `FailedPrecondition`. A versioned `process_started` requires both `worker_id` and `session_id`. The run must be pending at the assigned version and belong to the registered online or draining session in its pool. An acknowledgement records the worker's intent to launch. It does not move the run to `Running` or guarantee that the driver has started.
+
+To report a pre-launch template error, send `process_failed` with the assignment version. If the pending run moved directly to `Cancelling`, use that new version for `process_cancelled`. These updates use optimistic concurrency control. Clients that omit the field keep the legacy ownership checks. In Rust, set `expected_version: None` in existing request literals to preserve that behavior. Upgrade servers before workers because older servers ignore the new field.
+
 ### `EventService` ([`events.proto`](../proto/rustflow/v1/events.proto))
 
 | RPC | Kind | Purpose |

@@ -122,6 +122,14 @@ rustflow worker start \
 
 In each target namespace, grant the worker ServiceAccount `create` and `delete` on `jobs` and `get` on `jobs/status` in the `batch` API group. For logs, it needs `list` on `pods` and `get` on `pods/log` in the core API group.
 
+### Worker launch checks
+
+Upgrade every server before restarting CLI workers. For each assignment the worker subscribes to cancellation signals, reads the run and checks that it is still `Pending` at the assigned version. Before invoking the driver it waits for the server to acknowledge `process_started`. The server checks the version, pool, owner and current worker session together. A draining worker can finish an existing assignment.
+
+A transient `Unavailable` or `DeadlineExceeded` can trigger two more attempts to open the subscription, read state or report a versioned pre-launch failure or cancellation. Each operation has one 15-second budget across all attempts. Workers skip launch when a check fails or the control stream closes before acknowledgement. They do not replay a start event if its response is lost. A skipped run that stays pending can be recovered by the reaper according to `pending_timeout_secs` and the orphan policy.
+
+A cancellation can still race process creation. The worker listens for cancellation during the start request and while the driver runs. Make workloads idempotent if they perform external actions.
+
 ### Worker output and shutdown
 
 Restart workers after upgrading the CLI. Process and Docker workers forward stdout and stderr as the job runs. They strip LF or CRLF and split long lines into UTF-8 fragments of at most 64 KiB. A saturated queue can drop fragments. The driver keeps the last 4 KiB per stream for diagnostics independently of the queue. Use a durable log sink if you need every line.

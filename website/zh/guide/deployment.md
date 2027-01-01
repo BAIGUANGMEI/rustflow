@@ -113,6 +113,14 @@ rustflow worker start \
 
 在每个目标命名空间中，为 Worker 的 ServiceAccount 授予 `batch` API 组中 `jobs` 的 `create`、`delete` 权限，以及 `jobs/status` 的 `get` 权限。读取日志还需要核心 API 组中 `pods` 的 `list` 权限和 `pods/log` 的 `get` 权限。
 
+### Worker 启动检查
+
+请先升级所有服务端，再重启 CLI Worker。Worker 领取任务后会先订阅取消信号，再查询运行状态。只有任务仍为 `Pending` 且版本与领取时一致，Worker 才会请求启动。服务端会同时核对版本、工作池、任务归属和当前会话。收到 `process_started` 确认后，Worker 才会调用驱动。处于 `draining` 状态的 Worker 仍可完成已领取的任务。
+
+建立订阅、查询状态、上报带版本号的启动前失败或取消时，如果遇到 `Unavailable` 或 `DeadlineExceeded`，Worker 最多重试两次。每项操作连同重试共用 15 秒。检查失败或确认前控制流断开时，Worker 会跳过启动。启动请求的回包丢失时，Worker 不会重复上报启动。仍处于 `Pending` 的任务可由回收服务按 `pending_timeout_secs` 和孤立任务策略处理。
+
+取消请求可能与创建进程同时发生。Worker 在等待启动确认和驱动运行期间都会监听取消信号。涉及外部写入的任务应支持幂等执行。
+
 ### Worker 日志与退出
 
 升级 CLI 后请重启 Worker。Process 和 Docker 会在作业运行期间转发标准输出与标准错误，去掉行尾的 LF 或 CRLF，并把超长行拆成每段最多 64 KiB 的 UTF-8 文本。队列满时可能丢弃部分片段。驱动会为每路输出单独保留最后 4 KiB 用于诊断。需要完整留存时，请另行写入持久化日志系统。
