@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.7.1] — 2027-01-01
+
+### Python checkpoint client
+- Use Checkpoints to save and resume cursors across flow runs. Reject lossy JSON conversions and distinguish missing keys, stored nulls and revision conflicts. See docs/durable-execution.md.
+
 ## [0.7.0] — 2027-01-01
 
 ### Durable checkpoint storage
