@@ -106,6 +106,21 @@ impl EventRepo for SqliteStorage {
         row_to_event(&row)
     }
 
+    async fn get_events(&self, ids: &[EventId]) -> Result<Vec<Event>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows =
+            sqlx::query("SELECT * FROM events WHERE id IN (SELECT value FROM json_each($1))")
+                .bind(encode_json(&serde_json::json!(
+                    ids.iter().map(ToString::to_string).collect::<Vec<_>>()
+                ))?)
+                .fetch_all(self.read_pool())
+                .await
+                .map_err(map_sqlx_err)?;
+        rows.iter().map(row_to_event).collect()
+    }
+
     async fn insert_events_batch(&self, events: &[Event]) -> Result<u64> {
         if events.is_empty() {
             return Ok(0);

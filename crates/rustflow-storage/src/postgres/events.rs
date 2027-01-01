@@ -99,6 +99,18 @@ impl EventRepo for PostgresStorage {
         row_to_event(&row)
     }
 
+    async fn get_events(&self, ids: &[EventId]) -> Result<Vec<Event>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query("SELECT * FROM events WHERE id=ANY($1)")
+            .bind(ids.iter().map(|id| id.into_uuid()).collect::<Vec<_>>())
+            .fetch_all(self.pool())
+            .await
+            .map_err(map_pg_err)?;
+        rows.iter().map(row_to_event).collect()
+    }
+
     async fn insert_events_batch(&self, events: &[Event]) -> Result<u64> {
         if events.is_empty() {
             return Ok(0);

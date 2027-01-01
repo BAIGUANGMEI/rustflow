@@ -86,6 +86,15 @@ pub trait DeliveryRepo: Send + Sync {
     /// Reassign expired claims. A unique token fences completions from old owners.
     async fn claim_jobs(&self, kind: Lane, now_ms: i64, limit: i64) -> Result<Vec<DeliveryJob>>;
     async fn finish_job(&self, job: &DeliveryJob) -> Result<bool>;
+    /// Acknowledge successful members of one claim only. Never remove
+    /// jobs with a newer lease, including after restart and redelivery.
+    async fn finish_jobs(&self, jobs: &[DeliveryJob]) -> Result<u64> {
+        let mut count = 0;
+        for job in jobs {
+            count += u64::from(self.finish_job(job).await?);
+        }
+        Ok(count)
+    }
     async fn retry_job(
         &self,
         job: &DeliveryJob,
@@ -103,7 +112,7 @@ fn map_db(err: sqlx::Error) -> RustflowError {
 }
 
 macro_rules! delivery {
-    ($backend:ty, $pool:ident, $lock:literal) => {
+    ($backend:ty, $pool:ident, $lock:literal, $ids:literal) => {
         #[async_trait]
         impl DeliveryRepo for $backend {
             async fn claim_jobs(&self, kind:Lane, now_ms:i64, limit:i64)->Result<Vec<DeliveryJob>> {
@@ -127,6 +136,23 @@ macro_rules! delivery {
                     kind,id:r.get("job_id"),body:r.get("body"),lease:lease.clone(),
                     created_ms:r.get("created_ms"),attempts:r.get("attempts"),
                 }).collect())
+            }
+
+            async fn finish_jobs(&self,jobs:&[DeliveryJob])->Result<u64>{
+                let Some(first)=jobs.first() else{return Ok(0)};
+                if jobs.len()==1 {return self.finish_job(first).await.map(u64::from);}
+                if jobs.iter().any(|j|j.kind!=first.kind || j.lease!=first.lease) {
+                    let mut count=0;
+                    for job in jobs {count+=u64::from(self.finish_job(job).await?);}
+                    return Ok(count)
+                }
+                let ids=serde_json::to_string(&jobs.iter().map(|j| &j.id).collect::<Vec<_>>())
+                    .map_err(|e|RustflowError::Serialization(e.to_string()))?;
+                let changed=sqlx::query(concat!("DELETE FROM delivery_jobs
+                        WHERE kind=$1 AND lease=$2 AND job_id IN (",$ids,")"))
+                    .bind(first.kind.name()).bind(&first.lease).bind(ids)
+                    .execute(self.$pool()).await.map_err(map_db)?;
+                Ok(changed.rows_affected())
             }
 
             async fn finish_job(&self, job:&DeliveryJob)->Result<bool>{
@@ -193,8 +219,18 @@ macro_rules! delivery {
     }
 }
 
-delivery!(crate::PostgresStorage, pool, "FOR UPDATE SKIP LOCKED");
-delivery!(crate::SqliteStorage, write_pool, "");
+delivery!(
+    crate::PostgresStorage,
+    pool,
+    "FOR UPDATE SKIP LOCKED",
+    "SELECT jsonb_array_elements_text(CAST($3 AS text)::jsonb)"
+);
+delivery!(
+    crate::SqliteStorage,
+    write_pool,
+    "",
+    "SELECT value FROM json_each($3)"
+);
 
 #[derive(Debug)]
 pub enum TransitionOrigin {

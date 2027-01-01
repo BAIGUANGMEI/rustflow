@@ -4531,6 +4531,26 @@ async fn check_durable_claims(storage: &dyn StorageBackend) {
             }
         }
     }
+    let rows: Vec<_> = (0..4)
+        .map(|i| Event {
+            id: EventId::new(),
+            resource_id: format!("ack-{i}"),
+            ..event.clone()
+        })
+        .collect();
+    events.insert_events_batch(&rows).await.unwrap();
+    let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
+    assert_eq!(events.get_events(&ids).await.unwrap().len(), 4);
+    for lane in [Lane::Publish, Lane::Evaluate] {
+        let t = now_utc().timestamp_millis() + 100;
+        let jobs = events.claim_jobs(lane, t, 4).await.unwrap();
+        let renewed = events.claim_jobs(lane, t + 60001, 1).await.unwrap();
+        assert_eq!(events.finish_jobs(&jobs[..3]).await.unwrap(), 2);
+        assert_eq!(events.queue_depth(lane).await.unwrap().pending, 2);
+        assert_eq!(events.finish_jobs(&jobs).await.unwrap(), 1);
+        assert_eq!(events.finish_jobs(&renewed).await.unwrap(), 1);
+        assert_eq!(events.finish_jobs(&[]).await.unwrap(), 0);
+    }
     // A later error must roll back both the event and the pending work.
     assert!(
         events

@@ -682,6 +682,16 @@ pub trait EventRepo: crate::DeliveryRepo + Send + Sync {
 
     async fn get_event(&self, id: rustflow_core::EventId) -> Result<Event>;
 
+    /// Fetch available event bodies for a claimed page. Callers reconcile
+    /// by ID because backends may return rows in any order.
+    async fn get_events(&self, ids: &[rustflow_core::EventId]) -> Result<Vec<Event>> {
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in ids {
+            rows.push(self.get_event(*id).await?);
+        }
+        Ok(rows)
+    }
+
     /// Persists a batch of domain events inside a single transaction.
     async fn insert_events_batch(&self, events: &[Event]) -> Result<u64>;
 
