@@ -111,3 +111,46 @@ exceptions fail the parent task and block dependent nodes. Each nested DAG
 has its own concurrency limit. Account for their combined resource usage.
 Children execute in the current process. Stopping a parent does not forcibly
 interrupt already running Python code.
+
+## Resume a graph
+
+```python
+from rustflow import DAG, DurableExecution, flow, task
+
+@task
+def advance(n):
+    return n + 1
+
+@flow
+def process(execution_id: str, values: list[int]):
+    state = DurableExecution(execution_id, version="v1")
+    dag = DAG(durable=state, max_in_flight=8)
+    parts = dag.map("parts", advance, values)
+    highest = max(dag.run()["parts"], default=0)
+    dag.add("next", advance, highest, after=[parts])
+    return dag.run()["next"]
+```
+
+Use a unique execution ID per logical graph. Rebuild it from the start with
+the same ID, definition version, stage boundaries, registration order and JSON
+inputs. Each nonempty stage checks its plan fingerprint before dispatch. It
+includes the operations' names, arguments, reference positions, explicit edges,
+route tables and loop and expansion limits. Change the version and start a new
+execution when code or captured values change. The SDK does not hash source
+code or restore Python stacks. Keep driver code and predicates deterministic,
+avoid mutating inputs and return JSON values within the checkpoint size limit.
+
+A committed task result is reusable at its own coordinate, including a
+subflow result, loop iteration, map slot or tree reduction group. Recorded
+loop decisions are reused. Branches reselect from the same inputs. Replayed
+steps appear in `dag.reused_steps` and do not create task runs or attach old
+task IDs. Use `DAG.step_key("parts", slot=2)` to identify the third item.
+All coordinates (`iteration`, `level`, `slot`) start at zero.
+
+A task can fail or a process can die after claiming work. An unconfirmed
+claim stops the next attempt with `StepInDoubt`, including its key and
+revision. Verify the previous writer has stopped and reconcile external
+effects before using `resolve` or `allow_retry`. Keep external actions
+idempotent. See [durable execution](durable-execution.md) for the resume API
+and reconciliation procedure. Durable mode adds checkpoint traffic per task
+and stores results on the server. Leave it off for ephemeral graphs.

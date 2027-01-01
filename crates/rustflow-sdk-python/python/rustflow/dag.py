@@ -9,6 +9,8 @@ from queue import SimpleQueue
 from typing import Any, Callable, Iterable
 
 from . import _native
+from ._dag_recovery import Journal, node_key
+from .durable import DurableExecution
 from .context import TaskFuture, get_flow_context, get_task_context
 from .exceptions import FlowCancelledError, RustflowError
 
@@ -135,13 +137,46 @@ class _Wave:
         return _Wave(self.spec, values, [], ordered, level=self.level + 1)
 
 
+def _definition(node: _Node) -> list[Any]:
+    """Encode reference positions separately from user data before dispatch."""
+    def encode(value: Any) -> Any:
+        if isinstance(value, NodeRef):
+            return ["ref", value.name]
+        if isinstance(value, (list, tuple)):
+            return ["items", [encode(item) for item in value]]
+        if isinstance(value, dict):
+            if not all(type(key) is str for key in value):
+                raise ValueError("durable DAGs require string dictionary keys")
+            return ["dict", [[key, encode(item)] for key, item in value.items()]]
+        return value
+
+    def identity(fn: Any) -> list[Any]:
+        return [getattr(fn, "_rustflow_task", None), getattr(fn, "__qualname__", None),
+                list(getattr(fn, "_rustflow_flow", ()))]
+
+    op = node.operation
+    if isinstance(op, _Fan):
+        spec = ["fan", op.fan_in, op.maximum, identity(op.operation)]
+    elif isinstance(op, _Loop):
+        spec = ["loop", op.maximum, identity(op.body), identity(op.predicate)]
+    elif isinstance(op, _Choice):
+        spec = ["choice", op.boolean, {k: identity(v) for k, v in op.cases.items()},
+                identity(op.fallback) if op.fallback is not None else None]
+    else:
+        spec = ["task", identity(op)]
+    return [spec, node.dependencies, encode(node.args), encode(node.kwargs)]
+
+
 class DAG:
     """Append named tasks, run a stage and use its results to build later stages."""
 
-    def __init__(self, *, max_in_flight: int = 16):
+    step_key = staticmethod(node_key)
+
+    def __init__(self, *, max_in_flight: int = 16, durable: DurableExecution | None = None):
         if type(max_in_flight) is not int or max_in_flight < 1:
             raise ValueError("max_in_flight must be a positive integer")
         self._limit = max_in_flight
+        self._journal = Journal(durable) if durable is not None else None
         self._owner = object()
         self._nodes: dict[str, _Node] = {}
         self._outputs: dict[str, _Output] = {}
@@ -150,6 +185,18 @@ class DAG:
         self._flow_id: str | None = None
         self._running = False
         self._failed = False
+
+    @property
+    def reused_steps(self) -> frozenset[str]:
+        """Checkpoint keys restored in this run, excluding control decisions."""
+        return frozenset(self._journal.reused) if self._journal else frozenset()
+
+    def _submit(self, name: str, op: Any, args: tuple, kwargs: dict,
+                parents: list[TaskFuture], **coordinates: int) -> TaskFuture:
+        if self._journal is None:
+            return op.submit(*args, **kwargs, wait_for=parents)
+        key = node_key(name, **coordinates)
+        return self._journal.submit(key, op, args, kwargs, parents)
 
     def ref(self, name: str) -> NodeRef:
         """Create a forward reference. Every reference must exist before run()."""
@@ -218,14 +265,19 @@ class DAG:
         return self._register(name, loop, (initial,), {}, after)
 
     def _advance(self, name: str, loop: _Loop, output: _Output) -> _Output | TaskFuture:
-        more = loop.predicate(output.value)
+        iteration = self._iterations[name]
+        if self._journal is None:
+            more = loop.predicate(output.value)
+        else:
+            more = self._journal.condition(name, iteration, output.value, loop.predicate)
         if type(more) is not bool:
             raise TypeError("loop predicate must return a boolean")
         if not more:
             return output
         if self._iterations[name] >= loop.maximum:
             raise LoopLimitExceeded(f"loop {name!r} reached {loop.maximum} iterations")
-        return loop.body.submit(output.value, wait_for=output.parents)
+        return self._submit(name, loop.body, (output.value,), {}, output.parents,
+                            iteration=iteration)
 
     def map(self, name: str, operation: Callable[..., Any], items: list | tuple | NodeRef, /, *,
             max_items: int = 100_000, after: Iterable[NodeRef] = ()) -> NodeRef:
@@ -321,7 +373,7 @@ class DAG:
             selected, operation = operation.select(args[0])
             self._decisions[name] = selected
             args = args[1:]
-        return operation.submit(*args, **kwargs, wait_for=upstream)
+        return self._submit(name, operation, args, kwargs, upstream)
 
     def run(self) -> dict[str, Any]:
         """Run new nodes. Stop admission on failure and drain work already launched."""
@@ -356,6 +408,8 @@ class DAG:
                 watch(index, -1, item)
 
         try:
+            if names and self._journal is not None:
+                self._journal.plan([[name, _definition(self._nodes[name])] for name in names])
             while True:
                 if ctx.session.is_cancelled():
                     raise FlowCancelledError("flow cancelled during DAG execution")
@@ -365,7 +419,8 @@ class DAG:
                         wave = waves[index]
                         slot = wave.next_slot
                         value, parents = wave.inputs(slot)
-                        future = wave.spec.operation.submit(value, wait_for=parents)
+                        future = self._submit(names[index], wave.spec.operation, (value,), {},
+                                              parents, level=wave.level, slot=slot)
                         watch(index, slot, future)
                         wave.next_slot += 1
                         if wave.next_slot < wave.size:
@@ -379,6 +434,8 @@ class DAG:
                     break
                 index, slot = ready.get()
                 finished = active.pop((index, slot))
+                if self._journal is not None:
+                    self._journal.settle(finished)
                 if slot >= 0:
                     following = waves[index].collect(slot, finished)
                     if following is not None:
@@ -397,6 +454,8 @@ class DAG:
             self._failed = True
             for future in active.values():
                 try:
+                    if self._journal is not None:
+                        self._journal.settle(future)
                     future.result()
                 except BaseException:
                     pass

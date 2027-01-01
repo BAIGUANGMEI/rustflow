@@ -1722,6 +1722,7 @@ def task(
                 futures.append(submit(*items, **static_kwargs))
             return futures
 
+        wrapper._rustflow_task = task_name
         wrapper.submit = submit
         wrapper.map = map_items
         return wrapper  # type: ignore[return-value]
