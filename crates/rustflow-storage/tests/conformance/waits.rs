@@ -36,4 +36,82 @@ pub(super) async fn exercise(db: Arc<dyn StorageBackend>) {
         assert!(repo.register_wait("clock", "bad", &bad).await.is_err());
     }
     assert!(repo.get_wait("clock", "missing").await.is_err());
+    signals(db).await;
+}
+
+async fn signals(db: Arc<dyn StorageBackend>) {
+    use rustflow_storage::WaitOutcome;
+    let waits = db.waits();
+    let spec = WaitSpec {
+        version: "1".into(),
+        kind: WaitKind::Signal,
+        timeout_ms: None,
+    };
+    let issued = WaitOutcome {
+        status: WaitStatus::Signalled,
+        actor: "operator".into(),
+        request_id: "one".into(),
+        value: json!({"data":null}),
+    };
+    waits.register_wait("inbox", "gate", &spec).await.unwrap();
+    assert!(
+        waits
+            .finish_wait("inbox", "gate", "other", &issued)
+            .await
+            .is_err()
+    );
+    for _ in 0..2 {
+        let saved = waits
+            .finish_wait("inbox", "gate", "1", &issued)
+            .await
+            .unwrap();
+        assert_eq!(saved.outcome.as_ref(), Some(&issued));
+    }
+    let changed = WaitOutcome {
+        value: json!("different"),
+        ..issued.clone()
+    };
+    assert!(
+        waits
+            .finish_wait("inbox", "gate", "1", &changed)
+            .await
+            .is_err()
+    );
+    let expired = WaitSpec {
+        timeout_ms: Some(0),
+        ..spec.clone()
+    };
+    waits
+        .register_wait("inbox", "late", &expired)
+        .await
+        .unwrap();
+    assert!(
+        waits
+            .finish_wait("inbox", "late", "1", &issued)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        waits.get_wait("inbox", "late").await.unwrap().status,
+        WaitStatus::TimedOut
+    );
+    waits.register_wait("inbox", "race", &spec).await.unwrap();
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..8 {
+        let db = db.clone();
+        let attempt = WaitOutcome {
+            request_id: format!("send-{i}"),
+            ..issued.clone()
+        };
+        tasks.spawn(async move { db.waits().finish_wait("inbox", "race", "1", &attempt).await });
+    }
+    let mut successes = 0;
+    while let Some(next) = tasks.join_next().await {
+        match next.unwrap() {
+            Ok(_) => successes += 1,
+            Err(RustflowError::Conflict(_)) => (),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+    assert_eq!(successes, 1);
 }

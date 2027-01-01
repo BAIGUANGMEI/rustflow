@@ -9,6 +9,7 @@ use crate::{PostgresStorage, SqliteStorage, checkpoints::validate_key};
 #[serde(rename_all = "snake_case")]
 pub enum WaitKind {
     Timer,
+    Signal,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -16,6 +17,8 @@ pub enum WaitKind {
 pub enum WaitStatus {
     Waiting,
     Elapsed,
+    Signalled,
+    TimedOut,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -36,8 +39,27 @@ impl WaitSpec {
             return Err(RustflowError::InvalidInput("invalid wait duration".into()));
         }
         match self.kind {
+            WaitKind::Signal => Ok("signal"),
             WaitKind::Timer if self.timeout_ms.is_some() => Ok("timer"),
             WaitKind::Timer => Err(RustflowError::InvalidInput("timer needs timeout_ms".into())),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WaitOutcome {
+    pub status: WaitStatus,
+    pub request_id: String,
+    pub actor: String,
+    pub value: serde_json::Value,
+}
+
+impl WaitOutcome {
+    fn validate(&self, kind: WaitKind) -> Result<()> {
+        validate_key(&self.request_id)?;
+        match (kind, self.status) {
+            (WaitKind::Signal, WaitStatus::Signalled) => Ok(()),
+            _ => Err(RustflowError::Conflict("incompatible wait type".into())),
         }
     }
 }
@@ -48,6 +70,8 @@ pub struct WaitRecord {
     pub created_ms: i64,
     pub deadline_ms: Option<i64>,
     pub remaining_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<WaitOutcome>,
     pub status: WaitStatus,
 }
 
@@ -60,6 +84,14 @@ pub trait WaitRepo: Send + Sync {
         spec: &WaitSpec,
     ) -> Result<WaitRecord>;
     async fn get_wait(&self, execution: &str, key: &str) -> Result<WaitRecord>;
+    /// First writer wins. Identical retries acknowledge the original outcome.
+    async fn finish_wait(
+        &self,
+        execution: &str,
+        key: &str,
+        version: &str,
+        outcome: &WaitOutcome,
+    ) -> Result<WaitRecord>;
 }
 
 fn db_error(err: sqlx::Error) -> RustflowError {
@@ -96,16 +128,46 @@ macro_rules! waits {
             async fn get_wait(&self, execution: &str, key: &str) -> Result<WaitRecord> {
                 validate_key(execution)?;
                 validate_key(key)?;
-                let (encoded, created_ms, deadline_ms, now): (String, i64, Option<i64>, i64) =
-                    sqlx::query_as(concat!("SELECT spec_json,created_ms,deadline_ms,", $clock,
+                let (encoded, created_ms, deadline_ms, data, now): (String, i64, Option<i64>, Option<String>, i64) =
+                    sqlx::query_as(concat!("SELECT spec_json,created_ms,deadline_ms,outcome_json,", $clock,
                         " FROM execution_waits WHERE execution_id=$1 AND wait_key=$2"))
                     .bind(execution).bind(key)
                     .fetch_optional(self.$read()).await.map_err(db_error)?
                     .ok_or_else(|| RustflowError::NotFound { entity: "wait", id: key.to_owned() })?;
-                let spec = serde_json::from_str(&encoded).map_err(codec_error)?;
+                let spec: WaitSpec = serde_json::from_str(&encoded).map_err(codec_error)?;
                 let remaining_ms = deadline_ms.map(|t| (t-now).max(0));
-                let status = if remaining_ms == Some(0) { WaitStatus::Elapsed } else { WaitStatus::Waiting };
-                Ok(WaitRecord { spec, created_ms, deadline_ms, remaining_ms, status })
+                let outcome: Option<WaitOutcome> = data.as_deref().map(serde_json::from_str)
+                    .transpose().map_err(codec_error)?;
+                let status = match (&outcome, remaining_ms, spec.kind) {
+                    (Some(result), _, _) => result.status,
+                    (None, Some(0), WaitKind::Timer) => WaitStatus::Elapsed,
+                    (None, Some(0), _) => WaitStatus::TimedOut,
+                    _ => WaitStatus::Waiting,
+                };
+                Ok(WaitRecord { spec, created_ms, deadline_ms, remaining_ms, status, outcome })
+            }
+
+            async fn finish_wait(&self, execution: &str, key: &str, version: &str, outcome: &WaitOutcome) -> Result<WaitRecord> {
+                let wait = self.get_wait(execution, key).await?;
+                if version != wait.spec.version {
+                    return Err(RustflowError::Conflict("wait version changed".into()));
+                }
+                outcome.validate(wait.spec.kind)?;
+                let encoded = serde_json::to_string(outcome).map_err(codec_error)?;
+                if encoded.len() > 1024 * 1024 {
+                    return Err(RustflowError::InvalidInput("wait outcome exceeds 1 MiB".into()));
+                }
+                // A wait definition is immutable. Check both the deadline and
+                // previous writer under the update lock, even after a stale read.
+                sqlx::query(concat!(
+                    "UPDATE execution_waits SET outcome_json=$1 WHERE execution_id=$2 AND wait_key=$3
+                     AND outcome_json IS NULL AND (deadline_ms IS NULL OR deadline_ms>", $clock, ")"
+                )).bind(encoded).bind(execution).bind(key).execute(self.$write()).await.map_err(db_error)?;
+                let saved = self.get_wait(execution, key).await?;
+                if saved.outcome.as_ref() != Some(outcome) {
+                    return Err(RustflowError::Conflict("wait expired or already resolved".into()));
+                }
+                Ok(saved)
             }
         }
     };
