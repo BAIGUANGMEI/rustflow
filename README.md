@@ -115,6 +115,10 @@ To reproduce the recording, save [orders.py](examples/orders.py) and run
 
 ## Architecture
 
+**Recover interrupted work.** [Durable steps and checkpoints](docs/durable-execution.md)
+let a new attempt reuse confirmed results. Reconcile uncertain operations before
+running `rustflow run resume`. The original run remains available for inspection.
+
 ![The SDKs, web UI and webhooks share one server port. Workers receive work over gRPC. The server persists state in a database and distributes live events through a broker.](docs/assets/architecture-en.svg)
 
 - **Schedule runs** with cron, intervals or recurrence rules. Set concurrency

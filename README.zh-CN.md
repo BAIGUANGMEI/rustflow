@@ -105,6 +105,9 @@ print(daily_revenue())
 
 ## 系统架构
 
+**断点恢复** · [持久化步骤和检查点](docs/durable-execution.md)支持在新的运行中复用已确认的结果。
+先核对结果未知的操作，再用 `rustflow run resume` 恢复。原始运行记录仍可查看。
+
 ![SDK、工作台和 Webhook 共用一个端口。Worker 通过 gRPC 接收任务，服务端把状态写入数据库，通过消息代理分发实时事件。](docs/assets/architecture-zh.svg)
 
 - 用 Cron、固定间隔或 RRULE **安排定时运行**。可以设置并发上限，指定服务恢复后补跑哪些任务。
