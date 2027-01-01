@@ -304,6 +304,7 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
         )
         .route("/api/v1/flow-runs/{id}/logs", get(list_flow_run_logs))
         .route("/api/v1/flow-runs/{id}/cancel", post(cancel_flow_run))
+        .route("/api/v1/flow-runs/{id}/resume", post(crate::resume::resume))
         .route(
             "/api/v1/concurrency-limits",
             get(list_concurrency_limits).post(upsert_concurrency_limit),

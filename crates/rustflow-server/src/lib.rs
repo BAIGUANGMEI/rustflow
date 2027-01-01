@@ -11,6 +11,7 @@ pub mod http_m7;
 pub mod log_hub;
 pub mod metrics;
 pub mod openapi;
+mod resume;
 pub mod secrets;
 pub mod signals;
 mod telemetry;

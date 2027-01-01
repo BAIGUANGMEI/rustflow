@@ -103,6 +103,20 @@ HTTP archives and S3 steps accept optional integer `max_bytes` (1–104857600) a
 ]
 ```
 
+### Resume a deployment
+
+`POST /api/v1/flow-runs/{id}/resume` requires an operator and the exact body
+`{"execution_id":"batch-42"}`. The ID must match the original execution_id
+parameter and have at least one checkpoint. A failed or crashed top-level
+deployment gets a new scheduled attempt (HTTP 201). Repeating the request
+for that same source returns its existing attempt (HTTP 200). Both responses
+contain `flow_run` and `resumed_from`.
+
+The server validates the original parameters against the current schema and
+rejects paused deployments, changed routing, and collisions that would cancel
+work. It leaves the source run unchanged. See the
+[recovery procedure](durable-execution.md#resume-a-deployment) before re-entry.
+
 ### Durable checkpoints
 
 See the [Python checkpoint guide](durable-execution.md) for cursor handling and recovery.

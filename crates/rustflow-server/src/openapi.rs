@@ -667,6 +667,26 @@ fn build_paths(
             }
         }),
     );
+    let attempt = json!({
+        "type":"object","required":["flow_run","resumed_from"],
+        "properties":{"flow_run":schema_ref("FlowRun"),"resumed_from":{"type":"string","format":"uuid"}}
+    });
+    map.insert(
+        "/api/v1/flow-runs/{id}/resume".to_string(),
+        json!({"post":{
+            "operationId":"resumeFlowRun", "tags":["Flows & Runs"],
+            "summary":"Re-enter a failed or crashed deployment with the original parameters",
+            "parameters":[path_id_param("id","Source flow run UUID.")],
+            "requestBody":{"required":true,"content":{"application/json":{"schema":{
+                "type":"object","additionalProperties":false,"required":["execution_id"],
+                "properties":{"execution_id":{"type":"string","description":"Must match the original execution_id parameter."}}
+            }}}},
+            "responses":merge_responses(json!({
+                "200":json_response("Existing recovery attempt",attempt.clone()),
+                "201":json_response("Scheduled recovery attempt",attempt)
+            }),error_responses())
+        }}),
+    );
     map.insert(
         "/api/v1/flow-runs/{id}/cancel".to_string(),
         json!({
@@ -2695,6 +2715,7 @@ mod tests {
         ("/api/v1/flow-runs/{id}/transitions", &["get"]),
         ("/api/v1/flow-runs/{id}/logs", &["get"]),
         ("/api/v1/flow-runs/{id}/cancel", &["post"]),
+        ("/api/v1/flow-runs/{id}/resume", &["post"]),
         ("/api/v1/deployments", &["get", "post"]),
         ("/api/v1/deployments/upcoming", &["get"]),
         ("/api/v1/deployments/{id}", &["delete"]),
