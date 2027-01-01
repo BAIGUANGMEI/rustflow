@@ -1,5 +1,47 @@
 # Benchmarks
 
+## v0.5.0 baseline
+
+Use a fresh empty database for **each** PostgreSQL invocation. Set
+`RUSTFLOW_BENCH_POSTGRES_URL` in the process environment or omit it to
+use an isolated temporary SQLite database. Background services can consume
+jobs and execute automations, so never point this tool at an application DB.
+The harness rejects pre-existing PostgreSQL user tables before migration.
+
+```sh
+cargo build --release --locked -p rustflow-bench
+target/release/rustflow-bench --suite scheduler --deployments 1000 --iterations 12 --format json
+target/release/rustflow-bench --suite grpc --iterations 120 --concurrency 8 --rules 100 --deployments 100 --format json
+target/release/rustflow-bench --suite claims --iterations 1000 --concurrency 16 --format json
+target/release/rustflow-bench --suite events --iterations 1000 --format json
+```
+
+Measured on Windows with rustc 1.101.0 and PostgreSQL 17 on Docker loopback.
+Each row is one run. Setup is excluded. Small samples are diagnostic and
+tail percentiles need larger repeated runs for capacity planning.
+
+| Workload | Unit | Ops/s | p50 ms | p95 ms | p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| PostgreSQL scheduler idle | tick | 0.90 | 1099.76 | 1169.80 | 1192.06 |
+| SQLite scheduler idle | tick | 17.7 | 57.87 | 66.96 | 70.64 |
+| PostgreSQL gRPC | two-task flow | 71.6 | 112.63 | 128.83 | 136.51 |
+| PostgreSQL claims | run | 1787.5 | 8.51 | 10.08 | 24.56 |
+| PostgreSQL fanout | event, latency per ten | 395.3 | 24.63 | 27.96 | 29.61 |
+
+The scheduler measures a cold pass separately (1098.14 ms PostgreSQL,
+64.93 ms SQLite), then advances simulated time four seconds per idle tick
+across active daily schedules. It verifies a newly inserted deployment
+creates one run across two subsequent passes. This measures sparse work.
+
+The gRPC suite runs the server with scheduler, automation, reaper and
+dispatch services enabled, an in-memory broker and nonmatching reactive
+rules. Request completion took 1676.1 ms. Total time including delivery
+drain was 4854.9 ms (`drained_ms`). Dead letters and drain timeouts fail the
+run. Standalone storage and fanout suites exclude background processing.
+The earlier gRPC and publication measurements below used different semantics.
+
+## Historical measurements before durable delivery
+
 All numbers below were measured directly from real `--release` executions on the local workstation (`Microsoft Windows 10.0.26100`, 14 logical CPUs, `rustc 1.96.0`).
 
 ## Reproducing
