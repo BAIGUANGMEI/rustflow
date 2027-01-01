@@ -152,6 +152,31 @@ fn auth_req<T>(payload: T, headers: &RequestHeaders) -> Request<T> {
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Only for idempotent RPCs. All three attempts share one deadline, so a
+/// stalled service cannot multiply the time to release an assignment.
+async fn retry_read<T, F: Future<Output = std::result::Result<T, tonic::Status>>>(
+    mut rpc: impl FnMut() -> F,
+) -> std::result::Result<T, tonic::Status> {
+    tokio::time::timeout(RPC_TIMEOUT, async {
+        for delay in [50, 150] {
+            match rpc().await {
+                Err(err)
+                    if matches!(
+                        err.code(),
+                        tonic::Code::Unavailable | tonic::Code::DeadlineExceeded
+                    ) =>
+                {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+                result => return result,
+            }
+        }
+        rpc().await
+    })
+    .await
+    .map_err(|_| tonic::Status::deadline_exceeded("timed out checking worker assignment"))?
+}
+
 // Bound only the handshake. A healthy stream can be idle indefinitely.
 async fn open_stream<T>(
     rpc: impl Future<Output = std::result::Result<T, tonic::Status>>,
@@ -534,23 +559,23 @@ async fn execute_assignment(
     let flow_run_id = flow_run.id.clone();
 
     let cancelled_by_signal = Arc::new(AtomicBool::new(false));
-    let mut orch_unary_client = OrchestrationServiceClient::new(unary_channel.clone());
-    let mut orch_client = OrchestrationServiceClient::new(stream_channel);
-    let signal_req = auth_req(
-        v1::SubscribeSignalsRequest {
-            flow_run_id: flow_run_id.clone(),
-        },
-        &headers,
-    );
+    let orch_unary_client = OrchestrationServiceClient::new(unary_channel.clone());
+    let orch_client = OrchestrationServiceClient::new(stream_channel);
+    let subscribe = retry_read(|| {
+        let mut client = orch_client.clone();
+        let request = auth_req(
+            v1::SubscribeSignalsRequest {
+                flow_run_id: flow_run_id.clone(),
+            },
+            &headers,
+        );
+        async move { client.subscribe_signals(request).await }
+    });
     // An assignment interrupted before launch stays pending for orphan recovery
     // once this worker reports offline. No driver has run at this point.
-    let Some(subscription) = cancel
-        .run_until_cancelled(open_stream(orch_client.subscribe_signals(signal_req)))
-        .await
-    else {
+    let Some(subscription) = cancel.run_until_cancelled(subscribe).await else {
         return;
     };
-    let initial_signal_stream = subscription.ok().map(tonic::Response::into_inner);
 
     let mut reporter = AssignmentReporter {
         client: WorkerServiceClient::new(unary_channel.clone()),
@@ -561,10 +586,20 @@ async fn execute_assignment(
         headers: &headers,
     };
     // Subscribe before reading the run so cancellation cannot fall between them.
-    let check = reporter.is_pending(&mut orch_unary_client);
+    let check = reporter.is_pending(&orch_unary_client);
     if cancel.run_until_cancelled(check).await != Some(true) {
         return;
     }
+
+    // Check for an outstanding cancellation even if the subscription failed,
+    // but never start a job when we cannot receive control signals.
+    let initial_signal_stream = match subscription {
+        Ok(response) => response.into_inner(),
+        Err(err) => {
+            tracing::warn!(%flow_run_id, error = %err, "cannot subscribe to assignment signals");
+            return;
+        }
+    };
 
     let mut rendered = match render_job_template_with_context(
         &assignment.job_template_json,
@@ -579,7 +614,7 @@ async fn execute_assignment(
         Ok(job) => job,
         Err(err) => {
             let failure = reporter.report_before_launch(
-                &mut orch_unary_client,
+                &orch_unary_client,
                 "process_failed",
                 format!("template render failed: {err}"),
             );
@@ -608,7 +643,7 @@ async fn execute_assignment(
 
     let program_name = rendered.command.first().map_or("<empty>", String::as_str);
     let started = reporter.report_before_launch(
-        &mut orch_unary_client,
+        &orch_unary_client,
         "process_started",
         format!("spawning `{program_name}`"),
     );
@@ -624,7 +659,7 @@ async fn execute_assignment(
     let signal_flow_run_id = flow_run_id.clone();
     let signal_headers = headers.clone();
     let signal_handle = AbortOnDropHandle::new(tokio::spawn(async move {
-        let mut current_stream = initial_signal_stream;
+        let mut current_stream = Some(initial_signal_stream);
         loop {
             if task_signal_stop.is_cancelled() {
                 break;
@@ -830,15 +865,19 @@ impl AssignmentReporter<'_> {
 
     /// Resolve outstanding cancellation while the worker still owns the
     /// unstarted assignment. The same session can claim a later retry of this run.
-    async fn is_pending(&mut self, client: &mut OrchestrationServiceClient<Channel>) -> bool {
+    async fn is_pending(&mut self, client: &OrchestrationServiceClient<Channel>) -> bool {
         let flow_run_id = self.flow_run_id;
-        let request = auth_req(
-            v1::GetFlowRunRequest {
-                flow_run_id: flow_run_id.to_string(),
-            },
-            self.headers,
-        );
-        let current = match client.get_flow_run(request).await {
+        let lookup = retry_read(|| {
+            let mut client = client.clone();
+            let request = auth_req(
+                v1::GetFlowRunRequest {
+                    flow_run_id: flow_run_id.to_string(),
+                },
+                self.headers,
+            );
+            async move { client.get_flow_run(request).await }
+        });
+        let current = match lookup.await {
             Ok(response) => response.into_inner(),
             Err(err) => {
                 tracing::warn!(%flow_run_id, error = %err, "could not verify assignment before launch");
@@ -879,7 +918,7 @@ impl AssignmentReporter<'_> {
 
     async fn report_before_launch(
         &mut self,
-        client: &mut OrchestrationServiceClient<Channel>,
+        client: &OrchestrationServiceClient<Channel>,
         event_kind: &str,
         message: String,
     ) -> bool {

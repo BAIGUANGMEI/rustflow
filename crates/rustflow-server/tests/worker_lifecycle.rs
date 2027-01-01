@@ -108,6 +108,10 @@ async fn immediate_shutdown_interrupts_a_stalled_start_event() {
 enum BeforeLaunch {
     Ready,
     LookupDenied,
+    RetryLookup,
+    LookupUnavailable,
+    RetrySubscription,
+    SubscriptionDenied,
     Completed,
     Running,
     Cancelling,
@@ -162,7 +166,13 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
 
     let shutdown = CancellationToken::new();
     let trigger = shutdown.clone();
-    let observed = Arc::new(AtomicUsize::new(0));
+    #[derive(Default)]
+    struct Calls {
+        subscribes: AtomicUsize,
+        lookups: AtomicUsize,
+        reports: AtomicUsize,
+    }
+    let observed = Arc::new(Calls::default());
     let calls = observed.clone();
     let control = storage.clone();
     let app = rustflow_server::build_router(ServerState::new(storage.clone())).layer(
@@ -172,9 +182,26 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
             let calls = calls.clone();
             async move {
                 let path = req.uri().path();
+                if path.ends_with("/SubscribeSignals") {
+                    let index = calls.subscribes.fetch_add(1, Ordering::SeqCst);
+                    if scenario == BeforeLaunch::SubscriptionDenied {
+                        trigger.cancel();
+                        return tonic::Status::permission_denied("signals unavailable").into_http();
+                    }
+                    if scenario == BeforeLaunch::RetrySubscription && index < 2 {
+                        return tonic::Status::unavailable("signals temporarily unavailable")
+                            .into_http();
+                    }
+                }
                 if path.ends_with("/GetFlowRun") {
                     // Stop accepting more work, but let the current assignment drain.
                     trigger.cancel();
+                    let index = calls.lookups.fetch_add(1, Ordering::SeqCst);
+                    if (scenario == BeforeLaunch::RetryLookup && index < 2)
+                        || scenario == BeforeLaunch::LookupUnavailable
+                    {
+                        return tonic::Status::deadline_exceeded("temporary timeout").into_http();
+                    }
                     if scenario == BeforeLaunch::LookupDenied {
                         return tonic::Status::permission_denied("run unavailable").into_http();
                     }
@@ -196,7 +223,7 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
                     }
                 }
                 if path.ends_with("/ReportInfraEvent") {
-                    let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                    let first = calls.reports.fetch_add(1, Ordering::SeqCst) == 0;
                     if scenario == BeforeLaunch::StartRejected {
                         return tonic::Status::failed_precondition("claim lost").into_http();
                     }
@@ -244,10 +271,30 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
         .unwrap();
     assert!(shutdown.is_cancelled(), "worker never checked the run");
     let marker = directory.path().join("marker.txt");
-    let launched = scenario == BeforeLaunch::Ready;
+    let launched = matches!(
+        scenario,
+        BeforeLaunch::Ready | BeforeLaunch::RetryLookup | BeforeLaunch::RetrySubscription
+    );
     assert_eq!(marker.exists(), launched, "{scenario:?}");
+    if launched {
+        assert_eq!(std::fs::read_to_string(marker).unwrap().lines().count(), 1);
+    }
+    match scenario {
+        BeforeLaunch::LookupDenied => assert_eq!(observed.lookups.load(Ordering::SeqCst), 1),
+        BeforeLaunch::RetryLookup | BeforeLaunch::LookupUnavailable => {
+            assert_eq!(observed.lookups.load(Ordering::SeqCst), 3);
+        }
+        BeforeLaunch::SubscriptionDenied => {
+            assert_eq!(observed.subscribes.load(Ordering::SeqCst), 1)
+        }
+        BeforeLaunch::RetrySubscription => {
+            assert_eq!(observed.subscribes.load(Ordering::SeqCst), 3)
+        }
+        _ => {}
+    }
     let expected_reports = match scenario {
-        BeforeLaunch::Ready | BeforeLaunch::CancelledBeforeStart => 2,
+        _ if launched => 2,
+        BeforeLaunch::CancelledBeforeStart => 2,
         BeforeLaunch::StartRejected
         | BeforeLaunch::Cancelling
         | BeforeLaunch::CompletedBeforeStart
@@ -256,7 +303,7 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
         _ => 0,
     };
     assert_eq!(
-        observed.load(Ordering::SeqCst),
+        observed.reports.load(Ordering::SeqCst),
         expected_reports,
         "{scenario:?}"
     );
@@ -307,4 +354,16 @@ async fn start_checks_the_latest_version_before_acknowledging() {
 async fn start_respects_a_completed_run_and_a_late_cancellation() {
     check_launch(BeforeLaunch::CompletedBeforeStart, StateType::Completed).await;
     check_launch(BeforeLaunch::CancelledBeforeStart, StateType::Cancelled).await;
+}
+
+#[tokio::test]
+async fn launch_retries_only_temporary_read_failures_within_a_limit() {
+    check_launch(BeforeLaunch::RetryLookup, StateType::Pending).await;
+    check_launch(BeforeLaunch::LookupUnavailable, StateType::Pending).await;
+}
+
+#[tokio::test]
+async fn launch_requires_a_signal_subscription_and_recovers_from_a_temporary_outage() {
+    check_launch(BeforeLaunch::SubscriptionDenied, StateType::Pending).await;
+    check_launch(BeforeLaunch::RetrySubscription, StateType::Pending).await;
 }
