@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.8.4] - 2027-01-01
+
+### Nested DAG flow runs
+- Run sync or async child flows with `DAG.subflow`, parent task lineage, isolated contexts and failure propagation. Keep the sole in-memory SQLite connection alive during idle periods and avoid cancelling a health check while acquiring it.
+
 ## [0.8.3] - 2027-01-01
 
 ### Runtime map and reduce
