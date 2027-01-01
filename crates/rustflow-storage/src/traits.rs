@@ -38,6 +38,35 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
         crate::overview::from_repositories(self).await
     }
 
+    /// Verifies a pending assignment immediately before launch. A draining
+    /// worker may finish earlier assignments, but a superseded session may not.
+    /// SQL backends check both records in a single snapshot.
+    async fn can_start_flow_run(
+        &self,
+        flow_run_id: FlowRunId,
+        worker_id: WorkerId,
+        session_id: Uuid,
+        version: i64,
+    ) -> Result<bool> {
+        let run = self.flow_runs().get_flow_run(flow_run_id).await?;
+        let Some(pool_id) = run.work_pool_id else {
+            return Ok(false);
+        };
+        if run.state_type != rustflow_core::StateType::Pending
+            || run.version != version
+            || run.worker_id != Some(worker_id)
+            || run.worker_session_id != Some(session_id)
+        {
+            return Ok(false);
+        }
+        let workers = self.workers().list_workers_by_pool(pool_id).await?;
+        Ok(workers.iter().any(|worker| {
+            worker.id == worker_id
+                && worker.session_id == Some(session_id)
+                && matches!(worker.status.as_str(), "online" | "draining")
+        }))
+    }
+
     /// Flow metadata repository.
     fn flows(&self) -> &dyn FlowRepo;
 

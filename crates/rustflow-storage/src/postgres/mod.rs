@@ -21,7 +21,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustflow_core::{Result, RustflowError};
+use rustflow_core::{FlowRunId, Result, RustflowError, WorkerId};
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -115,6 +115,31 @@ impl StorageBackend for PostgresStorage {
             .await
             .map_err(map_pg_err)?;
         crate::overview::from_rows(rows)
+    }
+
+    async fn can_start_flow_run(
+        &self,
+        flow_run_id: FlowRunId,
+        worker_id: WorkerId,
+        session_id: uuid::Uuid,
+        version: i64,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM flow_runs r
+                JOIN workers w ON w.id = r.worker_id AND w.work_pool_id = r.work_pool_id
+                WHERE r.id = $1 AND r.worker_id = $2 AND r.worker_session_id = $3
+                  AND r.version = $4 AND r.state_type = 'pending'
+                  AND w.session_id = r.worker_session_id AND w.status IN ('online', 'draining')
+            )",
+        )
+        .bind(flow_run_id.into_uuid())
+        .bind(worker_id.into_uuid())
+        .bind(session_id)
+        .bind(version)
+        .fetch_one(self.pool())
+        .await
+        .map_err(map_pg_err)
     }
 
     fn flows(&self) -> &dyn FlowRepo {

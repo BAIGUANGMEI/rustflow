@@ -1309,6 +1309,27 @@ async fn conformance_worker_capacity_across_streams(backend: Arc<dyn StorageBack
         claimed.extend(batch.unwrap());
     }
     assert_eq!(claimed.len(), 2, "streams exceeded worker capacity");
+    let first = &claimed[0];
+    let session = worker.session_id.unwrap();
+    for (worker_id, session_id, version, expected) in [
+        (worker.id, session, first.version, true),
+        (worker.id, session, first.version + 1, false),
+        (worker.id, Uuid::now_v7(), first.version, false),
+        (
+            rustflow_core::WorkerId::new(),
+            session,
+            first.version,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            backend
+                .can_start_flow_run(first.id, worker_id, session_id, version)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
     backend
         .flow_runs()
         .apply_flow_run_state(ApplyFlowRunState {
@@ -1332,6 +1353,12 @@ async fn conformance_worker_capacity_across_streams(backend: Arc<dyn StorageBack
         .await
         .unwrap();
     assert_eq!(next.len(), 1, "a batch must fit into the remaining slot");
+    assert!(
+        !backend
+            .can_start_flow_run(first.id, worker.id, session, first.version + 1)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         backend
             .flow_runs()
@@ -1340,12 +1367,33 @@ async fn conformance_worker_capacity_across_streams(backend: Arc<dyn StorageBack
             .unwrap(),
         2
     );
+    let pending = &next[0];
+    for (status, expected) in [("draining", true), ("offline", false), ("online", true)] {
+        backend
+            .workers()
+            .heartbeat_worker_with_session(worker.id, Some(session), status, now)
+            .await
+            .unwrap();
+        assert_eq!(
+            backend
+                .can_start_flow_run(pending.id, worker.id, session, pending.version)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
     // Full capacity must not mask a superseded session on a stale stream.
     backend
         .workers()
         .register_worker(RegisterWorker::new(pool.id, "reconnecting"), now)
         .await
         .unwrap();
+    assert!(
+        !backend
+            .can_start_flow_run(pending.id, worker.id, session, pending.version)
+            .await
+            .unwrap()
+    );
     let stale = backend
         .flow_runs()
         .claim_pending_flow_runs_with_capacity(
