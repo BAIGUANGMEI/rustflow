@@ -2,6 +2,7 @@
 
 pub mod actions;
 mod jobs;
+mod rule_index;
 pub use jobs::run_action_worker;
 pub mod engine;
 pub mod ingestor;

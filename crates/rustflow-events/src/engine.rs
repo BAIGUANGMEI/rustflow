@@ -20,6 +20,7 @@ use tokio_util::time::DelayQueue;
 use tokio_util::time::delay_queue::Key;
 
 use crate::actions::{ActionContext, ActionExecutor};
+use crate::rule_index::RuleIndex;
 
 const PROACTIVE_PREFIX: &str = "proactive:";
 const MAX_CONCURRENT_ACTIONS: usize = 32;
@@ -54,6 +55,7 @@ pub struct AutomationEngine {
     broker: Arc<dyn EventBroker>,
     executor: Arc<dyn ActionExecutor>,
     durable: bool,
+    rules: tokio::sync::Mutex<Option<(i64, Arc<RuleIndex>)>>,
     on_triggered: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -96,6 +98,7 @@ impl AutomationEngine {
             broker,
             executor,
             durable: false,
+            rules: Default::default(),
             on_triggered: None,
         }
     }
@@ -320,6 +323,22 @@ impl AutomationEngine {
         Ok(count)
     }
 
+    async fn rule_index(&self) -> Result<Arc<RuleIndex>> {
+        let repo = self.storage.automations();
+        let mut cache = self.rules.lock().await;
+        // Read the revision first. An edit during the reload is seen at
+        // latest by the next event. Never use stale rules on a read error.
+        let revision = repo.automation_revision().await?;
+        if let Some((saved, rules)) = cache.as_ref()
+            && Some(*saved) == revision
+        {
+            return Ok(Arc::clone(rules));
+        }
+        let rules = Arc::new(RuleIndex::build(repo.list_enabled_automations().await?));
+        *cache = revision.map(|rev| (rev, Arc::clone(&rules)));
+        Ok(rules)
+    }
+
     async fn handle_event(
         &self,
         event: &Event,
@@ -328,32 +347,12 @@ impl AutomationEngine {
         action_tasks: &mut JoinSet<()>,
         action_sem: &Arc<Semaphore>,
     ) -> Result<()> {
-        let automations = self
-            .storage
-            .automations()
-            .list_enabled_automations()
-            .await?;
-
-        // Finish the other matching rules. Per-rule deduplication makes retries
-        // safe for the rules that committed before another rule failed.
+        let rules = self.rule_index().await?;
+        // Per-rule deduplication allows remaining rules to commit if one fails.
         let mut first_error = None;
-        for auto in automations {
-            let trigger: TriggerSpec = match serde_json::from_value(auto.trigger_spec.clone()) {
-                Ok(t) => t,
-                Err(err) => {
-                    tracing::warn!(automation_id = %auto.id, error = %err, "skipping automation with invalid trigger_spec");
-                    continue;
-                }
-            };
-            let actions: Vec<ActionSpec> = match serde_json::from_value(auto.actions_spec.clone()) {
-                Ok(a) => a,
-                Err(err) => {
-                    tracing::warn!(automation_id = %auto.id, error = %err, "skipping automation with invalid actions_spec");
-                    continue;
-                }
-            };
-
-            match trigger {
+        for rule in rules.matching(&event.name) {
+            let auto = &rule.auto;
+            match &rule.trigger {
                 TriggerSpec::Reactive {
                     event_name_prefix,
                     resource_kind,
@@ -362,7 +361,7 @@ impl AutomationEngine {
                     within_ms,
                     group_by_resource,
                 } => {
-                    if !matches_prefix(&event_name_prefix, &event.name)
+                    if !matches_prefix(event_name_prefix, &event.name)
                         || !matches_resource(
                             resource_kind.as_deref(),
                             resource_id.as_deref(),
@@ -373,12 +372,12 @@ impl AutomationEngine {
                     }
                     if let Err(err) = self
                         .evaluate_reactive(
-                            &auto,
+                            auto,
                             event,
-                            actions,
-                            threshold,
-                            within_ms,
-                            group_by_resource,
+                            rule.actions.clone(),
+                            *threshold,
+                            *within_ms,
+                            *group_by_resource,
                             action_tasks,
                             action_sem,
                         )
@@ -399,11 +398,11 @@ impl AutomationEngine {
                     }
                     if let Err(err) = self
                         .evaluate_proactive_event(
-                            &auto,
+                            auto,
                             event,
-                            &after_event_prefix,
-                            &expect_event_prefix,
-                            within_ms,
+                            after_event_prefix,
+                            expect_event_prefix,
+                            *within_ms,
                             delay_queue,
                             active_keys,
                         )
@@ -837,6 +836,76 @@ mod tests {
 
         shutdown.cancel();
         handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn index_refreshes_between_events_and_preserves_order_for_overlapping_prefixes() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5000, true).await.unwrap());
+        let engine = AutomationEngine::new(
+            storage.clone(),
+            Arc::new(InMemoryBroker::new(16)),
+            Arc::new(RecordingExecutor::default()),
+        );
+        let empty = engine.rule_index().await.unwrap();
+        assert_eq!(empty.matching("订单.已发送").count(), 0);
+        let mut cmd = UpsertAutomation {
+            name: "overlap".into(),
+            enabled: true,
+            trigger: TriggerSpec::Proactive {
+                after_event_prefix: "订单".into(),
+                expect_event_prefix: "订单.".into(),
+                resource_kind: None,
+                within_ms: 1000,
+            },
+            actions: vec![ActionSpec::LogAlert {
+                level: "info".into(),
+                message: "ok".into(),
+            }],
+        };
+        let a = storage
+            .automations()
+            .upsert_automation(cmd.clone())
+            .await
+            .unwrap();
+        cmd.name = "wildcard".into();
+        cmd.trigger = TriggerSpec::Reactive {
+            event_name_prefix: "*".into(),
+            resource_kind: None,
+            resource_id: None,
+            threshold: 1,
+            within_ms: 1000,
+            group_by_resource: false,
+        };
+        let b = storage
+            .automations()
+            .upsert_automation(cmd.clone())
+            .await
+            .unwrap();
+        let full = engine.rule_index().await.unwrap();
+        assert!(Arc::ptr_eq(&full, &engine.rule_index().await.unwrap()));
+        assert_eq!(
+            full.matching("订单.已发送")
+                .map(|r| r.auto.id)
+                .collect::<Vec<_>>(),
+            vec![a.id, b.id]
+        );
+        assert_eq!(full.matching("other").count(), 1);
+        cmd.enabled = false;
+        storage.automations().upsert_automation(cmd).await.unwrap();
+        assert_eq!(
+            engine.rule_index().await.unwrap().matching("other").count(),
+            0
+        );
+        storage.automations().delete_automation(a.id).await.unwrap();
+        assert_eq!(
+            engine
+                .rule_index()
+                .await
+                .unwrap()
+                .matching("订单.已发送")
+                .count(),
+            0
+        );
     }
 
     #[tokio::test]
