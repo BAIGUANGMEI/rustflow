@@ -2,6 +2,17 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.3.4] — 2027-01-01
+
+### Log delivery and storage
+- SQLite and PostgreSQL write logs in batches. Replaying a gRPC stream with the same IDs keeps each original record, delivers new entries and avoids duplicate live events. `accepted` counts rows newly inserted by the acknowledged attempt. REST submissions and empty gRPC IDs still get fresh IDs.
+- The Rust and Python SDKs drain queued logs in bounded batches. SDKs and workers retry transient failures with the original IDs. The SDK log sender splits oversized messages on UTF-8 boundaries. Full queues and exhausted retries can still lose logs.
+- Long-running streams flush sparse entries after 100 ms. A shutdown that interrupts a stream returns `Unavailable` so clients can retry. PostgreSQL displays NUL bytes as `␀` in log and worker diagnostic text so a failed process can reach its terminal state.
+- History and live streams share inclusive microsecond time filters and match both `WARN` and `WARNING`. Add `report_gaps=true` to the SSE subscription to detect a slow reader. Refresh history and merge by ID after a gap or reconnect.
+
+### Upgrade
+- Upgrade every server first, then restart workers and update the SDKs. The database schema is unchanged since v0.3.3. Custom log repositories that skip only some entries must implement `insert_logs_returning_ids` to report the newly persisted IDs.
+
 ## [0.3.3] — 2026-12-31
 
 ### Worker output and cancellation
