@@ -109,8 +109,10 @@ python benchmarks/scale/figures.py --output target/figures --preview
 ```
 
 The tables check reads the committed data and verifies the numeric rows in
-both READMEs and the detailed report. Use `tables.py --write` to update those
-rows when replacing the dataset. Review the surrounding prose separately.
+both READMEs, the detailed report and the two website benchmark guides.
+Use `tables.py --write` to update those rows when replacing the dataset.
+The interactive site chart imports `summary.csv` directly. Review the
+surrounding prose separately.
 
 The rate estimate is the median of the three group rates, with whiskers
 spanning the smallest and largest measured rates. Completion percentiles

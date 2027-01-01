@@ -10,6 +10,7 @@ export default {
     app.component('HomeLanding', defineAsyncComponent(() => import('./components/HomeLanding.vue')))
     app.component('InteractiveDemo', defineAsyncComponent(() => import('./components/InteractiveDemo.vue')))
     app.component('ArchitectureDiagram', defineAsyncComponent(() => import('./components/ArchitectureDiagram.vue')))
+    app.component('BenchmarkFigure', defineAsyncComponent(() => import('./components/BenchmarkFigure.vue')))
     app.component('BenchmarkShowcase', defineAsyncComponent(() => import('./components/BenchmarkShowcase.vue')))
   },
 } satisfies Theme
