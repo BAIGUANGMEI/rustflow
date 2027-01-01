@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.8.6] - 2027-01-01
+
+### Dynamic DAG scale and recovery checks
+- Release outgoing edge memory as parents finish. Add a million-node scheduler benchmark, a real SDK and CLI scale check, crash recovery for partially mapped work on SQLite and PostgreSQL, and replay checks for packaged releases.
+
 ## [0.8.5] - 2027-01-01
 
 ### Durable dynamic DAGs
