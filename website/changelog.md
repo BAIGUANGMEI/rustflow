@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.8.3] — 2027-01-01
+
+### Runtime map and reduce
+- Expand list outputs into tasks under a graph-wide concurrency bound. Reduce ordered groups in a tree with bounded fan-in and record positional edges without all-to-all links.
+
 ## [0.8.2] — 2027-01-01
 
 ### Bounded loop execution
