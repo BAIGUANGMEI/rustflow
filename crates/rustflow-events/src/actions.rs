@@ -22,7 +22,7 @@ use rustflow_core::{
 use rustflow_storage::{StorageBackend, plan_deployment_run};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -135,7 +135,7 @@ fn build_webhook_request(
 }
 
 /// Context passed to an [`ActionExecutor`] when an automation fires.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActionContext {
     pub automation_id: AutomationId,
     pub automation_name: String,
@@ -151,6 +151,16 @@ pub struct ActionContext {
 #[async_trait]
 pub trait ActionExecutor: Send + Sync + fmt::Debug {
     async fn execute(&self, action: &ActionSpec, ctx: &ActionContext) -> Result<()>;
+
+    /// Durable runners supply the same identity on every attempt.
+    async fn execute_keyed(
+        &self,
+        action: &ActionSpec,
+        ctx: &ActionContext,
+        _key: Option<&str>,
+    ) -> Result<()> {
+        self.execute(action, ctx).await
+    }
 }
 
 /// Builds the default `rustls` TLS client configuration backed by Mozilla root CAs
@@ -404,12 +414,36 @@ impl DefaultActionExecutor {
 #[async_trait]
 impl ActionExecutor for DefaultActionExecutor {
     async fn execute(&self, action: &ActionSpec, ctx: &ActionContext) -> Result<()> {
+        self.execute_keyed(action, ctx, None).await
+    }
+
+    async fn execute_keyed(
+        &self,
+        action: &ActionSpec,
+        ctx: &ActionContext,
+        key: Option<&str>,
+    ) -> Result<()> {
         match action {
             ActionSpec::TriggerDeployment {
                 deployment_id,
                 parameters,
                 name_prefix,
             } => {
+                if let Some(key) = key
+                    && let Some(existing) = self
+                        .storage
+                        .flow_runs()
+                        .get_flow_run_by_idempotency_key(key)
+                        .await?
+                {
+                    return if existing.deployment_id == Some(*deployment_id) {
+                        Ok(())
+                    } else {
+                        Err(RustflowError::Conflict(
+                            "action identity already belongs to a different deployment".into(),
+                        ))
+                    };
+                }
                 let dep = self
                     .storage
                     .deployments()
@@ -438,10 +472,23 @@ impl ActionExecutor for DefaultActionExecutor {
                     name: run_name,
                     initial_state: plan.initial_state,
                     parameters: merged_params,
-                    idempotency_key: None,
+                    idempotency_key: key.map(str::to_owned),
                     skip_late_expiration: false,
                 };
-                let run = self.storage.flow_runs().create_flow_run(cmd).await?;
+                let run = match self
+                    .storage
+                    .flow_runs()
+                    .create_flow_run_with_outcome(cmd)
+                    .await?
+                {
+                    rustflow_storage::FlowRunCreation::Created(run) => run,
+                    rustflow_storage::FlowRunCreation::Existing(run)
+                        if run.deployment_id == Some(*deployment_id) =>
+                    {
+                        return Ok(());
+                    }
+                    _ => return Err(RustflowError::Conflict("action identity collision".into())),
+                };
                 for old_run in plan.superseded {
                     let reason = format!(
                         "superseded by automation `{}` (collision_strategy=cancel_old)",
@@ -538,9 +585,14 @@ impl ActionExecutor for DefaultActionExecutor {
                 Ok(())
             }
             ActionSpec::Webhook { url, headers } => {
+                let mut headers = headers.clone();
+                if let Some(key) = key {
+                    headers.retain(|name, _| !name.eq_ignore_ascii_case("Idempotency-Key"));
+                    headers.insert("Idempotency-Key".into(), key.into());
+                }
                 Self::send_webhook(
                     url,
-                    headers,
+                    &headers,
                     ctx,
                     self.tls_config.as_ref(),
                     self.allow_private_networks,
@@ -767,16 +819,16 @@ mod tests {
             .await
             .unwrap();
 
-        exec.execute(
-            &ActionSpec::TriggerDeployment {
-                deployment_id: dep.id,
-                parameters: json!({ "env": "prod" }),
-                name_prefix: Some("auto".to_string()),
-            },
-            &ctx,
-        )
-        .await
-        .expect("cancel_new creates cancelled run");
+        let action = ActionSpec::TriggerDeployment {
+            deployment_id: dep.id,
+            parameters: json!({"env":"prod"}),
+            name_prefix: Some("auto".to_string()),
+        };
+        for _ in 0..2 {
+            exec.execute_keyed(&action, &ctx, Some("rf:action:stable"))
+                .await
+                .unwrap();
+        }
 
         assert_eq!(notify_count.load(Ordering::SeqCst), 0);
         let runs = storage
@@ -790,6 +842,10 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(
+            runs.iter().filter(|r| r.name == "auto-guarded-dep").count(),
+            1
+        );
         let created = runs.iter().find(|r| r.name == "auto-guarded-dep").unwrap();
         assert_eq!(created.state_type, StateType::Cancelled);
     }

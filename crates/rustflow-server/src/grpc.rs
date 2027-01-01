@@ -255,6 +255,15 @@ impl OrchestrationService for OrchestrationGrpcService {
         request: Request<v1::CreateFlowRunRequest>,
     ) -> Result<Response<v1::FlowRunMessage>, Status> {
         let req = request.into_inner();
+        if req
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("rf:action:"))
+        {
+            return Err(Status::invalid_argument(
+                "rf:action: is reserved for automation jobs",
+            ));
+        }
         let flow_id: FlowId = parse_id(&req.flow_id, "flow_id")?;
         let deployment_id: Option<DeploymentId> = parse_opt_id(req.deployment_id, "deployment_id")?;
         let work_pool_id: Option<WorkPoolId> = parse_opt_id(req.work_pool_id, "work_pool_id")?;
