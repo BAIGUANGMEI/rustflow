@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.5.2] - 2027-01-01
+
+### Indexed automation matching
+- Decode enabled rules once per database revision and find candidate rules by event prefix. Wildcards and overlapping proactive prefixes retain their order and single evaluation semantics.
+- Migration 17 tracks committed edits, disables and deletes across replicas. Custom repositories can keep reloading definitions without revision support.
+
 ## [0.5.1] - 2027-01-01
 
 ### Incremental scheduler

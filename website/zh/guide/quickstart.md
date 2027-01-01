@@ -2,19 +2,19 @@
 
 ## 环境要求
 
-- **预编译单二进制（`v0.5.1`，推荐）**：零运行时依赖，Release 压缩包已内置 Web UI、SQLite/PostgreSQL、Redis/NATS 与 Process/Docker/Kubernetes 驱动。
+- **预编译单二进制（`v0.5.2`，推荐）**：零运行时依赖，Release 压缩包已内置 Web UI、SQLite/PostgreSQL、Redis/NATS 与 Process/Docker/Kubernetes 驱动。
 - **Python SDK（可选）**：安装预编译 `abi3-py311` wheel 只需 Python `>= 3.11`（无需安装 Rust 工具链）。
 - **源码编译（仅在自行编译时需要）**：Rust `>= 1.95`（Edition 2024；无需系统 `protoc`，由 `protoc-bin-vendored` 自动提供）。
 - **生产集群与容器驱动（可选）**：Docker Desktop 或 Docker Engine。
 
 ## 1. 安装并启动单二进制本地模式（SQLite WAL）
 
-从 [GitHub Releases（`v0.5.1`）](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.5.1) 下载对应平台压缩包：
+从 [GitHub Releases（`v0.5.2`）](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.5.2) 下载对应平台压缩包：
 
 **Linux（`x86_64`）**
 
 ```bash
-VERSION=v0.5.1
+VERSION=v0.5.2
 TARGET=x86_64-unknown-linux-gnu
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -26,7 +26,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **macOS（`aarch64` / Apple Silicon）**
 
 ```bash
-VERSION=v0.5.1
+VERSION=v0.5.2
 TARGET=aarch64-apple-darwin
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -39,7 +39,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 **Windows（`x64` / PowerShell）**
 
 ```powershell
-$Version = "v0.5.1"
+$Version = "v0.5.2"
 $Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip.sha256" -OutFile "$Zip.sha256"
@@ -78,12 +78,12 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 
 ## 2. 使用 Python SDK 运行第一个工作流
 
-从 [GitHub Releases（`v0.5.1`）](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.5.1) 下载对应系统的 `abi3-py311` wheel 并直接安装（无需安装 Rust 工具链）：
+从 [GitHub Releases（`v0.5.2`）](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.5.2) 下载对应系统的 `abi3-py311` wheel 并直接安装（无需安装 Rust 工具链）：
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install ./rustflow-0.5.1-cp311-abi3-*.whl
+pip install ./rustflow-0.5.2-cp311-abi3-*.whl
 python -c "import rustflow; print(rustflow.__file__)"
 ```
 
