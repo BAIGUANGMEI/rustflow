@@ -35,17 +35,17 @@ const chapters = computed(() => [
   {
     at: 0,
     title: zh.value ? '任务依赖' : 'Task graph',
-    detail: zh.value ? '读取超时后自动重试，再并行计算订单量和销售额。' : 'After a retry, two tasks calculate order counts and revenue in parallel.',
+    detail: zh.value ? '读取超时后重试，并行计算订单量和销售额。' : 'Two tasks count orders and sum sales in parallel after a retry.',
   },
   {
     at: 5,
     title: zh.value ? '甘特图' : 'Gantt chart',
-    detail: zh.value ? '对比四个任务的用时，定位重试带来的等待。' : 'Compare all four tasks and see how much time the retry took.',
+    detail: zh.value ? '对比四个任务的用时，定位重试带来的等待。' : 'Compare task durations and spot the wait for a retry.',
   },
   {
     at: 8.2,
     title: zh.value ? '渠道日报' : 'Sales report',
-    detail: zh.value ? '查看网页、应用和门店三个渠道的汇总表。' : 'Open the saved report for web, app and in-store sales.',
+    detail: zh.value ? '查看网页、应用和门店三个渠道的汇总表。' : 'See the totals for web, app and in-store orders.',
   },
 ])
 const active = computed(() => {
@@ -87,8 +87,8 @@ onUnmounted(() => {
 <template>
   <div class="recording" :class="{ wide }">
     <div v-if="wide" class="intro">
-      <h2>{{ zh ? '跟踪一次订单处理' : 'Follow an order workflow' }}</h2>
-      <p>{{ zh ? '这段工作台录屏展示了 120 笔模拟订单的处理过程。' : 'Watch the workbench process 120 sample orders.' }}</p>
+      <h2>{{ zh ? '从订单到日报' : 'From orders to a report' }}</h2>
+      <p>{{ zh ? '跟踪 120 笔模拟订单的处理过程。点击时间点，暂停查看运行细节。' : 'Trace 120 sample orders through a Python flow. Select a timestamp to pause at that step.' }}</p>
     </div>
     <div class="media">
       <video v-if="!failed" ref="player" muted playsinline loop :controls="!ready || expanded" preload="metadata"
@@ -167,12 +167,12 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--vp-c-brand-1); 
 small { display: block; margin-top: 4px; font-size: 14px; font-weight: 400; }
 .wide { margin: 0; }
 @media (min-width: 901px) {
-  .wide { grid-template-columns: minmax(0, 1.87fr) minmax(296px, 1fr); column-gap: clamp(36px, 5vw, 76px); grid-template-rows: 1fr auto 1fr; }
+  .wide { grid-template-columns: minmax(0, 1.87fr) minmax(296px, 1fr); column-gap: clamp(36px, 5vw, 76px); grid-template-rows: auto auto auto; }
   .wide .media { grid-column: 1; grid-row: 1 / 4; }
   .intro { align-self: end; }
   .wide .chapters { flex-direction: column; }
-  .wide .chapters button {
-    border-style: solid; border-width: 0 0 0 3px; flex-direction: row; gap: 15px; align-items: baseline;
+  .wide :where(.chapters) button {
+    border: 0; border-left: 3px solid var(--rf-border); flex-direction: row; gap: 15px; align-items: baseline;
     text-align: left; padding: 10px 0 10px 17px; font-size: 16px;
   }
   .wide .source { align-self: start; }

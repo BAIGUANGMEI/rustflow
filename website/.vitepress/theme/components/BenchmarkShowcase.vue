@@ -83,7 +83,7 @@ const precision = computed(() => rate.value ? 2 : 1)
 .picker { gap: 2px; background: var(--rf-surface-2); padding: 3px; border-radius: 9px; }
 .picker span, .picker button { font-size: 13px; font-weight: 600; padding: 0 11px; line-height: 34px; }
 .picker span { color: var(--rf-text-2); }
-.picker button { min-width: 38px; border-radius: 6px; }
+.picker button { white-space: nowrap; min-width: 38px; border-radius: 6px; }
 .picker button:hover { color: var(--vp-c-brand-1); }
 .picker button[aria-pressed="true"] { background: #193958; color: white; }
 .dark .picker button[aria-pressed="true"] { background: #cde4f6; color: #122c48; }
@@ -107,8 +107,8 @@ summary { font-size: 14px; color: var(--vp-c-brand-1); font-weight: 600; cursor:
 .bench th, .bench td { padding: 5px 8px; }
 .bench th:first-child { text-align: left; }
 @media (max-width: 620px) {
-  .selectors { flex-direction: column; align-items: stretch; gap: 8px; }
-  .picker button { flex: 1; padding: 0 6px; }
+  .selectors { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; }
+  .picker button { flex: 1 1 auto; padding: 0 6px; }
   .reading { grid-template-columns: 1fr auto; gap: 4px; padding: 8px 0 11px; }
   .track { grid-row: 2; grid-column: 1 / -1; }
 }

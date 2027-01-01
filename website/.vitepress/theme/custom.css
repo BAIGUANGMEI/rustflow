@@ -1,9 +1,14 @@
-/* rustflow Brand Theme — Aligned with the Embedded Orchestration Workbench */
+/* Shared palette for the documentation and workflow examples. */
 
 :root {
   --vp-nav-logo-height: 28px;
-  --vp-c-brand-1: #ea580c;
-  --vp-c-brand-2: #f97316;
+  --vp-c-text-1: #112d48;
+  --vp-c-text-2: #45617e;
+  --vp-c-bg-alt: #f4f8fd;
+  --vp-c-bg-soft: #f2f6fc;
+  --vp-c-divider: #dce6f3;
+  --vp-c-brand-1: #b94008;
+  --vp-c-brand-2: #cd490b;
   --vp-c-brand-3: #c2410c;
   --vp-c-brand-soft: rgba(234, 88, 12, 0.12);
 
@@ -14,8 +19,8 @@
   --rf-console: #0e1726;
   --rf-border: #d5dde9;
   --rf-border-subtle: rgba(15, 23, 42, 0.08);
-  --rf-text: #0f172a;
-  --rf-text-2: #475569;
+  --rf-text: #112d48;
+  --rf-text-2: #435f79;
   --rf-text-muted: #64748b;
   --rf-ok: #059669;
   --rf-ok-soft: rgba(5, 150, 105, 0.12);
@@ -31,7 +36,9 @@
 }
 
 .dark {
-  --vp-c-brand-1: #f97316;
+  --vp-c-text-1: #eef3fb;
+  --vp-c-text-2: #b3c4d8;
+  --vp-c-brand-1: #ff984f;
   --vp-c-brand-2: #fb923c;
   --vp-c-brand-3: #ea580c;
   --vp-c-brand-soft: rgba(249, 115, 22, 0.14);
@@ -256,12 +263,13 @@
 }
 
 .rf-home {
-  --vp-layout-max-width: 1200px;
+  --vp-layout-max-width: 1280px;
   --vp-c-gutter: var(--rf-border-subtle);
 }
 
 .VPNavBarTitle .title {
-  font-size: 20px;
+  color: var(--rf-text);
+  font-size: 21px;
   font-weight: 680;
   letter-spacing: -0.035em;
 }

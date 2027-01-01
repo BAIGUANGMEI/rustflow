@@ -3,15 +3,18 @@
 ```python [Python]
 from rustflow import flow, task
 
-@task(retries=2)
-def total(orders):
-    return sum(orders)
+@task
+def subtotal(orders, price):
+    return orders * price
 
 @flow
-def daily_report():
-    return total([42, 18, 60])
+def daily_revenue():
+    web = subtotal.submit(72, 25)
+    app = subtotal.submit(36, 30)
+    store = subtotal.submit(12, 45)
+    return web.result() + app.result() + store.result()
 
-print(daily_report())
+print(daily_revenue())  # 3420
 ```
 
 ```rust [Rust]
