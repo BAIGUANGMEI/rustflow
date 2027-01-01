@@ -1,5 +1,72 @@
 # Benchmarks
 
+## v0.5.6 stress and regression checks
+
+The two reports are single observations on the same Windows host (32 logical
+processors available to the CLI, rustc 1.101.0, release build, PostgreSQL 17
+in Docker on loopback). Each workload gets a new database. Setup is excluded.
+The [first run](performance/0.5.6-serial.json) uses sequential deployment
+evaluation. The [release run](performance/0.5.6.json) overlaps independent
+deployments, up to half the primary connection limit and at most eight.
+A single writer or an unknown backend remains serial. A deployment's slots,
+collisions and catch-up pages are evaluated in order. Each replica has its
+own budget. Leave room for API, worker and delivery traffic.
+
+| Measurement | Before bounded parallelism | Release run |
+| --- | ---: | ---: |
+| 10,000 schedules, cold scan (ms) | 55.81 | 59.22 |
+| 100 idle scans, p50 (ms) | 2.14 | 2.17 |
+| 100 idle scans, p95 (ms) | 2.26 | 2.66 |
+| 100 idle scans, p99 (ms) | 2.42 | 2.93 |
+| 1,000 simultaneous schedules, total (ms) | 4,977.36 | 779.15 |
+| 10,000 claims (runs/s) | 16,680.74 | 18,331.38 |
+| Claim batches, p99 (ms) | 155.18 | 146.20 |
+| 10,000 published events (events/s) | 1,091.16 | 1,081.96 |
+| Ten-event batches, p99 (ms) | 11.14 | 11.62 |
+| 1,000 gRPC workflows (flows/s) | 114.79 | 114.88 |
+| gRPC latency, p99 (ms) | 619.12 | 633.51 |
+| gRPC time including drain (ms) | 17,183.59 | 17,311.04 |
+| 10,000 events, time through both queues (ms) | 13,154.13 | 13,249.26 |
+
+The burst benefits most from overlapping independent work. Cold scan time
+and idle p95 increased slightly in this pair. The other workloads are checks
+for regressions, and small changes in a single trial may reflect host load.
+
+The burst warms 9,000 idle and 1,000 soon-due schedules, then jumps the clock
+to their common deadline. The measured tick must create exactly 1,000 runs,
+with a persisted key for each slot and none on an immediate repeat. This
+covers scheduling, excluding execution by workers. A full burst contributes
+one wall-clock sample. Its percentile fields equal that sample.
+
+Claims use 128 asynchronous clients, 16 database connections and a limit
+of 16 runs per batch. The server workload runs two tasks per flow at
+concurrency 64 with 1,000 idle deployments and 1,000 unrelated rules.
+The backlog starts with 10,000 jobs in each of two queues and 1,000
+unrelated rules. Both delivery workloads use the in-memory broker. Separate
+CI drills exercise Redis 7 and NATS JetStream failures. Do not infer
+multi-host capacity, service availability or a 72-hour soak from this run.
+
+### Repeat the measurements
+
+Use Python 3.11 or newer. For PostgreSQL, cache the Docker image locally
+first. The harness binds an ephemeral loopback port and removes its own
+container on exit. Without `--postgres` it uses isolated SQLite files.
+The default smoke profile runs in CI and checks counts, positive timings
+and percentile ordering without enforcing a hardware-dependent speed.
+
+```sh
+cargo build --locked --release -p rustflow-bench
+docker pull postgres:17-alpine
+python scripts/check_performance.py target/release/rustflow-bench --postgres --profile stress --repeat 3 --output target/before.json
+# Rebuild the revision to compare, keeping the same host and profile.
+python scripts/check_performance.py target/release/rustflow-bench --postgres --profile stress --repeat 3 --output target/after.json --baseline target/before.json --max-slowdown 0.20
+```
+
+On Windows append `.exe` to the binary name. The last command reports any
+increase over the example 20% tolerance in median elapsed time, including
+a separate gRPC drain check. Use a locally calibrated tolerance. Review
+the per-run p95 and p99 samples even when the median is stable.
+
 ## v0.5.5 delivery recovery
 
 The PostgreSQL comparison used the same commands as v0.5.0. Fanout reached

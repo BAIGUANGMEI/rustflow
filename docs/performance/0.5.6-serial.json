@@ -1,0 +1,121 @@
+{
+  "backend": "postgres",
+  "workloads": {
+    "scheduler": {
+      "iterations": 100,
+      "deployments": 10000
+    },
+    "burst": {
+      "iterations": 1000,
+      "deployments": 9000
+    },
+    "claims": {
+      "iterations": 10000,
+      "concurrency": 128,
+      "claim_batch": 16,
+      "pool_size": 16
+    },
+    "events": {
+      "iterations": 10000
+    },
+    "grpc": {
+      "iterations": 1000,
+      "concurrency": 64,
+      "deployments": 1000,
+      "rules": 1000,
+      "pool_size": 16
+    },
+    "backlog": {
+      "iterations": 10000,
+      "rules": 1000
+    }
+  },
+  "repeats": 1,
+  "samples": [
+    {
+      "suite": "scheduler_cold",
+      "backend": "postgres",
+      "ops": 1,
+      "concurrency": 1,
+      "elapsed_ms": 55.813500000000005,
+      "ops_per_sec": 17.916812240766124,
+      "latency_samples": 1,
+      "p50_ms": 55.813500000000005,
+      "p95_ms": 55.813500000000005,
+      "p99_ms": 55.813500000000005
+    },
+    {
+      "suite": "scheduler_idle",
+      "backend": "postgres",
+      "ops": 100,
+      "concurrency": 1,
+      "elapsed_ms": 215.7947,
+      "ops_per_sec": 463.4034107417837,
+      "latency_samples": 100,
+      "p50_ms": 2.139,
+      "p95_ms": 2.2631,
+      "p99_ms": 2.4242
+    },
+    {
+      "suite": "scheduler_burst",
+      "backend": "postgres",
+      "ops": 1000,
+      "concurrency": 1,
+      "elapsed_ms": 4977.3559000000005,
+      "ops_per_sec": 200.90988470404537,
+      "latency_samples": 1,
+      "p50_ms": 4977.3559000000005,
+      "p95_ms": 4977.3559000000005,
+      "p99_ms": 4977.3559000000005
+    },
+    {
+      "suite": "work_claiming_contention",
+      "backend": "postgres",
+      "ops": 10000,
+      "concurrency": 128,
+      "elapsed_ms": 599.4938,
+      "ops_per_sec": 16680.739650685297,
+      "latency_samples": 625,
+      "p50_ms": 111.04740000000001,
+      "p95_ms": 136.42499999999998,
+      "p99_ms": 155.17839999999998
+    },
+    {
+      "suite": "event_ingest_and_fanout",
+      "backend": "postgres",
+      "ops": 10000,
+      "concurrency": 1,
+      "elapsed_ms": 9164.5676,
+      "ops_per_sec": 1091.1589544060978,
+      "latency_samples": 1000,
+      "p50_ms": 8.9817,
+      "p95_ms": 10.4096,
+      "p99_ms": 11.1425
+    },
+    {
+      "suite": "grpc_end_to_end",
+      "backend": "postgres",
+      "ops": 1000,
+      "concurrency": 64,
+      "elapsed_ms": 8711.518999999998,
+      "drained_ms": 17183.594,
+      "ops_per_sec": 114.79054341728464,
+      "latency_samples": 1000,
+      "p50_ms": 547.2617,
+      "p95_ms": 608.7872,
+      "p99_ms": 619.1202
+    },
+    {
+      "suite": "backlog_drain",
+      "backend": "postgres",
+      "ops": 10000,
+      "concurrency": 1,
+      "elapsed_ms": 13154.125399999999,
+      "ops_per_sec": 760.2177792831442,
+      "latency_samples": 10000,
+      "p50_ms": 1128.8931,
+      "p95_ms": 2091.3478,
+      "p99_ms": 2171.7431
+    }
+  ]
+}
