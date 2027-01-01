@@ -122,3 +122,25 @@ Only use this on workflows designed for re-entry. Code outside durable steps
 will execute again. The server does not restore Python stacks or local variables.
 A resume request does not alter or cancel earlier attempts. The run's root ID
 links attempts across failures.
+
+## Test the restart boundary
+
+With the current CLI built and the Python SDK installed in a virtual environment,
+run the following from the repository root.
+
+```sh
+python -m pytest -v crates/rustflow-sdk-python/tests/test_durable_restart.py
+```
+
+SQLite runs by default. Set `RUSTFLOW_CLI_BIN` to select the binary. To include
+PostgreSQL, set `RUSTFLOW_TEST_RECOVERY_POSTGRES_URL` to a **disposable** database.
+The server applies migrations and the test creates runs, a pool and checkpoints.
+The SDK CI job provides its own PostgreSQL 17 service.
+
+The test terminates the job process after writing an external marker but before
+committing the second result. It stops the worker and kills the API process.
+After restarting the API, the test checks the first result and the pending
+intent, reconciles the marker, and resumes on a fresh worker. A second server
+restart verifies that a duplicate resume request returns the same completed
+attempt. This tests process loss with the database intact. Database loss and
+automatic recovery of arbitrary external side effects are outside this test.

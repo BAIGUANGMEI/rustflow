@@ -143,6 +143,20 @@ jobs:
   test-python-sdk:
     name: PyO3 Python SDK E2E
     runs-on: ubuntu-latest
+    services:
+      checkpoint-postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rustflow
+          POSTGRES_PASSWORD: rustflow
+          POSTGRES_DB: rustflow_recovery
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U rustflow -d rustflow_recovery"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -162,6 +176,8 @@ jobs:
         run: cargo clippy --locked --manifest-path crates/rustflow-sdk-python/Cargo.toml --all-targets -- -D warnings
       - run: cargo build --locked -p rustflow-cli
       - working-directory: crates/rustflow-sdk-python
+        env:
+          RUSTFLOW_TEST_RECOVERY_POSTGRES_URL: postgres://rustflow:rustflow@127.0.0.1:5432/rustflow_recovery
         run: |
           python -m venv .venv
           source .venv/bin/activate
