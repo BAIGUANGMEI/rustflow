@@ -1,5 +1,33 @@
 # Event delivery and incident review
 
+## Upgrading to 0.4.0
+
+Stop old writers and background services together, back up the database and
+let one upgraded server migrate it before starting the others. Avoid mixing
+broker-driven and inbox-driven automation engines. Old events are deliberately
+excluded. Review earlier incidents separately.
+
+Webhooks return 202 once the event, broker outbox and automation inbox commit.
+Send one nonblank `Idempotency-Key` (up to 256 ASCII bytes) per business request.
+Retries with the same slug, key and equivalent JSON return the original event.
+Changed JSON returns 409. Use an opaque key without secrets. Without a key each
+request creates a new event. Store the response ID. A failed storage check or
+an observed backlog of 100,000 pending jobs in any queue returns 503 for new
+webhooks. The threshold is an admission check, so concurrent requests can
+slightly exceed it. The readiness probe follows this check. A broker outage
+alone degrades health but permits durable intake while capacity remains.
+
+Every server drains publication jobs with expiring claims and backoff. A
+background or all-role server must be running to process the automation inbox.
+The database drives rule evaluation even during Redis downtime or stream
+trimming. SSE and gRPC subscriptions are live feeds and can see duplicates or
+out-of-order events. Correlate by event ID. Use the same distributed broker
+configuration on every replica. The in-memory broker is local to one process.
+Standalone Rust users of EventIngestor must run its dispatcher. The server
+starts it automatically. Automation actions in 0.4.0 still execute in memory.
+
+## Earlier incidents
+
 Use the event ID returned by a webhook or recorded in a publication warning.
 For incidents before reliable dispatch, restrict the search to the affected IDs,
 an automation that was enabled at the time and a verified incident window.

@@ -330,3 +330,8 @@ grpcurl -plaintext \
 ```
 
 For Python integration using the native PyO3 SDK, see [`crates/rustflow-sdk-python/`](../crates/rustflow-sdk-python/).
+
+### Reliable webhook intake
+
+See [Event delivery and incident review](event-recovery.md) for the 0.4.0
+acceptance contract, optional Idempotency-Key header, and recovery procedures.
