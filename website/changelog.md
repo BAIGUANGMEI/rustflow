@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.5.4] — 2027-01-01
+
+### Work claiming and database capacity
+- Apply locked PostgreSQL claims and their transition audit entries in ordered pages. Capacity checks still use transaction locks and a fresh count after lock acquisition.
+- Prometheus exposes rustflow_db_pool_size, rustflow_db_pool_idle and rustflow_db_pool_max for the primary PostgreSQL or SQLite writer pool.
+
 ## [0.5.3] — 2027-01-01
 
 ### PostgreSQL event storage
