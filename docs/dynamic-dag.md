@@ -181,3 +181,16 @@ on a fresh worker. It checks that each item ran once and the sum is correct.
 Both commands start an isolated SQLite server. To cover PostgreSQL as well,
 set `RUSTFLOW_TEST_RECOVERY_POSTGRES_URL` to a disposable test database.
 Tests migrate and write to that database. Never use a live instance.
+
+## Diagram snapshots
+
+Call `dag.to_mermaid()` between stages to generate a Mermaid flowchart.
+Save it in a Mermaid code block or use a local renderer. For example,
+capture a snapshot before requesting [human approval](durable-waits.md)
+and another after adding the newly selected tasks. Export validates
+the graph without executing code. Nodes show their names, operation kinds
+and completion state. Expanded maps and loops stay compact with counts.
+Boolean branch choices are visible. Arbitrary switch keys, arguments and
+task return values are omitted. Keep sensitive data out of node names.
+Names are rendered as text, with punctuation outside a small safe set
+shown as Unicode code points.

@@ -198,6 +198,43 @@ class DAG:
         key = node_key(name, **coordinates)
         return self._journal.submit(key, op, args, kwargs, parents)
 
+    def to_mermaid(self) -> str:
+        """Snapshot the registered graph without dispatching work or serializing payloads."""
+        if self._running:
+            raise RustflowError("snapshot a DAG between stages")
+        names = list(self._nodes)
+        self._plan(names)
+        ids = {name: f"n{i}" for i, name in enumerate(names)}
+        lines = ["flowchart LR"]
+        for name in names:
+            op = self._nodes[name].operation
+            output = self._outputs.get(name)
+            if isinstance(op, _Fan):
+                kind = f"reduce x{op.fan_in}" if op.fan_in else "map"
+                if not op.fan_in and output is not None:
+                    kind += f" x{len(output.value)}"
+            elif isinstance(op, _Loop):
+                kind = f"loop x{self._iterations.get(name, 0)}"
+            elif isinstance(op, _Choice):
+                # Switch keys may be arbitrary input data.
+                kind = "branch" if op.boolean else "switch"
+                if op.boolean and name in self._decisions:
+                    kind += " " + self._decisions[name]
+            else:
+                kind = "subflow" if hasattr(op, "_rustflow_flow") else "task"
+            phase = "done" if output is not None else "pending"
+            # Generate all identifiers. Never interpolate user markup into directives.
+            label = "".join(c if c.isalnum() or c in " ._-" else f"U+{ord(c):04X}" for c in name)
+            lines.append(f'    {ids[name]}["{label} · {kind} · {phase}"]:::{phase}')
+        for name in names:
+            for parent in self._nodes[name].dependencies:
+                lines.append(f"    {ids[parent]} --> {ids[name]}")
+        lines.extend([
+            "    classDef done fill:#e2f6f1,stroke:#117868,color:#123f38",
+            "    classDef pending fill:#f5f7fb,stroke:#8897ae,color:#304567",
+        ])
+        return "\n".join(lines)
+
     def ref(self, name: str) -> NodeRef:
         """Create a forward reference. Every reference must exist before run()."""
         if not isinstance(name, str) or not name.strip():

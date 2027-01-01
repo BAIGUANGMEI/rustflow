@@ -86,3 +86,33 @@ def test_dynamic_siblings_overlap_and_failure_blocks_descendants(rustflow_server
 
     example()
     assert sorted(calls) == [1, 2]
+
+def test_dynamic_mermaid_snapshots_keep_data_and_directives_out(rustflow_server):
+    calls = []
+
+    @task
+    def echo(value):
+        calls.append(value)
+        return value
+
+    @flow(api_url=rustflow_server)
+    def show():
+        graph = DAG()
+        secret = "private-value"
+        start = graph.add('开始"]\nclick n0 "url', echo, secret)
+        branch = graph.branch("chosen", True, echo, echo, start)
+        first = graph.to_mermaid()
+        assert not calls and "task · pending" in first
+        assert "n0 --> n1" in first and "U+0022" in first
+        assert "\nclick " not in first and secret not in first
+        graph.run()
+        graph.map("more", echo, [branch, branch])
+        middle = graph.to_mermaid()
+        assert "branch true · done" in middle and "map · pending" in middle
+        graph.run()
+        final = graph.to_mermaid()
+        assert "map x2 · done" in final and secret not in final
+        assert final == graph.to_mermaid()
+
+    show()
+    assert len(calls) == 4
