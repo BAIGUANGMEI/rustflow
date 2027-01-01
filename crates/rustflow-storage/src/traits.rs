@@ -691,6 +691,12 @@ pub trait AutomationRepo: Send + Sync {
     /// Lists all currently enabled automation rules.
     async fn list_enabled_automations(&self) -> Result<Vec<Automation>>;
 
+    /// A transactionally maintained revision of rule definitions. Backends
+    /// without change detection return None and reload enabled rules each time.
+    async fn automation_revision(&self) -> Result<Option<i64>> {
+        Ok(None)
+    }
+
     /// Retrieves a specific bucket state for `(automation_id, bucket_key)`.
     async fn get_bucket(
         &self,

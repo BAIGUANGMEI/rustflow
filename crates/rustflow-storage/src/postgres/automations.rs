@@ -193,6 +193,14 @@ impl AutomationRepo for PostgresStorage {
         rows.iter().map(row_to_automation).collect()
     }
 
+    async fn automation_revision(&self) -> Result<Option<i64>> {
+        sqlx::query_scalar("SELECT revision FROM automation_clock WHERE id=1")
+            .fetch_one(self.pool())
+            .await
+            .map(Some)
+            .map_err(map_pg_err)
+    }
+
     async fn list_enabled_automations(&self) -> Result<Vec<Automation>> {
         let rows = sqlx::query(
             "SELECT id, name, enabled, trigger_spec, actions_spec, created_at, updated_at FROM automations WHERE enabled = TRUE ORDER BY created_at ASC, id ASC",

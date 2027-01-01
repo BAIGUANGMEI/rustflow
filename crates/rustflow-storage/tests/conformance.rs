@@ -3374,6 +3374,8 @@ async fn conformance_artifacts_dag_logs_blocks_governance(backend: Arc<dyn Stora
             .expect("delete block")
     );
 
+    let rules = backend.automations();
+    let before = rules.automation_revision().await.unwrap().unwrap();
     // 5. Automation delete
     let auto = backend
         .automations()
@@ -3395,6 +3397,8 @@ async fn conformance_artifacts_dag_logs_blocks_governance(backend: Arc<dyn Stora
         })
         .await
         .expect("upsert auto");
+    let inserted = rules.automation_revision().await.unwrap().unwrap();
+    assert!(inserted > before);
     assert!(
         backend
             .automations()
@@ -3403,6 +3407,7 @@ async fn conformance_artifacts_dag_logs_blocks_governance(backend: Arc<dyn Stora
             .expect("delete auto")
     );
 
+    assert!(rules.automation_revision().await.unwrap().unwrap() > inserted);
     // 6. Governance (workspaces, API keys, audit logs)
     backend
         .governance()

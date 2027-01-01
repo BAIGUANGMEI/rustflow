@@ -204,6 +204,14 @@ impl AutomationRepo for SqliteStorage {
         rows.iter().map(row_to_automation).collect()
     }
 
+    async fn automation_revision(&self) -> Result<Option<i64>> {
+        sqlx::query_scalar("SELECT revision FROM automation_clock WHERE id=1")
+            .fetch_one(self.read_pool())
+            .await
+            .map(Some)
+            .map_err(map_sqlx_err)
+    }
+
     async fn list_enabled_automations(&self) -> Result<Vec<Automation>> {
         let rows = sqlx::query(
             "SELECT id, name, enabled, trigger_spec_json, actions_spec_json, created_at, updated_at FROM automations WHERE enabled = 1 ORDER BY created_at ASC, id ASC",
