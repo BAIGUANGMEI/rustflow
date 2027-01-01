@@ -402,7 +402,7 @@ impl WorkerService for WorkerGrpcService {
             .map_err(map_err_to_status)?;
         let max_concurrent = req.max_concurrent.clamp(1, MAX_WORK_CLAIM_LIMIT);
 
-        let notify = self.work_hub.notifier(pool_id);
+        let wakeup = self.work_hub.wakeup(pool_id);
         let work_hub = self.work_hub.clone();
         let storage = self.storage.clone();
         let shutdown = self.shutdown.clone();
@@ -410,6 +410,8 @@ impl WorkerService for WorkerGrpcService {
         let (tx, rx) = mpsc::channel(1);
 
         tokio::spawn(async move {
+            let mut fallback = false;
+            let mut last_full_check = tokio::time::Instant::now();
             loop {
                 if shutdown.is_cancelled() || tx.is_closed() {
                     break;
@@ -425,81 +427,92 @@ impl WorkerService for WorkerGrpcService {
 
                 // Register notification waiter before checking paused state / capacity / claiming
                 // so wake-ups during DB queries are never missed.
-                let notified = notify.notified();
+                let notified = wakeup.notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                let pool = match storage.work_pools().get_work_pool(pool_id).await {
-                    Ok(p) => p,
-                    Err(err) => {
-                        permit.send(Err(map_err_to_status(err)));
-                        break;
-                    }
-                };
-                if !pool.paused {
-                    match storage
-                        .flow_runs()
-                        .claim_pending_flow_runs_with_capacity(
-                            pool_id,
-                            worker_id,
-                            session_id,
-                            1,
-                            Some(max_concurrent),
-                            now_utc(),
-                        )
-                        .await
-                    {
-                        Ok(mut runs) if !runs.is_empty() => {
-                            let run = runs.remove(0);
-                            if !tx.is_closed() && !shutdown.is_cancelled() {
-                                let source = match run.deployment_id {
-                                    Some(id) => AssignmentSource::load(storage.as_ref(), id).await,
-                                    None => Ok(AssignmentSource::default()),
-                                };
-                                let source = match source {
-                                    Ok(source) => source,
-                                    Err(status) => {
-                                        requeue_undelivered(
-                                            storage.as_ref(),
-                                            run,
-                                            DeliveryFailure::SourceUnavailable,
-                                        )
-                                        .await;
-                                        permit.send(Err(status));
-                                        break;
-                                    }
-                                };
-                                if !tx.is_closed() && !shutdown.is_cancelled() {
-                                    let template_json =
-                                        serde_json::to_string(&pool.base_job_template)
-                                            .unwrap_or_else(|_| "{}".to_string());
-                                    permit.send(Ok(source.assign(run, &template_json)));
-                                    continue;
-                                }
-                            }
-                            requeue_undelivered(
-                                storage.as_ref(),
-                                run,
-                                DeliveryFailure::StreamClosed,
-                            )
-                            .await;
-                            work_hub.notify_pool(pool_id);
-                            break;
-                        }
-                        Ok(_) => {}
+                // Initial, notification and follow-up claims always bypass idle hints.
+                // Still check sessions periodically even if a pool stays empty.
+                if !fallback
+                    || last_full_check.elapsed()
+                        >= Duration::from_millis(DEFAULT_HEARTBEAT_INTERVAL_MS)
+                    || wakeup.due(storage.as_ref(), pool_id).await
+                {
+                    last_full_check = tokio::time::Instant::now();
+                    let pool = match storage.work_pools().get_work_pool(pool_id).await {
+                        Ok(p) => p,
                         Err(err) => {
                             permit.send(Err(map_err_to_status(err)));
                             break;
                         }
+                    };
+                    if !pool.paused {
+                        match storage
+                            .flow_runs()
+                            .claim_pending_flow_runs_with_capacity(
+                                pool_id,
+                                worker_id,
+                                session_id,
+                                1,
+                                Some(max_concurrent),
+                                now_utc(),
+                            )
+                            .await
+                        {
+                            Ok(mut runs) if !runs.is_empty() => {
+                                let run = runs.remove(0);
+                                if !tx.is_closed() && !shutdown.is_cancelled() {
+                                    let source = match run.deployment_id {
+                                        Some(id) => {
+                                            AssignmentSource::load(storage.as_ref(), id).await
+                                        }
+                                        None => Ok(AssignmentSource::default()),
+                                    };
+                                    let source = match source {
+                                        Ok(source) => source,
+                                        Err(status) => {
+                                            requeue_undelivered(
+                                                storage.as_ref(),
+                                                run,
+                                                DeliveryFailure::SourceUnavailable,
+                                            )
+                                            .await;
+                                            permit.send(Err(status));
+                                            break;
+                                        }
+                                    };
+                                    if !tx.is_closed() && !shutdown.is_cancelled() {
+                                        let template_json =
+                                            serde_json::to_string(&pool.base_job_template)
+                                                .unwrap_or_else(|_| "{}".to_string());
+                                        fallback = false;
+                                        permit.send(Ok(source.assign(run, &template_json)));
+                                        continue;
+                                    }
+                                }
+                                requeue_undelivered(
+                                    storage.as_ref(),
+                                    run,
+                                    DeliveryFailure::StreamClosed,
+                                )
+                                .await;
+                                work_hub.notify_pool(pool_id);
+                                break;
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                permit.send(Err(map_err_to_status(err)));
+                                break;
+                            }
+                        }
                     }
                 }
-
                 drop(permit);
-                tokio::select! {
+                fallback = tokio::select! {
                     () = shutdown.cancelled() => break,
                     () = tx.closed() => break,
-                    () = notified => {}
-                    () = tokio::time::sleep(STREAM_PULL_FALLBACK_INTERVAL) => {}
-                }
+                    () = notified => false,
+                    () = tokio::time::sleep(STREAM_PULL_FALLBACK_INTERVAL) => true,
+                };
             }
         });
 
