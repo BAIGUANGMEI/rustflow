@@ -2,6 +2,13 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.4.0] — 2027-01-01
+
+### Durable delivery
+- Webhooks commit the event, broker outbox and automation inbox together. Retry with an Idempotency-Key scoped to the webhook slug. A changed payload returns 409.
+- Expiring claims recover interrupted publications. Rules read the database even when the broker rejects writes. Flow and task state updates now commit their events in the same transaction.
+- Back up storage and stop old writers and background instances before upgrading. No automatic historical replay. Automation actions still run in memory in this version. See docs/event-recovery.md.
+
 ## [0.3.6] — 2027-01-01
 
 ### Event diagnostics
