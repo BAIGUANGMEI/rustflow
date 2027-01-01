@@ -534,50 +534,6 @@ async fn execute_assignment(
     };
     let flow_run_id = flow_run.id.clone();
 
-    let mut rendered = match render_job_template_with_context(
-        &assignment.job_template_json,
-        &flow_run,
-        &api_url,
-        DeploymentTemplateContext {
-            entrypoint: assignment.entrypoint.as_deref(),
-            working_dir: assignment.working_dir.as_deref(),
-            pull_steps_json: assignment.pull_steps_json.as_deref(),
-        },
-    ) {
-        Ok(job) => job,
-        Err(err) => {
-            report_event(
-                &mut client,
-                &worker_id,
-                &session_id,
-                &flow_run_id,
-                "process_failed",
-                format!("template render failed: {err}"),
-                &headers,
-            )
-            .await;
-            return;
-        }
-    };
-    let target_url = rendered
-        .env
-        .get("RUSTFLOW_API_URL")
-        .map(|s| s.trim().trim_end_matches('/'));
-    let configured_url = api_url.trim().trim_end_matches('/');
-    let same_api_server = target_url.is_none_or(|u| u == configured_url);
-    if same_api_server && let Some(ref key) = api_key {
-        rendered
-            .env
-            .entry("RUSTFLOW_API_KEY".to_string())
-            .or_insert_with(|| key.clone());
-    }
-    if let Some(ref ws) = workspace {
-        rendered
-            .env
-            .entry("RUSTFLOW_WORKSPACE".to_string())
-            .or_insert_with(|| ws.clone());
-    }
-
     let cancelled_by_signal = Arc::new(AtomicBool::new(false));
     let mut orch_unary_client = OrchestrationServiceClient::new(unary_channel.clone());
     let mut orch_client = OrchestrationServiceClient::new(stream_channel);
@@ -607,24 +563,86 @@ async fn execute_assignment(
     let Some(current) = cancel.run_until_cancelled(check).await else {
         return;
     };
-    if let Ok(resp) = current
-        && let Some(state) = resp.into_inner().state
-        && matches!(
-            v1::StateType::try_from(state.state_type).ok(),
-            Some(v1::StateType::Cancelling | v1::StateType::Cancelled)
-        )
-    {
-        report_event(
-            &mut client,
-            &worker_id,
-            &session_id,
-            &flow_run_id,
-            "process_cancelled",
-            "cancelled before process spawn".to_string(),
-            &headers,
-        )
-        .await;
+    let current = match current {
+        Ok(response) => response.into_inner(),
+        Err(err) => {
+            tracing::warn!(%flow_run_id, error = %err, "could not verify assignment before launch");
+            return;
+        }
+    };
+    if current.id != flow_run_id {
+        tracing::warn!(%flow_run_id, actual = %current.id, "server returned a different flow run");
         return;
+    }
+    let state = current
+        .state
+        .and_then(|s| v1::StateType::try_from(s.state_type).ok());
+    match state {
+        Some(v1::StateType::Pending) if current.version == flow_run.version => {}
+        Some(v1::StateType::Cancelling) => {
+            let cancelled = report_event(
+                &mut client,
+                &worker_id,
+                &session_id,
+                &flow_run_id,
+                "process_cancelled",
+                "cancelled before process spawn".to_string(),
+                &headers,
+            );
+            cancel.run_until_cancelled(cancelled).await;
+            return;
+        }
+        _ => {
+            tracing::info!(
+                %flow_run_id, ?state, assigned_version = flow_run.version, current_version = current.version,
+                "skipping a stale assignment"
+            );
+            return;
+        }
+    }
+
+    let mut rendered = match render_job_template_with_context(
+        &assignment.job_template_json,
+        &flow_run,
+        &api_url,
+        DeploymentTemplateContext {
+            entrypoint: assignment.entrypoint.as_deref(),
+            working_dir: assignment.working_dir.as_deref(),
+            pull_steps_json: assignment.pull_steps_json.as_deref(),
+        },
+    ) {
+        Ok(job) => job,
+        Err(err) => {
+            let failure = report_event(
+                &mut client,
+                &worker_id,
+                &session_id,
+                &flow_run_id,
+                "process_failed",
+                format!("template render failed: {err}"),
+                &headers,
+            );
+            cancel.run_until_cancelled(failure).await;
+            return;
+        }
+    };
+    let target_url = rendered
+        .env
+        .get("RUSTFLOW_API_URL")
+        .map(|s| s.trim().trim_end_matches('/'));
+    let configured_url = api_url.trim().trim_end_matches('/');
+    let same_api_server = target_url.is_none_or(|u| u == configured_url);
+    if same_api_server && let Some(ref key) = api_key {
+        rendered
+            .env
+            .entry("RUSTFLOW_API_KEY".to_string())
+            .or_insert_with(|| key.clone());
+    }
+    if let Some(ref ws) = workspace {
+        rendered
+            .env
+            .entry("RUSTFLOW_WORKSPACE".to_string())
+            .or_insert_with(|| ws.clone());
     }
 
     let program_name = rendered.command.first().map_or("<empty>", String::as_str);
@@ -637,7 +655,7 @@ async fn execute_assignment(
         format!("spawning `{program_name}`"),
         &headers,
     );
-    if cancel.run_until_cancelled(started).await.is_none() {
+    if cancel.run_until_cancelled(started).await != Some(true) {
         return;
     }
 
@@ -852,7 +870,7 @@ async fn report_event(
     event_kind: &str,
     message: String,
     headers: &RequestHeaders,
-) {
+) -> bool {
     let req = v1::ReportInfraEventRequest {
         worker_id: worker_id.to_string(),
         flow_run_id: flow_run_id.to_string(),
@@ -861,8 +879,16 @@ async fn report_event(
         occurred_at: Some(datetime_to_proto(now_utc())),
         session_id: session_id.to_string(),
     };
-    if let Err(err) = client.report_infra_event(auth_req(req, headers)).await {
-        tracing::warn!(%flow_run_id, %event_kind, error = %err, "failed to report infra event");
+    match client.report_infra_event(auth_req(req, headers)).await {
+        Ok(response) if response.get_ref().acknowledged => true,
+        Ok(_) => {
+            tracing::warn!(%flow_run_id, %event_kind, "server declined infra event");
+            false
+        }
+        Err(err) => {
+            tracing::warn!(%flow_run_id, %event_kind, error = %err, "failed to report infra event");
+            false
+        }
     }
 }
 
