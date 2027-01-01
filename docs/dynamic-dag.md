@@ -154,3 +154,30 @@ effects before using `resolve` or `allow_retry`. Keep external actions
 idempotent. See [durable execution](durable-execution.md) for the resume API
 and reconciliation procedure. Durable mode adds checkpoint traffic per task
 and stores results on the server. Leave it off for ephemeral graphs.
+
+## Reproduce the scale and recovery checks
+
+Run `cargo run --release -p rustflow-core --example dag_scale -- 1000000 5`
+to print five CSV samples per shape. The chain measures validation after
+constructing the input. The fan builds a root, one million leaves and a join
+while the root is running. Execution measures readiness and completion calls.
+These timings exclude the SDK, RPC, database and user work.
+
+For the end-to-end check, build the CLI, install the matching SDK and pytest,
+and set `RUSTFLOW_TEST_DAG_ITEMS=1000`. Run
+`python -m pytest -q -s crates/rustflow-sdk-python/tests/test_dynamic_scale.py`.
+The flow uses 16 submission slots. One source produces the sequence, each map
+task increments one number and a tree sums groups of 16. Timing covers the
+whole flow call, including task recording. The check then reads the history
+and verifies the sum, task count and terminal states. It runs without
+checkpointing, on one host. At 1,000 inputs expect 1,069 recorded tasks.
+
+Run `python -m pytest -q crates/rustflow-sdk-python/tests/test_durable_restart.py`
+for the separate crash test. A worker process exits during the third of four
+mapped items, then the API is killed. The test starts a new API on the same
+database, reconciles the pending result from a side-effect log and resumes
+on a fresh worker. It checks that each item ran once and the sum is correct.
+
+Both commands start an isolated SQLite server. To cover PostgreSQL as well,
+set `RUSTFLOW_TEST_RECOVERY_POSTGRES_URL` to a disposable test database.
+Tests migrate and write to that database. Never use a live instance.

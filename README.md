@@ -115,6 +115,10 @@ To reproduce the recording, save [orders.py](examples/orders.py) and run
 
 ## Architecture
 
+**Build [dynamic DAGs](docs/dynamic-dag.md).** Use upstream results to select
+branches, run bounded loops, expand maps and reduce results. Each child flow
+retains its parent task and root run in the execution history.
+
 **Recover interrupted work.** [Durable steps and checkpoints](docs/durable-execution.md)
 let a new attempt reuse confirmed results. Reconcile uncertain operations before
 running `rustflow run resume`. The original run remains available for inspection.

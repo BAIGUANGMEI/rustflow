@@ -105,6 +105,8 @@ print(daily_revenue())
 
 ## 系统架构
 
+**[动态 DAG](docs/dynamic-dag.md)** · 根据上游结果选择分支、执行有上限的循环、动态展开任务并分组汇总。子工作流会记录父任务和根运行，便于追溯执行过程。
+
 **断点恢复** · [持久化步骤和检查点](docs/durable-execution.md)支持在新的运行中复用已确认的结果。
 先核对结果未知的操作，再用 `rustflow run resume` 恢复。原始运行记录仍可查看。
 
