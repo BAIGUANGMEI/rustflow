@@ -34,7 +34,7 @@ export function listWaits(kind: WaitKind | 'all', after: WaitTarget | undefined,
 }
 
 type RunLink = Pick<FlowRun, 'state_type' | 'parameters' | 'state_details' | 'parent_task_run_id' | 'deployment_id' | 'work_pool_id'>;
-const validKey = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(s);
+export const validKey = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(s);
 
 export function suspendedWait(run: RunLink | null): WaitTarget | null {
   if (run?.state_type !== 'paused' || run.parent_task_run_id || !run.deployment_id || !run.work_pool_id) return null;

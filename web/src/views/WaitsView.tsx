@@ -1,13 +1,13 @@
 import { LoadError, useWaitDate, WaitDetail } from '../components/WaitDetail';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, Clock3, Inbox, Radio, RefreshCw, Stamp } from 'lucide-react';
+import { ChevronRight, Clock3, Inbox, Radio, RefreshCw, Search, Stamp } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { useI18n } from '../i18n';
 import { apiRequest, shouldPausePoll } from '../lib/api';
 import { formatDurationMs } from '../lib/format';
 import {
-  listWaits, pageSize, waitPath,
+  listWaits, pageSize, validKey, waitPath,
   type WaitKind, type WaitSummary, type WaitTarget,
 } from '../lib/waits';
 
@@ -20,6 +20,33 @@ export function WaitsView() {
   return <WaitInbox key={authVersion} />;
 }
 
+function WaitLookup({ onOpen }: { onOpen: (target: WaitTarget) => void }) {
+  const { t } = useI18n();
+  const [execution, setExecution] = useState('');
+  const [key, setKey] = useState('');
+  const [invalid, setInvalid] = useState(false);
+  return (
+    <form className="flex flex-wrap items-end gap-3 border-b border-[var(--border)] p-4" autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const target = { execution_id: execution.trim(), key: key.trim() };
+        if (!validKey(target.execution_id) || !validKey(target.key)) { setInvalid(true); return; }
+        onOpen(target);
+      }}>
+      <label className="min-w-0 flex-1 basis-48">
+        {t('wait.execution')}
+        <input className="rf-input mt-1" value={execution} onChange={(e) => setExecution(e.target.value)} />
+      </label>
+      <label className="min-w-0 flex-1 basis-40">
+        {t('wait.key')}
+        <input className="rf-input mt-1" value={key} onChange={(e) => setKey(e.target.value)} />
+      </label>
+      <button type="submit" className="rf-btn rf-btn-primary">{t('wait.open')}</button>
+      {invalid && <p role="alert" className="w-full text-[var(--bad)]">{t('wait.badKey')}</p>}
+    </form>
+  );
+}
+
 function WaitInbox() {
   const { t } = useI18n();
   const date = useWaitDate();
@@ -28,6 +55,7 @@ function WaitInbox() {
   const [filter, setFilter] = useState<WaitKind | 'all'>('all');
   const [pages, setPages] = useState<WaitTarget[]>([]);
   const [target, select] = useState<WaitTarget | null>(null);
+  const [lookup, setLookup] = useState(false);
   const after = pages.at(-1);
   const poll = (q: { state: { error: unknown } }) =>
     shouldPausePoll(authModalOpen, q.state.error) ? false as const : refreshMs || false as const;
@@ -66,11 +94,16 @@ function WaitInbox() {
             </button>
           );
         })}
-        <button className="rf-btn rf-btn-icon rf-btn-ghost ml-auto" aria-label={t('btn.refresh')}
+        <button className="rf-btn rf-btn-ghost rf-btn-sm ml-auto" aria-expanded={lookup}
+          onClick={() => setLookup((show) => !show)}>
+          <Search className="size-4" />{t('wait.find')}
+        </button>
+        <button className="rf-btn rf-btn-icon rf-btn-ghost" aria-label={t('btn.refresh')}
           onClick={() => void client.invalidateQueries({ queryKey: ['waits'] })}>
           <RefreshCw className={`size-4 ${page.isFetching ? 'animate-spin' : ''}`} />
         </button>
       </div>
+      {lookup && <WaitLookup onOpen={(match) => { select(match); setLookup(false); }} />}
       <div className="flex flex-wrap gap-x-6 gap-y-1 border-b border-[var(--border)] bg-[var(--surface-2)] px-5 py-3 text-xs text-[var(--text-secondary)]">
         {stats ? <>
           <span>{t('wait.oldest')} <b>{formatDurationMs(stats.oldest_pending_ms)}</b></span>

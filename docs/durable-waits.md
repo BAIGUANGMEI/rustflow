@@ -187,3 +187,7 @@ the corresponding wait without leaving the run. The panel appears only
 for suspended root deployments with a valid execution ID and wait key.
 When a worker resumes the run, the next run refresh removes the panel.
 Closing the panel has no effect on execution.
+
+Use **Find wait** with an exact execution ID and wait key to inspect a
+completed entry. The result shows the actor, request ID and recording time
+when available. Identifiers stay out of the browser location and history.

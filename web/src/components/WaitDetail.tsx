@@ -10,6 +10,7 @@ export function LoadError({ error, retry }: { error: unknown; retry: () => void 
   const { t } = useI18n();
   const { setAuthModalOpen } = useWorkbench();
   const denied = error instanceof ApiError && [401, 403].includes(error.status);
+  if (error instanceof ApiError && error.status === 404) return <p role="alert">{t('wait.missing')}</p>;
   return (
     <div role="alert" className="flex flex-wrap items-center gap-3 p-5">
       {t(denied ? 'wait.denied' : 'wait.error')}
@@ -66,7 +67,11 @@ export function WaitDetail({ target, close }: { target: WaitTarget; close?: () =
             <dt>{t('wait.version')}</dt><dd className="break-all font-mono-code">{record.spec.version}</dd>
             <dt>{t('wait.opened')}</dt><dd>{date(record.created_ms)}</dd>
             <dt>{t('wait.until')}</dt><dd>{date(record.deadline_ms)}</dd>
-            {record.outcome && <><dt>{t('wait.actor')}</dt><dd className="break-all">{record.outcome.actor}</dd></>}
+            {record.outcome && <>
+              <dt>{t('wait.actor')}</dt><dd className="break-all">{record.outcome.actor}</dd>
+              <dt>{t('wait.request')}</dt><dd className="break-all font-mono-code">{record.outcome.request_id}</dd>
+              {record.outcome.recorded_ms != null && <><dt>{t('wait.recorded')}</dt><dd>{date(record.outcome.recorded_ms)}</dd></>}
+            </>}
           </dl>
           {record.status === 'waiting' && <WaitActions target={target} record={record} />}
         </>

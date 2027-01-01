@@ -156,3 +156,29 @@ it('exposes only valid suspended root deployments and waits for deliberate inspe
   fireEvent.click(screen.getByText('Hide wait'));
   expect(screen.queryByText('Review request')).toBeNull();
 });
+
+it('looks up a resolved wait by both keys and never adds them to browser history', async () => {
+  const url = location.href;
+  const get = vi.fn(async (path: string) => {
+    if (path.endsWith('/summary')) return response(summary);
+    if (path.includes('/flow%3A1/')) return response({
+      ...record, status: 'approved', outcome: { actor: 'reviewer', request_id: 'original', recorded_ms: 1234 },
+    });
+    return response({ waits: [] });
+  });
+  vi.stubGlobal('fetch', get);
+  mount();
+  fireEvent.click(screen.getByText('Find wait'));
+  const execution = screen.getByLabelText('Execution ID');
+  fireEvent.change(execution, { target: { value: '..' } });
+  fireEvent.change(screen.getByLabelText('Wait key'), { target: { value: 'step-0' } });
+  fireEvent.click(screen.getByText('Open wait'));
+  expect(screen.getByRole('alert')).toBeVisible();
+  expect(get.mock.calls).toHaveLength(2);
+  fireEvent.change(execution, { target: { value: 'flow:1' } });
+  fireEvent.click(screen.getByText('Open wait'));
+  expect(await screen.findByText('original')).toBeVisible();
+  expect(screen.getByText('reviewer')).toBeVisible();
+  expect(screen.queryByText('Cancel wait')).toBeNull();
+  expect(location.href).toEqual(url);
+});
