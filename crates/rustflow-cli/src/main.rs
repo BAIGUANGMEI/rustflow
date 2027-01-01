@@ -1,5 +1,6 @@
 //! `rustflow` single-binary CLI entrypoint (server, worker, DB lifecycle, and management commands).
 
+mod archive;
 mod http_client;
 mod profiles;
 
@@ -801,6 +802,18 @@ enum ServerCommands {
 
 #[derive(Debug, Subcommand)]
 enum DbCommands {
+    /// Export finished run records as JSON Lines without changing the database.
+    ArchiveRuns(archive::Export),
+    /// Export one bounded batch of old logs. Clearing payloads requires --prune.
+    ArchiveLogs {
+        #[command(flatten)]
+        export: archive::Export,
+        #[arg(long,default_value_t=256,value_parser=clap::value_parser!(u32).range(1..=1000))]
+        limit: u32,
+        /// Clear only the verified batch in one transaction, keeping log IDs.
+        #[arg(long)]
+        prune: bool,
+    },
     /// Runs pending schema migrations and verifies connectivity.
     Migrate {
         /// Optional path to a TOML configuration file.
@@ -1014,6 +1027,12 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Commands::Db { command } => match command {
+            DbCommands::ArchiveRuns(export) => export.runs().await,
+            DbCommands::ArchiveLogs {
+                export,
+                limit,
+                prune,
+            } => export.logs(limit, prune).await,
             DbCommands::Migrate { config } => {
                 let cfg = RustflowConfig::load(config.as_deref())?;
                 init_tracing(&cfg.observability);

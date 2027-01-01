@@ -2787,6 +2787,7 @@ dependencies = [
 name = "rustflow-cli"
 version = "0.6.3"
 dependencies = [
+ "chrono",
  "clap",
  "http",
  "http-body-util",

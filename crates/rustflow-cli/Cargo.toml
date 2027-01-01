@@ -20,6 +20,7 @@ kubernetes = ["rustflow-worker/kubernetes"]
 workspace = true
 
 [dependencies]
+chrono.workspace = true
 clap.workspace = true
 http.workspace = true
 http-body-util.workspace = true
