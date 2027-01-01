@@ -58,8 +58,17 @@ async fn attempt(
                 _ => "action execution failed or result unknown",
             };
             tracing::warn!(job_id=%job.id,attempt=job.attempts,reason,"automation action incomplete");
-            repo.retry_job(&job, crate::ingestor::retry_at(&job), reason, false)
-                .await
+            repo.retry_job(
+                &job,
+                crate::ingestor::retry_at(&job),
+                reason,
+                job.attempts >= 8
+                    || matches!(
+                        err,
+                        RustflowError::InvalidInput(_) | RustflowError::Serialization(_)
+                    ),
+            )
+            .await
         }
     };
     if let Err(err) = result {

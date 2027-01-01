@@ -166,7 +166,7 @@ impl AutomationEngine {
                             Ok(())=>repo.finish_job(&job).await,
                             Err(err)=>{
                                 tracing::warn!(event_id=%job.id,error=%err,"automation evaluation failed");
-                                repo.retry_job(&job,crate::ingestor::retry_at(&job),"evaluation failed",false).await
+                                repo.retry_job(&job,crate::ingestor::retry_at(&job),"evaluation failed",job.attempts>=12).await
                             }
                         };
                         if let Err(err)=updated {

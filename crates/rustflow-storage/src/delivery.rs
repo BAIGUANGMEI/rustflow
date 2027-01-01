@@ -51,6 +51,27 @@ pub struct QueueDepth {
     pub dead: i64,
 }
 
+/// A public diagnostic projection. Never serialize the private job body.
+#[derive(Debug, serde::Serialize)]
+pub struct DeadLetter {
+    pub seq: i64,
+    pub kind: String,
+    pub job_id: String,
+    pub created_ms: i64,
+    pub attempts: i64,
+    pub replays: i64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayRequest {
+    pub kind: String,
+    pub job_id: String,
+    pub replays: i64,
+    pub reason: String,
+}
+
 #[async_trait]
 pub trait DeliveryRepo: Send + Sync {
     /// Reassign expired claims. A unique token fences completions from old owners.
@@ -64,6 +85,8 @@ pub trait DeliveryRepo: Send + Sync {
         dead: bool,
     ) -> Result<bool>;
     async fn queue_depth(&self, kind: Lane) -> Result<QueueDepth>;
+    async fn dead_letters(&self, after: i64, limit: i64) -> Result<Vec<DeadLetter>>;
+    async fn replay(&self, request: &ReplayRequest, actor: &str) -> Result<bool>;
 }
 
 fn map_db(err: sqlx::Error) -> RustflowError {
@@ -111,6 +134,41 @@ macro_rules! delivery {
                     .bind(i32::from(dead)).bind(job.kind.name()).bind(&job.id).bind(&job.lease)
                     .execute(self.$pool()).await.map_err(map_db)?;
                 Ok(changed.rows_affected()==1)
+            }
+
+            async fn dead_letters(&self,after:i64,limit:i64)->Result<Vec<DeadLetter>> {
+                let rows=sqlx::query("SELECT seq,kind,job_id,created_ms,attempts,replays,last_error
+                     FROM delivery_jobs WHERE dead=1 AND seq>$1 ORDER BY seq LIMIT $2")
+                    .bind(after.max(0)).bind(limit.clamp(1,100))
+                    .fetch_all(self.$pool()).await.map_err(map_db)?;
+                Ok(rows.iter().map(|r| DeadLetter {
+                    seq:r.get("seq"),kind:r.get("kind"),job_id:r.get("job_id"),
+                    created_ms:r.get("created_ms"),attempts:r.get("attempts"),
+                    replays:r.get("replays"),last_error:r.get("last_error"),
+                }).collect())
+            }
+
+            async fn replay(&self,request:&ReplayRequest,actor:&str)->Result<bool>{
+                let reason=request.reason.trim();
+                if reason.is_empty() || reason.len()>512 || reason.contains('\0') {
+                    return Err(RustflowError::InvalidInput("provide a replay reason of 1 to 512 bytes".into()));
+                }
+                let mut tx=self.$pool().begin().await.map_err(map_db)?;
+                let now=chrono::Utc::now().timestamp_millis();
+                let row=sqlx::query("UPDATE delivery_jobs SET dead=0,lease=NULL,ready_ms=$1,replays=replays+1
+                    WHERE kind=$2 AND job_id=$3 AND replays=$4 AND dead=1 RETURNING attempts")
+                    .bind(now).bind(&request.kind).bind(&request.job_id).bind(request.replays)
+                    .fetch_optional(&mut *tx).await.map_err(map_db)?;
+                let Some(row)=row else {tx.rollback().await.map_err(map_db)?;return Ok(false);};
+                sqlx::query("INSERT INTO delivery_replays(kind,job_id,generation,attempts,actor,reason,replayed_ms)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7)")
+                    .bind(&request.kind).bind(&request.job_id).bind(request.replays+1)
+                    .bind(row.get::<i64,_>("attempts")).bind(actor).bind(reason).bind(now)
+                    .execute(&mut *tx).await.map_err(map_db)?;
+                sqlx::query("UPDATE delivery_jobs SET attempts=0,last_error=NULL WHERE kind=$1 AND job_id=$2")
+                    .bind(&request.kind).bind(&request.job_id).execute(&mut *tx).await.map_err(map_db)?;
+                tx.commit().await.map_err(map_db)?;
+                Ok(true)
             }
 
             async fn queue_depth(&self,kind:Lane)->Result<QueueDepth>{

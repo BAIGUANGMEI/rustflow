@@ -4465,7 +4465,42 @@ async fn check_durable_claims(storage: &dyn StorageBackend) {
             .pop()
             .unwrap();
         assert_eq!(job.attempts, 3);
-        assert!(events.finish_job(&job).await.unwrap());
+        assert!(events.retry_job(&job, t, "exhausted", true).await.unwrap());
+        let letters = events.dead_letters(0, 10).await.unwrap();
+        assert_eq!(letters.len(), 1);
+        let replay = rustflow_storage::ReplayRequest {
+            kind: kind.name().into(),
+            job_id: job.id.clone(),
+            replays: 0,
+            reason: "incident 42 reviewed".into(),
+        };
+        let (a, b) = tokio::join!(
+            events.replay(&replay, "first"),
+            events.replay(&replay, "second")
+        );
+        assert_ne!(a.unwrap(), b.unwrap());
+        let retried = events
+            .claim_jobs(kind, t + 71_000, 1)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(retried.id, job.id);
+        assert_eq!(retried.attempts, 1);
+        assert!(events.retry_job(&retried, t, "repeat", true).await.unwrap());
+        assert!(!events.replay(&replay, "stale-client").await.unwrap());
+        let next = rustflow_storage::ReplayRequest {
+            replays: 1,
+            ..replay
+        };
+        assert!(events.replay(&next, "reviewer").await.unwrap());
+        let final_job = events
+            .claim_jobs(kind, t + 80_000, 1)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(events.finish_job(&final_job).await.unwrap());
         assert_eq!(events.queue_depth(kind).await.unwrap().pending, 0);
     }
     let mut req = event.clone();

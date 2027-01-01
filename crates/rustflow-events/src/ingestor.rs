@@ -113,7 +113,7 @@ impl EventIngestor {
                 Err(err)=>{
                     if let Some(hook)=&self.on_publish_failure { hook(); }
                     tracing::warn!(event_id=%job.id,attempt=job.attempts,error=%err,"event queued for redelivery");
-                    repo.retry_job(&job,retry_at(&job),"broker publication failed",false).await
+                    repo.retry_job(&job,retry_at(&job),"broker publication failed",job.attempts>=64).await
                 }
             };
             if let Err(err)=saved {
