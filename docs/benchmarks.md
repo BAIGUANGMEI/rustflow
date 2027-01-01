@@ -3,6 +3,46 @@
 See [Endurance and recovery verification](soak.md) for the separate timed
 Webhook-to-Worker workload and failure drills.
 
+## v0.8.6 dynamic DAGs
+
+These checks ran on Windows x86-64 with an AMD Ryzen 9 9950X (32 logical
+processors). Other release checks ran on the same host. Use these numbers
+as regression references. They do not predict cluster capacity.
+
+### Readiness scheduler
+
+The optimized Rust example ran five samples per shape. Each column reports
+the median of that phase. The chain starts from an existing dependency list.
+The fan adds leaves and a final join to a running root. Dispatch includes
+claiming and completing nodes without executing tasks or writing records.
+
+| Shape | Nodes | Edges | Plan (ms) | Dispatch (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Chain | 1,000,000 | 999,999 | 72.023 | 42.260 |
+| Dynamic fan and join | 1,000,002 | 2,000,000 | 55.132 | 45.386 |
+
+### SDK and server
+
+Python 3.12.7 called the locally built debug CLI and wheel, using 16 task
+threads, 16 submission slots and a reduction fan-in of 16. Each row is one
+timed flow, including task recording, without per-node checkpoints.
+PostgreSQL 17.12 ran in a disposable local Docker container on tmpfs.
+SQLite used a local file. Each run checked the final sum and every task's
+completion state after the timed section.
+
+| Backend | Inputs | Recorded tasks | Flow duration (s) | Tasks/s |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 1,000 | 1,069 | 2.563 | 417.02 |
+| PostgreSQL | 1,000 | 1,069 | 5.208 | 205.26 |
+| SQLite | 10,000 | 10,670 | 27.569 | 387.04 |
+| PostgreSQL | 10,000 | 10,670 | 50.670 | 210.58 |
+
+The [reproduction guide](dynamic-dag.md#reproduce-the-scale-and-recovery-checks)
+also describes the independent crash drill with checkpoints enabled. On both
+backends a fresh worker resumed a partially completed map after reconciliation
+of one uncertain item. Its execution trace contained each of the four items
+once. External side effects still require idempotency or reconciliation.
+
 ## v0.6.6 order processing across five services
 
 The January 1, 2027 test submitted the same [five-stage order workload](../benchmarks/workloads.py)
