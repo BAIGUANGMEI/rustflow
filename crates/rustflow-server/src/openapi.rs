@@ -965,19 +965,23 @@ fn build_paths(
             }
         }),
     );
+    let checkpoint_params = ["execution", "step"].map(|name| {
+        json!({
+            "name": name, "in":"path", "required":true,
+            "schema":{"type":"string", "pattern":"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"}
+        })
+    });
     map.insert(
         "/api/v1/checkpoints/{execution}/{step}".to_string(),
         json!({
-            "parameters": (["execution","step"].map(|name| json!({
-                "name": name, "in":"path", "required":true,
-                "schema":{"type":"string", "pattern":"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"}
-            }))),
             "get": {
+                "parameters": checkpoint_params,
                 "operationId":"getCheckpoint", "tags":["Flows & Runs"],
                 "summary":"Read a logical step checkpoint (operator)",
                 "responses":merge_responses(json!({"200":checkpoint_response}), error_responses())
             },
             "put": {
+                "parameters": checkpoint_params,
                 "operationId":"saveCheckpoint", "tags":["Flows & Runs"],
                 "summary":"Save with the current revision or zero to create (operator)",
                 "requestBody":{"required":true,"content":{"application/json":{"schema":{
@@ -2686,6 +2690,7 @@ mod tests {
         ("/api/v1/events", &["get"]),
         ("/api/v1/events/stream", &["get"]),
         ("/api/v1/automations", &["get", "post"]),
+        ("/api/v1/checkpoints/{execution}/{step}", &["get", "put"]),
         ("/api/v1/variables", &["get", "post"]),
         ("/api/v1/variables/{key}", &["get", "delete"]),
         ("/api/v1/logs", &["get", "post"]),
