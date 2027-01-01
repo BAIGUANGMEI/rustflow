@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.8.1] — 2027-01-01
+
+### Conditional routing
+- DAG.branch and DAG.switch choose a single task from boolean or string results. Joins use the selected task's actual run ID. Unselected functions are never submitted.
+
 ## [0.8.0] — 2027-01-01
 
 ### Dynamic DAG scheduling
