@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 from typing import Any
@@ -63,3 +64,40 @@ def wait_for_completion(
             return
         assert worker.poll() is None and time.monotonic() < deadline, run
         time.sleep(0.05)
+
+
+@contextmanager
+def recovery_server(root: Path, postgres: bool):
+    """Boot a disposable CLI server and hard-stop it on context exit."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RUSTFLOW_")}
+    if postgres:
+        env.update(RUSTFLOW_STORAGE__BACKEND="postgres",
+                   RUSTFLOW_STORAGE__URL=os.environ["RUSTFLOW_TEST_RECOVERY_POSTGRES_URL"],
+                   RUSTFLOW_STORAGE__MAX_CONNECTIONS="8",
+                   RUSTFLOW_STORAGE__MIN_CONNECTIONS="1",
+                   RUSTFLOW_STORAGE__ACQUIRE_TIMEOUT_SECS="10")
+    with (root / "service.log").open("ab") as log:
+        child = subprocess.Popen(
+            [cli_bin(), "server", "start", "--host", "127.0.0.1", "--port", str(port)],
+            cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + 20
+            while child.poll() is None and time.monotonic() < deadline:
+                try:
+                    _, data = http_json("GET", url + "/readyz")
+                    assert data["backend"] == ("postgres" if postgres else "sqlite")
+                    break
+                except OSError:
+                    time.sleep(.05)
+            else:
+                pytest.fail("test server did not become ready")
+            yield url
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=10)

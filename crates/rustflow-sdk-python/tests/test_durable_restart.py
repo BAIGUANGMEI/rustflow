@@ -4,18 +4,14 @@ Set RUSTFLOW_TEST_RECOVERY_POSTGRES_URL only for a disposable test database.
 SQLite always runs. No external model, credentials or application code are used.
 """
 
-from contextlib import contextmanager
 import os
-from pathlib import Path
-import socket
-import subprocess
 import time
 import uuid
 
 import pytest
 
-from rustflow import DurableExecution, StepInDoubt, flow
-from rustflow_test_support import cli_bin, http_json, process_worker, wait_for_completion
+from rustflow import DAG, DurableExecution, StepInDoubt, flow
+from rustflow_test_support import http_json, process_worker, recovery_server, wait_for_completion
 
 JOB = """\
 import os
@@ -42,50 +38,49 @@ def fault(execution_id: str):
 """
 
 
-@contextmanager
-def server(root, postgres):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    url = f"http://127.0.0.1:{port}"
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RUSTFLOW_")}
-    if postgres:
-        env.update(RUSTFLOW_STORAGE__BACKEND="postgres",
-                   RUSTFLOW_STORAGE__URL=os.environ["RUSTFLOW_TEST_RECOVERY_POSTGRES_URL"],
-                   RUSTFLOW_STORAGE__MAX_CONNECTIONS="8",
-                   RUSTFLOW_STORAGE__MIN_CONNECTIONS="1",
-                   RUSTFLOW_STORAGE__ACQUIRE_TIMEOUT_SECS="10")
-    with (root / "service.log").open("ab") as log:
-        child = subprocess.Popen(
-            [cli_bin(), "server", "start", "--host", "127.0.0.1", "--port", str(port)],
-            cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
-        )
-        try:
-            deadline = time.monotonic() + 20
-            while child.poll() is None and time.monotonic() < deadline:
-                try:
-                    _, data = http_json("GET", url + "/readyz")
-                    assert data["backend"] == ("postgres" if postgres else "sqlite")
-                    break
-                except OSError:
-                    time.sleep(.05)
-            else:
-                pytest.fail("test server did not become ready")
-            yield url
-        finally:
-            if child.poll() is None:
-                child.kill()
-            child.wait(timeout=10)
+DAG_JOB = """\
+import os
+from pathlib import Path
+from rustflow import DAG, DurableExecution, flow, task
+
+@task
+def part(i):
+    with Path("steps.log").open("a") as stream:
+        stream.write("ABCD"[i])
+    if i == 2:
+        Path("confirmed.txt").write_text(str(i + 1))
+        os._exit(23)
+    return i + 1
+
+@task
+def total(values):
+    return sum(values)
+
+@flow(name="fault")
+def fault(execution_id: str):
+    graph = DAG(durable=DurableExecution(execution_id, version="1"), max_in_flight=1)
+    parts = graph.map("parts", part, [0, 1, 2, 3])
+    graph.reduce("total", total, parts)
+    assert graph.run()["total"] == 10
+    assert len(graph.reused_steps) == 3
+"""
 
 
 @pytest.mark.parametrize("postgres", [False, pytest.param(True, marks=pytest.mark.skipif(
     not os.environ.get("RUSTFLOW_TEST_RECOVERY_POSTGRES_URL"),
     reason="needs an isolated PostgreSQL database",
 ))], ids=["sqlite", "postgres"])
-def test_step_exit_and_server_restart(tmp_path, postgres):
+@pytest.mark.parametrize("dynamic", [False, True], ids=["step", "dynamic"])
+def test_step_exit_and_server_restart(tmp_path, postgres, dynamic):
+    if dynamic:
+        a = DAG.step_key("parts", slot=1)
+        b = DAG.step_key("parts", slot=2)
+        c = DAG.step_key("total")
+    else:
+        a, b, c = "a", "b", "c"
     key = uuid.uuid4().hex
-    (tmp_path / "fault.py").write_text(JOB, encoding="utf-8")
-    with server(tmp_path, postgres) as url:
+    (tmp_path / "fault.py").write_text(DAG_JOB if dynamic else JOB, encoding="utf-8")
+    with recovery_server(tmp_path, postgres) as url:
         @flow(name="fault", api_url=url)
         def fault(execution_id: str):
             pass
@@ -104,26 +99,26 @@ def test_step_exit_and_server_restart(tmp_path, postgres):
                 time.sleep(.05)
             else:
                 pytest.fail("process exit was not reported")
-        assert (tmp_path / "steps.log").read_text() == "AB"
+        assert (tmp_path / "steps.log").read_text() == ("ABC" if dynamic else "AB")
 
-    with server(tmp_path, postgres) as url:
+    with recovery_server(tmp_path, postgres) as url:
         state = DurableExecution(key, version="1", api_url=url)
-        assert state.checkpoints.load("a").value["result"] == 40
-        assert state.checkpoints.load("c") is None
+        assert state.checkpoints.load(a).value["result"] == (2 if dynamic else 40)
+        assert state.checkpoints.load(c) is None
         with pytest.raises(StepInDoubt) as exc:
-            state.run("b", lambda _: pytest.fail("ambiguous operation ran twice"), 40)
+            state.run(b, lambda _: pytest.fail("ambiguous operation ran twice"), 2 if dynamic else 40)
         confirmed = int((tmp_path / "confirmed.txt").read_text())
-        state.resolve("b", confirmed, expected_revision=exc.value.revision)
+        state.resolve(b, confirmed, expected_revision=exc.value.revision)
         request = f"{url}/api/v1/flow-runs/{source}/resume"
         code, reply = http_json("POST", request, {"execution_id": key})
         assert code == 201
         attempt = reply["flow_run"]["id"]
         with process_worker(url, key, tmp_path) as worker:
             wait_for_completion(url, attempt, worker)
-        assert state.checkpoints.load("c").value["result"] == 42
-        assert (tmp_path / "steps.log").read_text() == "AB"
+        assert state.checkpoints.load(c).value["result"] == (10 if dynamic else 42)
+        assert (tmp_path / "steps.log").read_text() == ("ABCD" if dynamic else "AB")
 
-    with server(tmp_path, postgres) as url:
+    with recovery_server(tmp_path, postgres) as url:
         code, replay = http_json("POST", f"{url}/api/v1/flow-runs/{source}/resume",
                                  {"execution_id": key})
         assert code == 200 and replay["flow_run"]["id"] == attempt
