@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="368" viewBox="0 0 1440 368" role="img" aria-labelledby="title desc">
+  <title id="title">rustflow</title>
+  <desc id="desc">Four workflow steps connect to the orange rustflow engine on an isometric grid.</desc>
+  <defs>
+    <linearGradient id="paper" x2="1" y2=".3">
+      <stop stop-color="#f8fbff"/><stop offset=".55" stop-color="#f3f8ff"/><stop offset="1" stop-color="#e5eefb"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/><stop offset=".4" stop-color="white" stop-opacity=".04"/>
+      <stop offset=".68" stop-color="white"/>
+    </linearGradient>
+    <mask id="field"><rect width="1440" height="368" fill="url(#fade)"/></mask>
+    <pattern id="grid" width="72" height="36" patternUnits="userSpaceOnUse">
+      <path d="m0 0 72 36M72 0 0 36" stroke="#d5e2f1" stroke-width=".9"/>
+      <circle cx="36" cy="18" r="1.65" fill="#aec4dd"/>
+    </pattern>
+    <linearGradient id="orange" x2=".9" y2=".7">
+      <stop stop-color="#ff9e3f"/><stop offset=".58" stop-color="#ff7119"/><stop offset="1" stop-color="#f4540b"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#ff8529"/><stop offset=".48" stop-color="#f05c0d"/>
+      <stop offset=".54" stop-color="#df4706"/><stop offset="1" stop-color="#c53903"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x2=".15" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#f5f9ff"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#c3d6ed"/><stop offset=".46" stop-color="#ecf4ff"/>
+      <stop offset=".54" stop-color="#a3bcd9"/><stop offset="1" stop-color="#7394bd"/>
+    </linearGradient>
+    <linearGradient id="slate">
+      <stop stop-color="#456187"/><stop offset=".47" stop-color="#304968"/>
+      <stop offset=".54" stop-color="#1b344f"/><stop offset="1" stop-color="#102945"/>
+    </linearGradient>
+    <filter id="shadow" x="-50%" y="-80%" width="200%" height="280%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <clipPath id="sheet"><rect width="1440" height="368" rx="26"/></clipPath>
+    <!-- The same rounded diamond is used for every layer of a node. -->
+    <path id="face" d="M-128-13-26-64Q0-77 26-64L128-13Q154 0 128 13L26 64Q0 77-26 64L-128 13Q-154 0-128-13Z"/>
+    <path id="side" d="M-141 0H141V22Q141 28.5 128 35L26 86Q0 99-26 86L-128 35Q-141 28.5-141 22Z"/>
+    <g id="step" transform="scale(.53)">
+      <use xlink:href="#face" fill="#38567e" opacity=".24" y="47" filter="url(#shadow)"/>
+      <use xlink:href="#side" fill="url(#edge)" stroke="#91adcc" stroke-width="1.8"/>
+      <use xlink:href="#face" fill="url(#porcelain)" stroke="#aec5e2" stroke-width="2.2"/>
+      <use xlink:href="#face" transform="scale(.97)" fill="none" stroke="#fff" stroke-width="3"/>
+    </g>
+    <g id="via">
+      <ellipse rx="11" ry="6.3" fill="#fff" stroke="#f96715" stroke-width="3.6"/>
+      <ellipse rx="4" ry="2.2" fill="#f96715"/>
+    </g>
+    <g id="wires" fill="none" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m629-12 198 99q16 8 32 16l432 216q16 8 32 0l183-91"/>
+      <path d="m654 390 596-298q16-8 32 0l226 113"/>
+      <path d="m787 287-57-28q-21-10 0-21l76-38q20-10 0-20l-63-31"/>
+      <path d="m1268 288 74-37q17-9 0-18l-59-29q-20-10 0-20l163-81"/>
+    </g>
+  </defs>
+  <g clip-path="url(#sheet)">
+    <rect width="1440" height="368" fill="url(#paper)"/>
+    <g mask="url(#field)">
+      <rect width="1440" height="368" fill="url(#grid)"/>
+      <g fill="none" stroke="#b4c9df" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m512 25 313 157q18 9 0 18L523 351M872-20l146 73q18 9 36 0l142-71M872 386l150-75q18-9 36 0l211 106"/>
+        <path d="m640 380 75-38q18-9 0-18L578 255M1091 379l180-90M970-16l431 216q20 10 40 0l52-26"/>
+        <path d="m788 60 109 54M1310 41l74-37m-618 272 87-43m316-134 133-66q18-9 36 0l151 75" stroke-dasharray="4 8"/>
+      </g>
+      <use xlink:href="#wires" stroke="#fff" stroke-width="12"/>
+      <use xlink:href="#wires" stroke="#ff7826" stroke-width="5"/>
+      <use xlink:href="#via" x="747" y="47"/><use xlink:href="#via" x="743" y="149"/>
+      <use xlink:href="#via" x="1340" y="155.5"/><use xlink:href="#via" x="1370" y="295.6"/>
+      <use xlink:href="#via" x="948" y="243"/>
+    </g>
+    <!-- Source, code, trigger and output -->
+    <g transform="translate(824 72)">
+      <use xlink:href="#step"/>
+      <g stroke="#285271" stroke-width="4" fill="#e8f6ff" stroke-linejoin="round">
+        <path d="M-23-9v19c0 11 46 11 46 0V-9Z"/>
+        <path d="M-23 0c0 11 46 11 46 0" fill="none"/>
+        <ellipse cy="-9" rx="23" ry="8" fill="white"/>
+      </g>
+    </g>
+    <g transform="translate(1264 71)">
+      <use xlink:href="#step"/>
+      <path d="m-15-10-16 8 16 8M15-10l16 8-16 8M7-16-7 13" fill="none" stroke="#285271" stroke-linecap="round" stroke-linejoin="round" stroke-width="5.5"/>
+    </g>
+    <g transform="translate(824 291)">
+      <use xlink:href="#step"/>
+      <path d="M7-22-25 3H-5L-11 21 25-6H5Z" fill="#f86a0c" stroke="#f86a0c" stroke-width="3" stroke-linejoin="round"/>
+    </g>
+    <g transform="translate(1264 291)">
+      <use xlink:href="#step"/>
+      <path d="m-26-3 18 14 35-25" fill="none" stroke="#02947e" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <!-- Server, with the project mark projected onto its top face -->
+    <g transform="translate(1044 132) scale(1.15)">
+      <use xlink:href="#face" y="86" fill="#35527d" filter="url(#shadow)" opacity=".26"/>
+      <use xlink:href="#side" y="43" fill="url(#slate)"/>
+      <use xlink:href="#face" y="43" fill="#6885a3"/>
+      <use xlink:href="#side" y="20" fill="url(#edge)"/>
+      <use xlink:href="#face" y="20" fill="#fff"/>
+      <use xlink:href="#side" fill="url(#rim)"/>
+      <use xlink:href="#face" fill="url(#orange)" stroke="#ff8738" stroke-width="2"/>
+      <use xlink:href="#face" transform="scale(.98)" fill="none" stroke="#ffb873" stroke-width="1.8"/>
+      <g transform="matrix(6 3 -6 3 0 -84)" fill="none" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 9.5h7.2a3.3 3.3 0 0 1 0 6.6H11v3.4m3.6-3.4 4.4 4.4"/>
+        <circle cx="20.25" cy="9.23" r="1.85" stroke="none" fill="white"/>
+      </g>
+      <g transform="matrix(1 -.5 0 1 92 78)">
+        <circle r="3.5" fill="#40dbb4"/><circle cx="13" r="3.5" fill="#40dbb4"/><circle cx="26" r="3.5" fill="#ff9253"/>
+      </g>
+      <path d="m-118 73 51 25m-51-46 51 25" fill="none" stroke="#fff" opacity=".64" stroke-width="3.8" stroke-linecap="round"/>
+    </g>
+    <!-- Custom drawn wordmark -->
+    <g fill="#112d48" transform="translate(76 128) scale(1.11)">
+      <path d="M0 29h20v12q7-14 26-14v21C29 48 21 54 21 70v30H0Z"/>
+      <path transform="translate(54)" d="M0 29h21v40q0 15 13 15c9 0 16-7 16-18V29h21v71H51V90q-8 12-24 12C9 102 0 91 0 72Z"/>
+      <path transform="translate(134)" d="M59 40 46 51c-4-5-10-8-17-8q-10 0-10 6c0 4 5 5 17 8 15 3 25 9 25 22 0 15-13 23-31 23-15 0-26-5-33-15l14-11c5 6 11 10 20 10q11 0 11-6c0-4-5-6-17-8C10 69 0 63 0 50c0-14 12-23 30-23 12 0 23 5 29 13Z"/>
+      <path transform="translate(199)" d="M12 9h21v20h18v17H33v27q0 10 10 10h8v17q-5 2-13 2-26 0-26-25V46H0V29h12Z"/>
+      <path transform="translate(257)" d="M11 100V46H0V29h11v-3C11 8 22-2 41-2q6 0 11 1v17h-7q-13 0-13 11v2h19v17H32v54Z"/>
+      <path transform="translate(318)" d="M0 0h21v100H0Z"/>
+      <path transform="translate(349)" fill-rule="evenodd" d="M39 27C62 27 78 43 78 64.5S62 102 39 102 0 86 0 64.5 16 27 39 27ZM39 45C28 45 21 53 21 64.5S28 84 39 84 57 76 57 64.5 50 45 39 45Z"/>
+      <path transform="translate(428)" d="M0 29h22l11 45 13-45h18l13 45 11-45h22l-22 71H67L55 58l-12 42H22Z"/>
+    </g>
+  </g>
+</svg>

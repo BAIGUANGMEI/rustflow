@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="568" viewBox="0 0 1200 568" role="img" aria-labelledby="title desc">
+  <title id="title">rustflow 工作流架构</title>
+  <desc id="desc">SDK、浏览器和 Webhook 连接到服务端。Worker 通过 gRPC 接收运行任务。服务端将状态写入数据库，通过消息代理分发实时事件。</desc>
+  <defs>
+    <linearGradient id="core" x2=".3" y2="1">
+      <stop stop-color="#203f61"/><stop offset="1" stop-color="#102943"/>
+    </linearGradient>
+    <linearGradient id="brand" x2=".8" y2="1">
+      <stop stop-color="#ff9130"/><stop offset="1" stop-color="#f05b0b"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 12 12" markerWidth="13" markerHeight="13" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path fill="#446b8c" d="M0 0 12 6 0 12Z"/>
+    </marker>
+    <marker id="back" viewBox="0 0 12 12" markerWidth="13" markerHeight="13" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto">
+      <path fill="#087e74" d="M0 0 12 6 0 12Z"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; font-size: 23px; font-weight: 600; fill: #132f4b }
+      .label { font-weight: 400; font-size: 20px; fill: #46627e }
+      .head { font-size: 27px; font-weight: 700 }
+      .core { fill: #f7fbff }
+      .line { fill: none; stroke: #446b8c; stroke-width: 3; marker-end: url(#arrow) }
+      .icon { fill: none; stroke-width: 2.8; stroke-linejoin: round; stroke-linecap: round }
+    </style>
+  </defs>
+  <rect width="1200" height="568" rx="24" fill="#f3f8fe"/>
+  <!-- All three clients use the same server port. -->
+  <text class="head" x="48" y="84">访问入口</text>
+  <path stroke="#ccdbea" stroke-width="2" d="M48 116h260M955 116h201"/>
+  <g class="icon" stroke="#356083">
+    <path d="m59 156-12 11 12 11m18-22 12 11-12 11m-5-27-8 32"/>
+    <rect x="48" y="227" width="39" height="31" rx="4"/>
+    <path d="M48 236h39m-31-5h.5m5 0h.5"/>
+    <circle cx="67" cy="305" r="6"/><circle cx="53" cy="330" r="6"/><circle cx="81" cy="330" r="6"/>
+    <path d="m63 311-7 13m18-9 4 8m-16 7h11"/>
+  </g>
+  <text x="110" y="163">Python 与 Rust</text>
+  <text class="label" x="110" y="190">gRPC SDK</text>
+  <text x="110" y="239">Web 工作台</text>
+  <text class="label" x="110" y="266">HTTP + SSE</text>
+  <text x="110" y="315">Webhooks</text>
+  <text class="label" x="110" y="342">HTTP POST</text>
+  <g class="line">
+    <path d="M300 168h76"/><path d="M300 244h76"/><path d="M300 320h76"/>
+  </g>
+  <!-- A single server can host the API and background services. -->
+  <rect x="382" y="32" width="388" height="340" rx="22" fill="url(#core)"/>
+  <g transform="translate(413 53) scale(1.55)">
+    <rect width="28" height="28" rx="7" fill="url(#brand)"/>
+    <path d="M8 9.5h7.2a3.3 3.3 0 0 1 0 6.6H11v3.4m3.6-3.4 4.4 4.4" stroke="#fff" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.2" fill="none"/>
+    <circle cx="20" cy="9.5" r="2.1" fill="#fff"/>
+  </g>
+  <text x="471" y="84" class="head core" style="font-size:25px">rustflow 服务端</text>
+  <text x="740" y="83" text-anchor="end" style="fill:#b9d7ed;font-size:21px">:4200</text>
+  <path d="M412 116h328" stroke="#43627e" stroke-width="2"/>
+  <g class="icon" stroke="#ffae6b">
+    <path d="M423 155v26m0-13h10q6 0 6 6v7m0-26v4q0 9-7 9"/>
+    <g fill="#183652">
+      <circle cx="423" cy="154" r="5"/><circle cx="439" cy="154" r="5"/>
+      <circle cx="423" cy="182" r="5"/><circle cx="439" cy="182" r="5"/>
+    </g>
+    <circle cx="431" cy="244" r="17"/><path d="M431 234v11l7 4"/>
+    <path d="m433 302-16 21h12l-2 15 17-22h-13z"/>
+  </g>
+  <text class="core" x="471" y="176">运行状态与并发控制</text>
+  <text class="core" x="471" y="252">调度与租约管理</text>
+  <text class="core" x="471" y="328">事件自动化</text>
+  <!-- Workers open the gRPC stream and report back on their runs. -->
+  <g text-anchor="middle">
+    <text class="label" x="861" y="196">gRPC 任务流</text>
+    <path class="line" d="M776 214h166"/>
+    <path d="M942 270H776" fill="none" stroke="#087e74" stroke-width="3" marker-end="url(#back)"/>
+    <text class="label" x="861" y="302" style="fill:#08766e">运行状态</text>
+  </g>
+  <text class="head" x="955" y="84">Worker 执行端</text>
+  <g class="icon" stroke="#087e74">
+    <rect x="956" y="153" width="37" height="30" rx="5"/>
+    <path d="m964 161 6 6-6 6m11 0h9"/>
+    <path d="M957 234l17-9 17 9v20l-17 9-17-9zm0 0 17 9 17-9m-17 9v20m-8-34 17 10"/>
+    <path d="m974 301 15 8 4 16-10 13h-18l-10-13 4-16z"/>
+    <circle cx="974" cy="320" r="6"/>
+    <path d="M974 309v5m-10 11 5-3m15 3-5-3"/>
+  </g>
+  <text x="1008" y="176">本地进程</text>
+  <text x="1008" y="252">Docker</text>
+  <text x="1008" y="328">Kubernetes</text>
+  <!-- Durable state and live event distribution are distinct paths. -->
+  <path class="line" marker-start="url(#arrow)" d="M485 378v17q0 14-14 14H280q-14 0-14 14v19"/>
+  <path class="line" marker-start="url(#arrow)" d="M667 378v17q0 14 14 14h179q14 0 14 14v19"/>
+  <rect x="36" y="448" width="463" height="94" rx="16" fill="#fff" stroke="#cadbea" stroke-width="2"/>
+  <rect x="526" y="448" width="638" height="94" rx="16" fill="#fff" stroke="#cadbea" stroke-width="2"/>
+  <g class="icon" stroke="#356083">
+    <ellipse cx="82" cy="481" rx="20" ry="8"/>
+    <path d="M62 481v28c0 11 40 11 40 0v-28m-40 14c0 11 40 11 40 0"/>
+    <circle cx="573" cy="495" r="4"/>
+    <path d="M564 485a14 14 0 0 0 0 20m-6-27a23 23 0 0 0 0 34m24-27a14 14 0 0 1 0 20m6-27a23 23 0 0 1 0 34"/>
+  </g>
+  <text x="123" y="488">持久化存储</text>
+  <text x="123" y="519" class="label">SQLite (WAL) 或 PostgreSQL</text>
+  <text x="616" y="488">实时事件分发</text>
+  <text x="616" y="519" class="label">内存、Redis Streams 或 NATS JetStream</text>
+</svg>
