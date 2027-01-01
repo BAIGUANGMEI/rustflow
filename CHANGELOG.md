@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.7.6] - 2027-01-01
+
+### Durable recovery verification
+- Preserve floating-point values and send compact UTF-8 checkpoint requests. Test abrupt job exit, server restarts, explicit reconciliation and duplicate recovery requests on SQLite and PostgreSQL. Verify checkpoint reuse and conflict handling in the packaged CLI and Python SDK. See docs/durable-execution.md.
+
 ## [0.7.5] - 2027-01-01
 
 ### Deployment re-entry
