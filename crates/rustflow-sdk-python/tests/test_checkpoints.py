@@ -74,3 +74,12 @@ def test_checkpoint_cli_metadata_and_fetch(rustflow_server):
     page = cli("list", "--after", page[0]["step"])["checkpoints"]
     assert [item["step"] for item in page] == ["step-2"]
     assert cli("get", "step-2")["value"] == {"marker": "result"}
+
+def test_checkpoint_wire_round_trip(rustflow_server):
+    state = Checkpoints("wire", api_url=rustflow_server)
+    # The server applies its 1 MiB value limit to compact UTF-8, not ASCII escapes.
+    values = {"text": "\U00010437" * 200_000, "bounds": [-(2**63), 2**64 - 1],
+              "fractions": [i / 107 for i in range(1, 107)]}
+    stored = state.save("payload", values)
+    assert stored.value["fractions"] == values["fractions"]
+    assert state.load("payload").value == values

@@ -40,7 +40,8 @@ def _request_json(
         headers["X-Rustflow-Workspace"] = workspace
     data = None
     if body is not None:
-        data = json.dumps(body).encode("utf-8")
+        # Keep the request close to the compact UTF-8 size enforced by storage.
+        data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
