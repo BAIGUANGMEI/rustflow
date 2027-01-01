@@ -37,6 +37,7 @@ enum OutputFormat {
 enum Suite {
     All,
     Scheduler,
+    Backlog,
     Grpc,
     Events,
     Claims,
@@ -701,6 +702,74 @@ async fn seed_rules(storage: &dyn StorageBackend, n: usize) -> Result<()> {
     Ok(())
 }
 
+/// Preload the outbox and inbox before starting consumers. Verify every ID
+/// through live fanout and check both queues for stalled or quarantined work.
+async fn backlog_benchmark(storage: Arc<dyn StorageBackend>, n: usize) -> Result<BenchResult> {
+    let broker = Arc::new(InMemoryBroker::new(n.max(128)));
+    let mut stream = broker.subscribe().await?;
+    let state = ServerState::new(storage.clone()).with_broker(broker);
+    let mut expected = HashSet::with_capacity(n);
+    for start in (0..n).step_by(512) {
+        let now = now_utc();
+        let rows: Vec<_> = (start..(start + 512).min(n))
+            .map(|i| Event {
+                id: EventId::new(),
+                name: "bench.backlog".into(),
+                resource_kind: "bench".into(),
+                resource_id: i.to_string(),
+                payload: json!({"row":i}),
+                occurred_at: now,
+                received_at: now,
+            })
+            .collect();
+        expected.extend(rows.iter().map(|event| event.id));
+        storage.events().insert_events_batch(&rows).await?;
+    }
+    for lane in [Lane::Publish, Lane::Evaluate] {
+        let depth = storage.events().queue_depth(lane).await?;
+        if depth.pending as usize != n || depth.dead != 0 {
+            return Err(RustflowError::Internal("unexpected initial backlog".into()));
+        }
+    }
+    let shutdown = CancellationToken::new();
+    let _guard = shutdown.clone().drop_guard();
+    let start = Instant::now();
+    let handle = tokio::spawn(rustflow_server::run_background_only(
+        state,
+        shutdown.clone(),
+    ));
+    let mut latency = Vec::with_capacity(n);
+    tokio::time::timeout(Duration::from_secs(180), async {
+        while !expected.is_empty() {
+            let event = stream
+                .next()
+                .await
+                .ok_or_else(|| RustflowError::Internal("fanout stopped".into()))?;
+            if !expected.remove(&event.id) {
+                return Err(RustflowError::Internal("unexpected fanout ID".into()));
+            }
+            latency.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        Ok::<_, RustflowError>(())
+    })
+    .await
+    .map_err(|_| RustflowError::Internal("backlog fanout timed out".into()))??;
+    drain(storage.as_ref()).await?;
+    let elapsed = start.elapsed();
+    shutdown.cancel();
+    handle
+        .await
+        .map_err(|e| RustflowError::Internal(e.to_string()))??;
+    Ok(summarize(
+        "backlog_drain",
+        storage.backend_name(),
+        n,
+        1,
+        elapsed,
+        latency,
+    ))
+}
+
 async fn run_benchmarks(
     storage: Arc<dyn StorageBackend>,
     iterations: usize,
@@ -834,7 +903,15 @@ async fn run() -> Result<()> {
         s
     };
 
-    let results = if cli.suite == Suite::Scheduler {
+    let results = if cli.suite == Suite::Backlog {
+        if cli.deployments != 0 {
+            return Err(RustflowError::InvalidInput(
+                "backlog cannot seed deployments".into(),
+            ));
+        }
+        seed_rules(storage.as_ref(), cli.rules).await?;
+        vec![backlog_benchmark(storage, cli.iterations).await?]
+    } else if cli.suite == Suite::Scheduler {
         if cli.rules != 0 {
             return Err(RustflowError::InvalidInput(
                 "--rules requires grpc or all".into(),
@@ -888,6 +965,13 @@ mod tests {
         assert_eq!(percentile(&samples, 0.50), 3.0);
         assert_eq!(percentile(&samples, 0.95), 5.0);
         assert_eq!(percentile(&samples, 0.99), 5.0);
+    }
+
+    #[tokio::test]
+    async fn verify_multiple_backlog_pages() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5000, true).await.unwrap());
+        let result = backlog_benchmark(storage, 67).await.unwrap();
+        assert_eq!(result.latency_samples, 67);
     }
 
     #[tokio::test]
