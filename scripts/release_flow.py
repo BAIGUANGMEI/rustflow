@@ -77,6 +77,34 @@ def main() -> None:
         else:
             raise SystemExit("unconditional replacement of a committed step")
 
+    if version >= (0, 8, 6):
+        from rustflow import DAG
+
+        @task
+        def fail_if_selected(n):
+            raise RuntimeError("unselected branch ran")
+
+        @task
+        def subtotal(values):
+            return sum(values)
+
+        @flow(namespace="ci")
+        def child(value):
+            return value * 2
+
+        @flow(name="release-dag", namespace="ci", api_url=endpoint, max_workers=1)
+        def dynamic():
+            dag = DAG(durable=DurableExecution("release-dag", version="1"))
+            start = dag.branch("choose", True, increment, fail_if_selected, 0)
+            stop = dag.loop("loop", start, increment, while_=lambda x: x < 3, max_iterations=2)
+            tasks = dag.map("parts", increment, [stop, 4])
+            total = dag.reduce("sum", subtotal, tasks)
+            dag.subflow("double", child, total)
+            return dag.run()["double"], len(dag.reused_steps)
+
+        if dynamic() != (18, 0) or dynamic() != (18, 7):
+            raise SystemExit("DAG execution or replay failed")
+
     @flow(name="release-serve", namespace="ci", api_url=endpoint)
     def served(label: str):
         observed.append(label)
