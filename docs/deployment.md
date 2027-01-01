@@ -1,5 +1,32 @@
 # Deployment Guide
 
+## Request telemetry
+
+The HTTP and gRPC histograms record time to response headers in seconds.
+Long-lived stream duration and trailer-only gRPC errors are outside this
+measurement. For example, calculate the five-minute HTTP p99 across replicas
+with the following PromQL expression.
+
+```promql
+histogram_quantile(0.99, sum by (le) (rate(rustflow_http_response_seconds_bucket[5m])))
+```
+
+Use `rustflow_grpc_response_seconds_bucket` for the gRPC equivalent.
+The two histograms have fixed buckets and no user-controlled labels.
+
+Optional inbound server spans use the OpenTelemetry Rust SDK. Configure
+`otlp_endpoint = "http://127.0.0.1:4317"` in `[observability]` to export
+to a local OTLP/gRPC collector. Omission disables export. For a remote
+collector use an HTTPS origin with a publicly trusted certificate. Do not
+embed credentials, paths or query parameters in the origin. Batches are
+flushed at graceful shutdown. A slow or unavailable collector can lose
+telemetry without blocking request processing.
+
+Incoming W3C trace context supplies the parent. Spans describe the route
+template, method and HTTP status. They omit raw URLs, bodies and request
+headers. This measures the server boundary. Background work and external
+job execution have separate lifetimes.
+
 ## PostgreSQL scheduler replicas
 
 For two or more background or all-in-one replicas using the same PostgreSQL
