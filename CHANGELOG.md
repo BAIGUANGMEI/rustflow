@@ -2,6 +2,14 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.5.6] - 2027-01-01
+
+### Load and regression verification
+- Evaluate independent deployments concurrently within the primary pool budget, up to eight per replica. Slots within each deployment stay ordered.
+- Add a burst suite that checks the persisted schedule key for every due deployment and repeats the tick to detect duplicates.
+- Run scripts/check_performance.py against isolated SQLite or disposable PostgreSQL 17 databases. Smoke and stress profiles cover scheduling, claims, fanout, gRPC and delivery recovery. Optional baseline comparisons check medians for matching workloads.
+- CI validates smoke counts and timing reports. See docs/benchmarks.md for measured results and limitations.
+
 ## [0.5.5] - 2027-01-01
 
 ### Delivery catch-up
