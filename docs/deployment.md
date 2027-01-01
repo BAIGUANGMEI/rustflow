@@ -1,5 +1,32 @@
 # Deployment Guide
 
+## Local archives and log retention
+
+Apply migration 21 before using either command. Store exports in a private,
+backed-up directory. Log messages and run parameters can contain secrets.
+Each output must be a **new** path. A failed export can leave a partial file.
+Choose an exclusive UTC cutoff that matches the retention period.
+
+```sh
+rustflow db archive-runs --before 2026-01-01T00:00:00Z --output finished.jsonl
+rustflow db archive-logs --before 2026-01-01T00:00:00Z --output preview.jsonl --limit 256
+```
+
+Run export walks terminal records in pages of 256 by end time and ID.
+It leaves online history intact. It does not export task rows, transitions,
+or a transactionally frozen snapshot. Use database backups for recovery.
+
+Log export selects up to 1,000 rows per call (default 256), oldest first.
+The log and its terminal parent run must both predate the cutoff. Logs
+without a parent flow run are skipped. Without pruning, repeats can return
+the same rows. To retire payloads, explicitly append `--prune` and use a
+new output path for each batch until zero rows are exported. The CLI syncs
+and verifies each file before clearing the exact batch in a transaction.
+A changed row aborts the entire batch. Cleared IDs and timestamps remain
+in the database for deduplication. The normal log API hides those rows.
+Back up the output files before removing local copies. No cleanup runs
+automatically on upgrade or on a timer.
+
 ## Request telemetry
 
 The HTTP and gRPC histograms record time to response headers in seconds.

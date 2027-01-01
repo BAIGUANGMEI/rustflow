@@ -138,6 +138,7 @@ jobs:
           docker pull nats:2-alpine
       - run: python3 scripts/test_delivery_recovery.py target/debug/rustflow
       - run: python3 scripts/test_scheduler_failover.py target/debug/rustflow
+      - run: python3 scripts/test_archive.py target/debug/rustflow
 
   test-python-sdk:
     name: PyO3 Python SDK E2E
