@@ -472,6 +472,20 @@ fn build_paths(
         }),
     );
     map.insert(
+        "/api/v1/deliveries".to_string(),
+        json!({"get":{"operationId":"listDeliveries","tags":["Events"],"summary":"Global admin queue counts and dead letters",
+          "parameters":[{"name":"after","in":"query","schema":{"type":"integer"}},{"name":"limit","in":"query","schema":{"type":"integer","maximum":100}}],
+          "responses":{"200":json_response("Queues and safe job summaries",json!({"type":"object"})),"403":{"description":"Global admin required"}}}}),
+    );
+    map.insert(
+        "/api/v1/deliveries/replay".to_string(),
+        json!({"post":{"operationId":"replayDelivery","tags":["Events"],"summary":"Requeue a reviewed dead letter as global admin",
+            "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["kind","job_id","replays","reason"],"properties":{
+              "kind":{"type":"string"},"job_id":{"type":"string"},"replays":{"type":"integer"},"reason":{"type":"string","maxLength":512}
+            }}}}},
+            "responses":{"202":{"description":"Queued"},"403":{"description":"Global admin required"},"409":{"description":"Stale job"}}}}),
+    );
+    map.insert(
         "/api/v1/stats".to_string(),
         json!({
             "get": {
@@ -2614,6 +2628,8 @@ mod tests {
         ("/readyz", &["get"]),
         ("/metrics", &["get"]),
         ("/openapi.json", &["get"]),
+        ("/api/v1/deliveries", &["get"]),
+        ("/api/v1/deliveries/replay", &["post"]),
         ("/api/v1/stats", &["get"]),
         ("/api/v1/overview", &["get"]),
         ("/api/v1/flows", &["get", "post"]),

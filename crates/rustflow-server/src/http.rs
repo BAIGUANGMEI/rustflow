@@ -284,6 +284,8 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
 
     let protected_routes = Router::new()
         .route("/api/v1/stats", get(get_stats))
+        .route("/api/v1/deliveries", get(list_deliveries))
+        .route("/api/v1/deliveries/replay", post(replay_delivery))
         .route("/api/v1/overview", get(get_overview))
         .route("/api/v1/flows", get(list_flows).post(upsert_flow))
         .route("/api/v1/flow-runs", get(list_flow_runs))
@@ -403,14 +405,109 @@ async fn openapi_json() -> impl IntoResponse {
     )
 }
 
+async fn depths(
+    state: &HttpState,
+) -> rustflow_core::Result<std::collections::BTreeMap<&'static str, rustflow_storage::QueueDepth>> {
+    use rustflow_storage::Lane;
+    let mut out = std::collections::BTreeMap::new();
+    for lane in [Lane::Publish, Lane::Evaluate, Lane::Action] {
+        out.insert(
+            lane.name(),
+            state
+                .coordinator
+                .storage()
+                .events()
+                .queue_depth(lane)
+                .await?,
+        );
+    }
+    Ok(out)
+}
+
+#[derive(serde::Deserialize)]
+struct DeliveryQuery {
+    #[serde(default)]
+    after: i64,
+    limit: Option<i64>,
+}
+
+async fn list_deliveries(
+    State(state): State<HttpState>,
+    axum::Extension(principal): axum::Extension<crate::auth::AuthPrincipal>,
+    Query(query): Query<DeliveryQuery>,
+) -> Response {
+    if principal.workspace != "*" || principal.role != rustflow_core::Role::Admin {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(queues) = depths(&state).await else {
+        return unavailable();
+    };
+    match state
+        .coordinator
+        .storage()
+        .events()
+        .dead_letters(query.after, query.limit.unwrap_or(50))
+        .await
+    {
+        Ok(letters) => Json(json!({"queues":queues,"dead_letters":letters})).into_response(),
+        Err(_) => unavailable(),
+    }
+}
+
+async fn replay_delivery(
+    State(state): State<HttpState>,
+    axum::Extension(principal): axum::Extension<crate::auth::AuthPrincipal>,
+    Json(request): Json<rustflow_storage::ReplayRequest>,
+) -> Response {
+    if principal.workspace != "*" || principal.role != rustflow_core::Role::Admin {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match state
+        .coordinator
+        .storage()
+        .events()
+        .replay(&request, &principal.actor)
+        .await
+    {
+        Ok(true) => (StatusCode::ACCEPTED, Json(json!({"queued":true}))).into_response(),
+        Ok(false) => error_response(RustflowError::Conflict(
+            "job changed or no longer in dead letters".into(),
+        )),
+        Err(err @ RustflowError::InvalidInput(_)) => error_response(err),
+        Err(_) => unavailable(),
+    }
+}
+
 async fn prometheus_metrics(State(state): State<HttpState>) -> impl IntoResponse {
+    use std::fmt::Write;
+    let mut out = state.metrics.render_prometheus();
+    if let Ok(queues) = depths(&state).await {
+        out.push_str("# TYPE rustflow_delivery_pending gauge\n# TYPE rustflow_delivery_oldest_age_seconds gauge\n# TYPE rustflow_dead_letters gauge\n");
+        for (lane, depth) in queues {
+            let _ = writeln!(
+                out,
+                "rustflow_delivery_pending{{queue=\"{lane}\"}} {}",
+                depth.pending
+            );
+            let _ = writeln!(
+                out,
+                "rustflow_delivery_oldest_age_seconds{{queue=\"{lane}\"}} {}",
+                depth.oldest_age_ms as f64 / 1000.
+            );
+            let _ = writeln!(
+                out,
+                "rustflow_dead_letters{{queue=\"{lane}\"}} {}",
+                depth.dead
+            );
+        }
+    }
     (
         StatusCode::OK,
         [(
             header::CONTENT_TYPE,
             "text/plain; version=0.0.4; charset=utf-8",
         )],
-        state.metrics.render_prometheus(),
+        out,
     )
 }
 
@@ -434,10 +531,15 @@ async fn get_overview(State(state): State<HttpState>) -> Response {
 
 async fn healthz(State(state): State<HttpState>) -> impl IntoResponse {
     let failed = state.metrics.recently_failed();
-    let storage_ok = state.coordinator.storage().health_check().await.is_ok();
+    let Ok(queues) = depths(&state).await else {
+        return Json(json!({"status":"unavailable","storage_ok":false}));
+    };
+    let stalled = queues
+        .values()
+        .any(|d| d.dead > 0 || d.oldest_age_ms >= 60_000);
     Json(json!({
-        "status": if !storage_ok { "unavailable" } else if failed { "degraded" } else { "ok" },
-        "storage_ok": storage_ok, "recent_publish_failure": failed
+        "status":if failed || stalled {"degraded"}else{"ok"},
+        "storage_ok":true, "recent_publish_failure":failed,"queues":queues
     }))
 }
 

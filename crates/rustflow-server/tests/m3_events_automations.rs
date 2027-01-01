@@ -92,6 +92,16 @@ impl M3TestServer {
         path: &str,
         body: Option<Value>,
     ) -> (StatusCode, String, String) {
+        self.http_with_headers(method, path, body, &[]).await
+    }
+
+    async fn http_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, String, String) {
         let stream = TcpStream::connect(self.addr).await.expect("tcp connect");
         let io = TokioIo::new(stream);
         let (mut sender, conn) = http1::handshake(io).await.expect("http1 handshake");
@@ -107,6 +117,9 @@ impl M3TestServer {
             .method(method)
             .uri(path)
             .header(http::header::HOST, self.addr.to_string());
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
         if !payload.is_empty() {
             builder = builder.header(http::header::CONTENT_TYPE, "application/json");
         }
@@ -1109,4 +1122,100 @@ async fn retry_uses_original_action_key_and_keeps_siblings_in_order() {
     assert!(rx.try_recv().is_err());
     srv.shutdown().await;
     task.abort();
+}
+
+#[tokio::test]
+async fn dead_letters_require_global_admin_and_replay_one_generation() {
+    use rustflow_core::{Event, EventId, Role, ScopedApiKeyConfig};
+    use rustflow_storage::Lane;
+    let storage = Arc::new(SqliteStorage::connect_in_memory(5000, true).await.unwrap());
+    let now = now_utc();
+    let e = Event {
+        id: EventId::new(),
+        name: "incident".into(),
+        resource_kind: "test".into(),
+        resource_id: "0".into(),
+        payload: json!({"private":"never-in-diagnostics"}),
+        occurred_at: now,
+        received_at: now,
+    };
+    storage
+        .events()
+        .insert_events_batch(std::slice::from_ref(&e))
+        .await
+        .unwrap();
+    let job = storage
+        .events()
+        .claim_jobs(Lane::Evaluate, now.timestamp_millis() + 5000, 1)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    storage
+        .events()
+        .retry_job(&job, 0, "evaluation failed", true)
+        .await
+        .unwrap();
+    let state = ServerState::new(storage)
+        .with_background_services(false)
+        .with_api_keys(vec!["global".into()])
+        .with_scoped_keys(vec![
+            ScopedApiKeyConfig {
+                name: "scoped".into(),
+                key: "scoped".into(),
+                workspace: "default".into(),
+                role: Role::Admin,
+            },
+            ScopedApiKeyConfig {
+                name: "ops".into(),
+                key: "ops".into(),
+                workspace: "*".into(),
+                role: Role::Operator,
+            },
+        ]);
+    let srv = M3TestServer::with_state(TempDir::new().unwrap(), state).await;
+    let path = "/api/v1/deliveries";
+    let api = "/api/v1/deliveries/replay";
+    let request = json!({"kind":"evaluate","job_id":e.id,"replays":0,"reason":"checked target"});
+    for key in ["Bearer scoped", "Bearer ops"] {
+        let headers = [("authorization", key)];
+        assert_eq!(
+            srv.http_with_headers(Method::GET, path, None, &headers)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            srv.http_with_headers(Method::POST, api, Some(request.clone()), &headers)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let headers = [("authorization", "Bearer global")];
+    let (status, _, text) = srv
+        .http_with_headers(Method::GET, path, None, &headers)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(text.contains(&job.id));
+    assert!(!text.contains("never-in-diagnostics"));
+    let metrics = srv.http_raw(Method::GET, "/metrics", None).await.2;
+    assert!(metrics.contains("rustflow_dead_letters{queue=\"evaluate\"} 1"));
+    let mut invalid = request.clone();
+    invalid["reason"] = json!(" ");
+    assert_eq!(
+        srv.http_with_headers(Method::POST, api, Some(invalid), &headers)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    for expected in [StatusCode::ACCEPTED, StatusCode::CONFLICT] {
+        assert_eq!(
+            srv.http_with_headers(Method::POST, api, Some(request.clone()), &headers)
+                .await
+                .0,
+            expected
+        );
+    }
+    srv.shutdown().await;
 }

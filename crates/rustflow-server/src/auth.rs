@@ -440,7 +440,10 @@ fn is_secret_reveal(method: &Method, path: &str) -> bool {
 }
 
 fn required_role(method: &Method, path: &str) -> Role {
-    if path.starts_with("/api/v1/auth/keys") || path.starts_with("/api/v1/audit-logs") {
+    if path.starts_with("/api/v1/deliveries")
+        || path.starts_with("/api/v1/auth/keys")
+        || path.starts_with("/api/v1/audit-logs")
+    {
         return Role::Admin;
     }
     if path.starts_with("/api/v1/workspaces") && *method != Method::GET {
