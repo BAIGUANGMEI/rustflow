@@ -31,6 +31,7 @@ from .context import (
     get_task_context,
 )
 from .decorators import build_parameter_schema, flow, task
+from .durable import DurableExecution, StepInDoubt, StepMismatch
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
 from .pull import (
     execute_pull_steps,
@@ -50,6 +51,7 @@ __all__ = [
     "Checkpoint",
     "CheckpointConflict",
     "Checkpoints",
+    "DurableExecution",
     "FlowCancelledError",
     "FlowRunContext",
     "LocalResultStore",
@@ -62,6 +64,8 @@ __all__ = [
     "S3ResultStore",
     "SecretCredential",
     "SlackWebhook",
+    "StepInDoubt",
+    "StepMismatch",
     "TaskAbortedError",
     "TaskFuture",
     "TaskRunContext",

@@ -33,3 +33,49 @@ Keep values small. Use JSON objects with string keys, arrays, strings, booleans,
 finite numbers, 64-bit integers and null. Store external references for large
 outputs. Keys and data are shared across this instance and retained independently
 of run history. Do not put secrets in them. See the [HTTP contract](api.md#durable-checkpoints).
+
+## Re-enter a workflow safely
+
+```python
+from rustflow import DurableExecution, flow, task
+
+@task
+def compute(x):
+    return x * 2
+
+@flow
+def process(execution_id: str, items: list[int]):
+    state = DurableExecution(execution_id, version="v1")
+    return [state.run(f"item-{i}", compute, item) for i, item in enumerate(items)]
+```
+
+Re-enter the flow with the same arguments after interruption. Python starts at
+the top. Only calls inside `state.run` are protected. It writes a pending intent
+before calling the function, then commits its JSON result using the intent
+revision. Calling a previously completed step returns its result without invoking
+the function or creating a second task run. Code outside those boundaries runs
+again. Commits from a superseded writer fail with `CheckpointConflict`.
+
+Use a stable step key for each operation. The key and explicit version identify
+the implementation. A digest covers JSON positional and keyword arguments,
+including their calling convention. Dictionary key order is ignored. Pass all
+inputs that affect results explicitly, including any dataset version. Closures,
+code changes and environment changes are invisible to the digest. Bump the
+version for incompatible changes and use a new execution ID. A mismatched
+version, input or record format raises `StepMismatch`.
+
+### Reconcile uncertain steps
+
+If a call raises, a worker exits or a result cannot be saved, the intent may be
+the only durable record. A later attempt raises `StepInDoubt` with the step key
+and revision. Stop the old writer and check the external system using a stable
+operation key, for example the execution ID plus the step key.
+
+- If the effect succeeded, call `state.resolve(step, verified_result, expected_revision=revision)`.
+- If no effect occurred or a repeat is safe, call `state.allow_retry(step, expected_revision=revision)`.
+- If the outcome is unknown, leave it pending.
+
+Then re-enter the workflow. Both decisions require the observed pending revision.
+Task-internal retries still follow the wrapped task's policy. For operations with
+external effects, disable those retries or implement idempotency at the target.
+Use separate keys for manual cursors and managed steps.
