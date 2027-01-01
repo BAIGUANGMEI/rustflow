@@ -12,6 +12,7 @@ use rustflow_storage::StorageBackend;
 pub struct EventIngestor {
     storage: Arc<dyn StorageBackend>,
     broker: Arc<dyn EventBroker>,
+    on_publish_failure: Option<Arc<dyn Fn() + Send + Sync>>,
     on_ingested: Option<Arc<dyn Fn(u64) + Send + Sync>>,
 }
 
@@ -31,12 +32,19 @@ impl EventIngestor {
             storage,
             broker,
             on_ingested: None,
+            on_publish_failure: None,
         }
     }
 
     #[must_use]
     pub fn with_ingested_hook(mut self, hook: Arc<dyn Fn(u64) + Send + Sync>) -> Self {
         self.on_ingested = Some(hook);
+        self
+    }
+
+    #[must_use]
+    pub fn with_failure_hook(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_publish_failure = Some(hook);
         self
     }
 
@@ -63,8 +71,12 @@ impl EventIngestor {
         }
 
         for event in events {
+            let event_id = event.id;
             if let Err(err) = self.broker.publish(event).await {
-                tracing::warn!(error = %err, "event persisted but failed to publish to broker");
+                if let Some(hook) = &self.on_publish_failure {
+                    hook();
+                }
+                tracing::warn!(%event_id, error = %err, "event persisted but failed to publish to broker");
             }
         }
 

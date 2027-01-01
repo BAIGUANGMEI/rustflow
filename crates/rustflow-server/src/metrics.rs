@@ -17,6 +17,8 @@ pub struct MetricsRegistry {
     task_runs_completed: AtomicU64,
     task_runs_failed: AtomicU64,
     events_ingested: AtomicU64,
+    publish_failures: AtomicU64,
+    last_publish_failure: AtomicU64,
     automations_triggered: AtomicU64,
     webhook_requests: AtomicU64,
 }
@@ -69,6 +71,18 @@ impl MetricsRegistry {
         self.events_ingested.fetch_add(count, Ordering::Relaxed);
     }
 
+    pub fn inc_publish_failures(&self) {
+        self.publish_failures.fetch_add(1, Ordering::Relaxed);
+        self.last_publish_failure
+            .fetch_max(chrono::Utc::now().timestamp() as u64, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn recently_failed(&self) -> bool {
+        let last = self.last_publish_failure.load(Ordering::Relaxed);
+        last != 0 && (chrono::Utc::now().timestamp() as u64).saturating_sub(last) < 30
+    }
+
     pub fn inc_automations_triggered(&self) {
         self.automations_triggered.fetch_add(1, Ordering::Relaxed);
     }
@@ -89,6 +103,7 @@ impl MetricsRegistry {
             "task_runs_created": self.task_runs_created.load(Ordering::Relaxed),
             "task_runs_completed": self.task_runs_completed.load(Ordering::Relaxed),
             "task_runs_failed": self.task_runs_failed.load(Ordering::Relaxed),
+            "event_publish_failures": self.publish_failures.load(Ordering::Relaxed),
             "events_ingested": self.events_ingested.load(Ordering::Relaxed),
             "automations_triggered": self.automations_triggered.load(Ordering::Relaxed),
             "webhook_requests": self.webhook_requests.load(Ordering::Relaxed),
@@ -167,6 +182,12 @@ impl MetricsRegistry {
             "rustflow_events_ingested_total",
             "Total number of domain events persisted and ingested.",
             self.events_ingested.load(Ordering::Relaxed),
+        );
+        write_counter(
+            &mut out,
+            "rustflow_event_publish_failures_total",
+            "Event publications that failed after broker retries.",
+            self.publish_failures.load(Ordering::Relaxed),
         );
         write_counter(
             &mut out,

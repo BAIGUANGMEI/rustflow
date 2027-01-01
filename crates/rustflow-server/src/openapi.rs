@@ -385,9 +385,13 @@ fn build_paths(
     let mut map = serde_json::Map::new();
     map.insert(
         "/healthz".to_string(),
+        json!({"get":{"operationId":"getHealthz","tags":["System"],"summary":"Storage and recent event publication status","responses":{"200":json_response("Health snapshot",json!({"type":"object"}))}}}),
+    );
+    map.insert(
+        "/livez".to_string(),
         json!({
             "get": {
-                "operationId": "getHealthz",
+                "operationId": "getLivez",
                 "tags": ["System"],
                 "summary": "Liveness probe",
                 "description": "Returns HTTP 200 when the HTTP server process is alive.",
@@ -410,7 +414,7 @@ fn build_paths(
                 "operationId": "getReadyz",
                 "tags": ["System"],
                 "summary": "Readiness probe",
-                "description": "Verifies connectivity to the configured storage backend (SQLite or PostgreSQL).",
+                "description": "Checks storage connectivity and recent event publication errors.",
                 "responses": {
                     "200": json_response("Server is ready", json!({
                         "type": "object",
@@ -2601,6 +2605,7 @@ mod tests {
 
     const REGISTERED_API_PATHS: &[(&str, &[&str])] = &[
         ("/healthz", &["get"]),
+        ("/livez", &["get"]),
         ("/readyz", &["get"]),
         ("/metrics", &["get"]),
         ("/openapi.json", &["get"]),

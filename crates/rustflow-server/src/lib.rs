@@ -82,9 +82,11 @@ impl ServerState {
         let metrics = Arc::new(MetricsRegistry::new());
         let broker: Arc<dyn EventBroker> =
             Arc::new(InMemoryBroker::new(DEFAULT_IN_MEMORY_CAPACITY));
+        let failures = metrics.clone();
         let metrics_hook = metrics.clone();
         let events = Arc::new(
             EventIngestor::new(storage.clone(), broker.clone())
+                .with_failure_hook(Arc::new(move || failures.inc_publish_failures()))
                 .with_ingested_hook(Arc::new(move |n| metrics_hook.inc_events_ingested(n))),
         );
         Self {
@@ -115,9 +117,11 @@ impl ServerState {
 
     #[must_use]
     pub fn with_broker(mut self, broker: Arc<dyn EventBroker>) -> Self {
+        let failures = self.metrics.clone();
         let metrics_hook = self.metrics.clone();
         self.events = Arc::new(
             EventIngestor::new(self.storage.clone(), broker.clone())
+                .with_failure_hook(Arc::new(move || failures.inc_publish_failures()))
                 .with_ingested_hook(Arc::new(move |n| metrics_hook.inc_events_ingested(n))),
         );
         self.broker = broker;

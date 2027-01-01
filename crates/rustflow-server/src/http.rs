@@ -272,6 +272,7 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
         .route("/docs", get(crate::assets::serve))
         .route("/openapi.json", get(openapi_json))
         .route("/assets/{*path}", get(crate::assets::serve))
+        .route("/livez", get(livez))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(prometheus_metrics))
@@ -431,11 +432,27 @@ async fn get_overview(State(state): State<HttpState>) -> Response {
     }
 }
 
-async fn healthz() -> impl IntoResponse {
+async fn healthz(State(state): State<HttpState>) -> impl IntoResponse {
+    let failed = state.metrics.recently_failed();
+    let storage_ok = state.coordinator.storage().health_check().await.is_ok();
+    Json(json!({
+        "status": if !storage_ok { "unavailable" } else if failed { "degraded" } else { "ok" },
+        "storage_ok": storage_ok, "recent_publish_failure": failed
+    }))
+}
+
+async fn livez() -> impl IntoResponse {
     (StatusCode::OK, Json(json!({ "status": "ok" })))
 }
 
 async fn readyz(State(state): State<HttpState>) -> Response {
+    if state.metrics.recently_failed() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status":"unavailable","error":"recent event publication failure"})),
+        )
+            .into_response();
+    }
     let coord = state.coordinator;
     match coord.storage().health_check().await {
         Ok(()) => (
