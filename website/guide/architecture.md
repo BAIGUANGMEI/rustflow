@@ -53,6 +53,19 @@ An identical 19-scenario conformance suite (`crates/rustflow-storage/tests/confo
 
 Through **M11 (`0011` migrations)**, both SQLite and PostgreSQL added `task_runs.upstream_task_run_ids(_json)` for DAG lineage, `artifacts`, `block_types`, `blocks`, `workspaces` (seeded with `default`), `api_keys` (SHA-256 hashed), `audit_logs`, `LogRepo::query_logs` (escaped `LIKE`), `AutomationRepo::delete_automation`, deployment `entrypoint`/`working_dir`/`pull_steps`/misfire policies, worker session tracking, and `automation_event_dedup` (plus `automation_buckets.last_event_id`) event deduplication.
 
+## Log delivery and recovery
+
+| Producer | Queue capacity | Flush trigger | Retries after a transient error |
+| --- | ---: | --- | --- |
+| Rust and Python SDKs, by default | 4,096 | 64 entries or a 100 ms tick | Up to 3 |
+| Worker, per assignment | 2,048 | 32 entries or a 100 ms tick | 2, after 50 ms and 150 ms |
+
+Both producers retry gRPC `Unavailable` and `DeadlineExceeded` with the original log IDs and timestamps. Close the SDK session to drain the queue while the runtime is available. The worker allows up to 5 seconds for delivery after the job exits. A full queue, an exhausted retry budget or a forced shutdown can lose logs. The SDK's `LogSender::emit` splits oversized messages at UTF-8 boundaries and requires room for all fragments. Low-level `StreamLogs` clients must fit each encoded entry within 4 MiB.
+
+The server writes a batch at 128 entries, after 100 ms from the first buffered entry, or when it reaches the 2 MiB text target. A larger valid entry is stored on its own. SQLite and PostgreSQL keep the first committed record for each UUID. Only new records trigger live events and count towards `accepted` in that response. A retry after a lost response can return zero for a fully stored batch. Empty gRPC IDs and REST submissions receive fresh IDs on each request. PostgreSQL displays NUL bytes in logs and worker diagnostics as `␀` (U+2400). SQLite retains the original text.
+
+`GET /api/v1/logs/stream` delivers new writes on the connected server. For recovery, subscribe with `report_gaps=true`, read history with `GET /api/v1/logs` and merge by ID. Repeat the history read after a reconnect or a `gap` event. The shared broadcast buffer may have dropped records outside the current filter. In a multi-server deployment, refresh history periodically for records written on other instances.
+
 ## Pure Orchestration Rule Pipeline
 
 `rustflow-orchestration` performs zero I/O. Every state proposal passes sequentially through:

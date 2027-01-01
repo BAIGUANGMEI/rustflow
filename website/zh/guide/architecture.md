@@ -53,6 +53,19 @@ rustflow/
 
 截至 **M11（`0011` 迁移）**，SQLite 与 PostgreSQL 均包含 `task_runs.upstream_task_run_ids(_json)` DAG 谱系字段、`artifacts`、`block_types`、`blocks`、`workspaces`（默认内置 `default`）、`api_keys`（SHA-256 哈希）、`audit_logs`、`LogRepo::query_logs`（转义 `LIKE`）、`AutomationRepo::delete_automation`、Deployment 的 `entrypoint`/`working_dir`/`pull_steps`/错失补偿策略、Worker 会话追踪，以及 `automation_event_dedup`（含 `automation_buckets.last_event_id`）事件去重表与字段。
 
+## 日志传输与恢复
+
+| 来源 | 队列容量 | 发送条件 | 临时错误重试 |
+| --- | ---: | --- | --- |
+| Rust 和 Python SDK 默认设置 | 4,096 | 满 64 条或每 100 毫秒 | 最多 3 次 |
+| Worker 的每个任务 | 2,048 | 满 32 条或每 100 毫秒 | 2 次，分别等待 50 和 150 毫秒 |
+
+遇到 gRPC 的 `Unavailable` 或 `DeadlineExceeded` 错误时，SDK 和 Worker 会用原日志 ID 和时间戳重试。请在运行时退出前关闭 SDK 会话，等待队列排空。任务结束后，Worker 最多等待 5 秒发送剩余日志。队列满、重试耗尽或强制关机都可能导致日志丢失。SDK 的 `LogSender::emit` 按 UTF-8 字符边界拆分超长消息，队列需要能容纳全部片段。直接调用 `StreamLogs` 时，每条记录编码后最多 4 MiB。
+
+服务端在收到 128 条日志、首条记录等待 100 毫秒或文本量达到 2 MiB 时写入一批。单条超过 2 MiB 且符合传输限制的日志会单独写入。SQLite 和 PostgreSQL 保留每个 UUID 首次提交的记录。只有新增记录会触发实时通知并计入本次响应的 `accepted`。如果首次响应丢失，重试可能返回零，此时整批日志可能已经入库。gRPC 空 ID 和 REST 写入每次请求都会生成新 ID。PostgreSQL 将日志和 Worker 诊断信息中的空字节显示为 `␀`（U+2400），SQLite 保留原文。
+
+`GET /api/v1/logs/stream` 推送当前连接所在服务实例的新日志。需要补齐历史时，先用 `report_gaps=true` 订阅，再调用 `GET /api/v1/logs` 查询历史，按 ID 合并。重连或收到 `gap` 事件后再次查询。广播缓冲区由所有订阅共享，溢出的记录可能在当前筛选范围之外。多实例部署时，请定期查询历史以补齐其他实例写入的记录。
+
 ## 纯内存编排规则管道 (`RulePipeline`)
 
 `rustflow-orchestration` 完全无 I/O，所有状态迁移提议依次经过：
