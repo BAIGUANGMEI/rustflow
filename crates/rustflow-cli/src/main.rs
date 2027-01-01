@@ -14,7 +14,7 @@ use http_client::{CliHttpClient, encode_path_segment};
 use rustflow_core::{
     LogFormat, ObservabilityConfig, Result, RustflowConfig, RustflowError, ServerRole,
 };
-use rustflow_messaging::open_broker;
+use rustflow_messaging::open_server_broker;
 use rustflow_server::ServerState;
 use rustflow_storage::open_storage;
 use rustflow_worker::{InfraDriver, ProcessDriver, RustflowWorker, WorkerConfig};
@@ -1069,7 +1069,7 @@ async fn run() -> Result<()> {
                 init_tracing(&cfg.observability);
 
                 let storage = open_storage(&cfg.storage, true).await?;
-                let broker = open_broker(&cfg.messaging).await?;
+                let broker = open_server_broker(&cfg.messaging).await?;
                 let sched_cfg = rustflow_server::SchedulerConfig::from(&cfg.scheduler);
                 let mut reaper_cfg = rustflow_server::ReaperConfig::from(&cfg.reaper);
                 reaper_cfg.default_late_run_expiration = sched_cfg.default_late_run_expiration;

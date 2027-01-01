@@ -531,6 +531,7 @@ async fn get_overview(State(state): State<HttpState>) -> Response {
 
 async fn healthz(State(state): State<HttpState>) -> impl IntoResponse {
     let failed = state.metrics.recently_failed();
+    let connecting = state.broker.connecting();
     let Ok(queues) = depths(&state).await else {
         return Json(json!({"status":"unavailable","storage_ok":false}));
     };
@@ -538,8 +539,8 @@ async fn healthz(State(state): State<HttpState>) -> impl IntoResponse {
         .values()
         .any(|d| d.dead > 0 || d.oldest_age_ms >= 60_000);
     Json(json!({
-        "status":if failed || stalled {"degraded"}else{"ok"},
-        "storage_ok":true, "recent_publish_failure":failed,"queues":queues
+        "status":if failed || stalled || connecting {"degraded"}else{"ok"},
+        "storage_ok":true, "broker_connecting":connecting,"recent_publish_failure":failed,"queues":queues
     }))
 }
 

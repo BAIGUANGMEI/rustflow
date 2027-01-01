@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures_util::{Stream, StreamExt};
-#[cfg(not(all(feature = "redis", feature = "nats")))]
 use rustflow_core::RustflowError;
 use rustflow_core::{Event, MessagingConfig, Result};
 
@@ -82,6 +81,11 @@ pub trait EventBroker: Send + Sync + Debug {
     /// Short broker identifier (`"in_memory"`, `"redis"`, `"nats"`).
     fn broker_name(&self) -> &'static str;
 
+    /// A server may start before its remote live-feed connection is available.
+    fn connecting(&self) -> bool {
+        false
+    }
+
     /// Publishes an event to all active subscribers.
     async fn publish(&self, event: Event) -> Result<()>;
 
@@ -98,6 +102,78 @@ pub trait EventBroker: Send + Sync + Debug {
     async fn subscribe_group_ack(&self, group: &str) -> Result<DeliveryStream> {
         let stream = self.subscribe_group(group).await?;
         Ok(Box::pin(stream.map(EventDelivery::auto_acked)))
+    }
+}
+
+/// Server-only startup policy. The database-backed dispatchers can retain work
+/// during an outage. Never substitute a local broker for a configured remote one.
+pub async fn open_server_broker(config: &MessagingConfig) -> Result<Arc<dyn EventBroker>> {
+    match tokio::time::timeout(std::time::Duration::from_secs(3), open_broker(config)).await {
+        Ok(Ok(connected)) => Ok(connected),
+        Ok(Err(err @ RustflowError::Config(_))) => Err(err),
+        _ => {
+            let name = match config {
+                MessagingConfig::Redis { .. } => "redis",
+                MessagingConfig::Nats { .. } => "nats",
+                MessagingConfig::InMemory { .. } => return open_broker(config).await,
+            };
+            tracing::warn!(
+                broker = name,
+                "broker unavailable on startup, retaining publications in the database"
+            );
+            Ok(Arc::new(ConnectingBroker {
+                config: config.clone(),
+                name,
+                broker: tokio::sync::OnceCell::new(),
+            }))
+        }
+    }
+}
+
+struct ConnectingBroker {
+    config: MessagingConfig,
+    name: &'static str,
+    broker: tokio::sync::OnceCell<Arc<dyn EventBroker>>,
+}
+
+impl Debug for ConnectingBroker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectingBroker")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConnectingBroker {
+    async fn connection(&self) -> Result<&Arc<dyn EventBroker>> {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.broker.get_or_try_init(|| open_broker(&self.config)),
+        )
+        .await
+        .map_err(|_| RustflowError::Internal("broker connection timed out".into()))?
+    }
+}
+
+#[async_trait]
+impl EventBroker for ConnectingBroker {
+    fn broker_name(&self) -> &'static str {
+        self.name
+    }
+    fn connecting(&self) -> bool {
+        self.broker.get().is_none()
+    }
+    async fn publish(&self, event: Event) -> Result<()> {
+        self.connection().await?.publish(event).await
+    }
+    async fn subscribe(&self) -> Result<EventStream> {
+        self.connection().await?.subscribe().await
+    }
+    async fn subscribe_group(&self, group: &str) -> Result<EventStream> {
+        self.connection().await?.subscribe_group(group).await
+    }
+    async fn subscribe_group_ack(&self, group: &str) -> Result<DeliveryStream> {
+        self.connection().await?.subscribe_group_ack(group).await
     }
 }
 
@@ -158,6 +234,27 @@ mod tests {
             occurred_at: now,
             received_at: now,
         }
+    }
+
+    #[cfg(feature = "redis")]
+    #[tokio::test]
+    async fn server_startup_defers_outages_but_rejects_bad_config() {
+        let redis = |url: String| MessagingConfig::Redis {
+            url,
+            stream_prefix: "startup-test".into(),
+        };
+        let bad = open_server_broker(&redis("not-a-redis-url".into())).await;
+        assert!(matches!(bad, Err(RustflowError::Config(_))));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let pending = open_server_broker(&redis(format!("redis://:private-example@{addr}/")))
+            .await
+            .unwrap();
+        assert_eq!(pending.broker_name(), "redis");
+        assert!(pending.connecting());
+        assert!(!format!("{pending:?}").contains("private-example"));
+        assert!(pending.publish(sample_event("retry")).await.is_err());
     }
 
     #[tokio::test]
