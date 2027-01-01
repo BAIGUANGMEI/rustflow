@@ -50,7 +50,7 @@ def unpack_cli(archive: Path, work: Path) -> Path:
     return cli
 
 
-def check_embedded_ui(port: int) -> None:
+def check_embedded_ui(port: int) -> set[str]:
     """Follow the packaged HTML and JS references without a checkout or Node."""
     chunk = re.compile(rb"chunk-[A-Za-z0-9_-]+-[A-Za-z0-9_-]{12}\.js")
     pending = ["/", "/docs", "/assets/app.js", "/assets/app.css"]
@@ -85,6 +85,7 @@ def check_embedded_ui(port: int) -> None:
         conn.close()
     require(len(checked) > 4, "workbench has no referenced chunks")
     print(f"Verified {len(checked)} embedded assets with gzip and conditional GET")
+    return checked
 
 
 def run_smoke(folder: Path, work: Path, version: str) -> None:
@@ -128,7 +129,10 @@ def run_smoke(folder: Path, work: Path, version: str) -> None:
         with opener.open(url + "/openapi.json", timeout=5) as response:
             require(json.load(response)["info"]["version"] == version, "incorrect API version")
         if tuple(map(int, version.split("-")[0].split("."))) >= (0, 3, 2):
-            check_embedded_ui(port)
+            checked = check_embedded_ui(port)
+            if tuple(map(int, version.split("-")[0].split("."))) >= (0, 10, 6):
+                require(any(path.startswith("/assets/chunk-WaitsView-") for path in checked),
+                        "wait inbox missing from the embedded workbench")
         flow = Path(__file__).resolve().with_name("release_flow.py")
         subprocess.run([sys.executable, "-I", "-S", flow, url, version], check=True, cwd=work,
                        env=env, timeout=45)

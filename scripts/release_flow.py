@@ -130,6 +130,29 @@ def main() -> None:
         else:
             raise SystemExit("anonymous approval succeeded")
 
+    if version >= (0, 10, 6):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(endpoint + "/api/v1/waits/summary", timeout=5) as response:
+            summary = json.load(response)
+        if summary["approvals"] != 1 or summary["signals"] or summary["timers"]:
+            raise SystemExit("wait backlog includes expired or resolved entries")
+        with opener.open(endpoint + "/metrics", timeout=5) as response:
+            metrics = response.read().decode("utf-8").splitlines()
+        for sample in (
+            'rustflow_collector_up{collector="waits"} 1',
+            'rustflow_collector_up{collector="delivery"} 1',
+            'rustflow_wait_pending{kind="approval"} 1',
+            'rustflow_wait_wake_runs{status="blocked"} 0',
+            'rustflow_wait_wake_failures_total 0',
+        ):
+            if sample not in metrics:
+                raise SystemExit(f"missing wait metric {sample}")
+        if not any(line.startswith("rustflow_wait_wake_last_scan_timestamp_seconds ")
+                   and int(line.split()[-1]) > 0 for line in metrics):
+            raise SystemExit("background wait scanner did not report progress")
+        if any("release-waits" in line or "Continue?" in line for line in metrics):
+            raise SystemExit("private wait content in metrics")
+
     @flow(name="release-serve", namespace="ci", api_url=endpoint)
     def served(label: str):
         observed.append(label)
