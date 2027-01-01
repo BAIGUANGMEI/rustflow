@@ -2,6 +2,13 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.5.0] - 2027-01-01
+
+### Background workload benchmarks
+- Benchmark full-server gRPC traffic with scheduling, automation and delivery enabled. JSON includes time to drain, and a dead letter or drain timeout fails the run.
+- Measure cold and idle scheduler passes and verify newly added work. Select suites individually and compare with seeded rules and deployments.
+- Use only an empty disposable PostgreSQL database. The benchmark now refuses populated databases before migration. See docs/benchmarks.md.
+
 ## [0.4.3] - 2027-01-01
 
 ### Event reliability verification

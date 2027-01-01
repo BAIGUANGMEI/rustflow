@@ -4,14 +4,14 @@ Python SDK（`crates/rustflow-sdk-python/`）通过 **PyO3 0.30 (`abi3-py311`)**
 
 ## 安装方式
 
-### 预编译 Wheel（`v0.4.3`，推荐，无需 Rust 环境）
+### 预编译 Wheel（`v0.5.0`，推荐，无需 Rust 环境）
 
-要求 **Python `>= 3.11`**。从 [GitHub Releases（`v0.4.3`）](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.4.3) 下载对应平台（`linux x86_64`、`macos arm64`、`windows x64`）的 `abi3-py311` `.whl` 文件后直接安装：
+要求 **Python `>= 3.11`**。从 [GitHub Releases（`v0.5.0`）](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.5.0) 下载对应平台（`linux x86_64`、`macos arm64`、`windows x64`）的 `abi3-py311` `.whl` 文件后直接安装：
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install ./rustflow-0.4.3-cp311-abi3-*.whl
+pip install ./rustflow-0.5.0-cp311-abi3-*.whl
 python -c "import rustflow; print(rustflow.__file__)"
 ```
 
