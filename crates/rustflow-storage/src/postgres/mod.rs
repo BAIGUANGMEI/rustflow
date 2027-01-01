@@ -126,6 +126,43 @@ impl StorageBackend for PostgresStorage {
         crate::overview::from_rows(rows)
     }
 
+    async fn scheduler_partition(
+        &self,
+        member: crate::traits::SchedulerMember,
+        ttl_secs: i64,
+    ) -> Result<(usize, usize)> {
+        // PostgreSQL time keeps membership independent of replica clock skew.
+        let mut tx = self.pool.begin().await.map_err(map_pg_err)?;
+        sqlx::query("DELETE FROM scheduler_members WHERE expires_at <= statement_timestamp()")
+            .execute(&mut *tx)
+            .await
+            .map_err(map_pg_err)?;
+        sqlx::query(
+            "INSERT INTO scheduler_members(id,expires_at)
+            VALUES ($1,statement_timestamp() + $2::bigint * interval '1 second')
+            ON CONFLICT (id) DO UPDATE SET expires_at=excluded.expires_at",
+        )
+        .bind(member.0)
+        .bind(ttl_secs.clamp(3, 86400))
+        .execute(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+        let members: Vec<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT id FROM scheduler_members WHERE expires_at > statement_timestamp() ORDER BY id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_pg_err)?;
+        tx.commit().await.map_err(map_pg_err)?;
+        let rank = members
+            .iter()
+            .position(|id| *id == member.0)
+            .ok_or_else(|| {
+                rustflow_core::RustflowError::Internal("scheduler heartbeat expired".into())
+            })?;
+        Ok((rank, members.len()))
+    }
+
     async fn pool_has_due_work(
         &self,
         id: rustflow_core::WorkPoolId,

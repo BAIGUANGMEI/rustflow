@@ -20,6 +20,16 @@ use uuid::Uuid;
 
 use crate::collision::{ScheduledTrigger, SupersededRun, select_superseded};
 
+/// One scheduler lifetime. A restarted process receives a fresh identity.
+#[derive(Debug, Clone, Copy)]
+pub struct SchedulerMember(pub(crate) Uuid);
+
+impl Default for SchedulerMember {
+    fn default() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
+
 /// Instantaneous primary connection budget. SQLite reports the single
 /// writer pool, including in-memory databases with one shared connection.
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +60,16 @@ pub trait StorageBackend: Send + Sync + std::fmt::Debug {
     /// SQL backends override this portable fallback with a single consistent read.
     async fn overview(&self) -> Result<crate::Overview> {
         crate::overview::from_repositories(self).await
+    }
+
+    /// Refresh membership and return the local zero-based rank and live count.
+    /// Local backends and custom repositories default to evaluating all deployments.
+    async fn scheduler_partition(
+        &self,
+        _member: SchedulerMember,
+        _ttl_secs: i64,
+    ) -> Result<(usize, usize)> {
+        Ok((0, 1))
     }
 
     /// Conservative hint for idle stream polling. True still requires a fenced claim.
