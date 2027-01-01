@@ -1,5 +1,19 @@
 # Benchmarks
 
+## v0.5.5 delivery recovery
+
+The PostgreSQL comparison used the same commands as v0.5.0. Fanout reached
+1087.4 events/s with 10.11 ms per ten-event batch at p95. The 120 gRPC
+flows finished in 1496.7 ms and drained in 1705.3 ms. The p99 request
+latency was 147.30 ms versus 136.51 ms in the original sample.
+
+With `--suite backlog --iterations 10000`, both durable lanes initially held
+10,000 jobs. The in-memory subscriber saw 99% of IDs within 2094.45 ms of
+consumer startup. Complete publication and evaluation took 13284.6 ms with
+no dead letters. A separate SQLite run with 1,000 events took 133.6 ms.
+Backlog percentiles measure time from consumer start to receipt. The total
+includes evaluation and polling for drain. No matching rules were installed.
+
 ## v0.5.4 work claims
 
 The PostgreSQL 17 workloads below use the v0.5.3 commands. All requested
