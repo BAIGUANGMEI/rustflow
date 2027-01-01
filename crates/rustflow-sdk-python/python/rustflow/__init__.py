@@ -30,6 +30,7 @@ from .context import (
     get_run_logger,
     get_task_context,
 )
+from .dag import DAG, NodeRef
 from .decorators import build_parameter_schema, flow, task
 from .durable import DurableExecution, StepInDoubt, StepMismatch
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
@@ -51,10 +52,12 @@ __all__ = [
     "Checkpoint",
     "CheckpointConflict",
     "Checkpoints",
+    "DAG",
     "DurableExecution",
     "FlowCancelledError",
     "FlowRunContext",
     "LocalResultStore",
+    "NodeRef",
     "PostgresConnector",
     "ResultStore",
     "RunLogger",

@@ -1,0 +1,172 @@
+"""A flow-local DAG backed by the Rust readiness scheduler and normal task runs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from queue import SimpleQueue
+from typing import Any, Callable, Iterable
+
+from . import _native
+from .context import TaskFuture, get_flow_context, get_task_context
+from .exceptions import FlowCancelledError, RustflowError
+
+
+@dataclass(frozen=True)
+class NodeRef:
+    """A reference to a named result, valid only inside its owning graph."""
+
+    name: str
+    _owner: object = field(repr=False)
+
+
+@dataclass
+class _Node:
+    operation: Any
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
+    dependencies: list[str]
+
+
+@dataclass
+class _Output:
+    value: Any
+    parents: list[TaskFuture]
+
+
+def _transform(value: Any, visit: Callable[[NodeRef], Any]) -> Any:
+    if isinstance(value, NodeRef):
+        return visit(value)
+    if isinstance(value, TaskFuture):
+        raise TypeError("use a NodeRef inside a DAG instead of a TaskFuture")
+    if isinstance(value, list):
+        return [_transform(item, visit) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_transform(item, visit) for item in value)
+    if isinstance(value, dict):
+        if any(isinstance(k, (NodeRef, TaskFuture)) for k in value):
+            raise TypeError("DAG references must be dictionary values")
+        return {k: _transform(item, visit) for k, item in value.items()}
+    if isinstance(value, (set, frozenset)):
+        raise TypeError("use ordered containers for DAG inputs")
+    return value
+
+
+def _task(operation: Any) -> None:
+    if not callable(getattr(operation, "submit", None)):
+        raise TypeError("DAG operations must be @task functions")
+
+
+class DAG:
+    """Append named tasks, run a stage and use its results to build later stages."""
+
+    def __init__(self, *, max_in_flight: int = 16):
+        if type(max_in_flight) is not int or max_in_flight < 1:
+            raise ValueError("max_in_flight must be a positive integer")
+        self._limit = max_in_flight
+        self._owner = object()
+        self._nodes: dict[str, _Node] = {}
+        self._outputs: dict[str, _Output] = {}
+        self._flow_id: str | None = None
+        self._running = False
+        self._failed = False
+
+    def ref(self, name: str) -> NodeRef:
+        """Create a forward reference. Every reference must exist before run()."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("expected a non-blank DAG node name")
+        return NodeRef(name, self._owner)
+
+    def add(self, name: str, operation: Callable[..., Any], /, *args: Any,
+            after: Iterable[NodeRef] = (), **kwargs: Any) -> NodeRef:
+        """Submit a task when its inputs and explicit ordering edges are satisfied."""
+        _task(operation)
+        return self._register(name, operation, args, kwargs, after)
+
+    def _register(self, name, operation, args, kwargs, after) -> NodeRef:
+        if self._running or self._failed:
+            raise RustflowError("cannot change a running or failed DAG")
+        ref = self.ref(name)
+        if name in self._nodes:
+            raise ValueError(f"duplicate DAG node {name!r}")
+        if "wait_for" in kwargs:
+            raise ValueError("use after= for DAG dependencies")
+        parents: dict[str, None] = {}
+
+        def record(item: NodeRef) -> NodeRef:
+            if not isinstance(item, NodeRef) or item._owner is not self._owner:
+                raise ValueError("expected a reference from this DAG")
+            parents[item.name] = None
+            return item
+
+        args = _transform(args, record)
+        kwargs = _transform(kwargs, record)
+        for item in after:
+            record(item)
+        self._nodes[name] = _Node(operation, args, kwargs, list(parents))
+        return ref
+
+    def _plan(self, names: list[str]):
+        indices = {name: i for i, name in enumerate(names)}
+        edges = []
+        for name in names:
+            parents = []
+            for dep in self._nodes[name].dependencies:
+                if dep not in self._nodes:
+                    raise ValueError(f"unknown DAG node {dep!r} required by {name!r}")
+                if dep in indices:
+                    parents.append(indices[dep])
+            edges.append(parents)
+        return _native.NativeDag(edges)
+
+    def _resolve(self, ref: NodeRef) -> Any:
+        return self._outputs[ref.name].value
+
+    def _start(self, name: str) -> TaskFuture:
+        node = self._nodes[name]
+        args = _transform(node.args, self._resolve)
+        kwargs = _transform(node.kwargs, self._resolve)
+        upstream = [f for key in node.dependencies for f in self._outputs[key].parents]
+        return node.operation.submit(*args, **kwargs, wait_for=upstream)
+
+    def run(self) -> dict[str, Any]:
+        """Run new nodes. Stop admission on failure and drain work already launched."""
+        ctx = get_flow_context()
+        current = get_task_context()
+        if current is not None and current.session is ctx.session:
+            raise RustflowError("run a DAG in the flow body, outside its task executor")
+        if self._running or self._failed or self._flow_id not in (None, ctx.flow_run_id):
+            raise RustflowError("a DAG belongs to one flow run and cannot restart after failure")
+        names = [name for name in self._nodes if name not in self._outputs]
+        plan = self._plan(names)
+        self._flow_id = ctx.flow_run_id
+        self._running = True
+        ready: SimpleQueue[int] = SimpleQueue()
+        active: dict[int, TaskFuture] = {}
+        try:
+            while True:
+                if ctx.session.is_cancelled():
+                    raise FlowCancelledError("flow cancelled during DAG execution")
+                while len(active) < self._limit:
+                    index = plan.take_ready()
+                    if index is None:
+                        break
+                    future = self._start(names[index])
+                    active[index] = future
+                    future._require_future().add_done_callback(lambda _, i=index: ready.put(i))
+                if not active:
+                    break
+                index = ready.get()
+                finished = active.pop(index)
+                self._outputs[names[index]] = _Output(finished.result(), [finished])
+                plan.finish(index)
+        except BaseException:
+            self._failed = True
+            for future in active.values():
+                try:
+                    future.result()
+                except BaseException:
+                    pass
+            raise
+        finally:
+            self._running = False
+        return {name: self._outputs[name].value for name in self._nodes}

@@ -1,0 +1,48 @@
+# Dynamic DAGs
+
+Use a fresh `DAG` inside each flow. Add tasks by key and pass the returned
+`NodeRef` in task arguments. The Python SDK uses the Rust readiness scheduler,
+then submits ordinary tasks with their upstream task run IDs. Each task keeps
+its normal retry, cache and concurrency policy.
+
+```python
+from rustflow import DAG, task, flow
+
+@task
+def double(value):
+    return 2 * value
+
+@task
+def combine(values):
+    return sum(values)
+
+@flow
+def dynamic(values):
+    dag = DAG(max_in_flight=8)
+    items = [dag.add(f"part-{i}", double, n) for i, n in enumerate(values)]
+    total = dag.add("total", combine, items)
+    if dag.run()["total"] > 0:
+        dag.add("extra", double, total)
+    return dag.run()
+```
+
+- `dag.ref("key")` allows forward references. Use `after=[ref]` to order tasks
+  without passing data. References can occur in lists, tuples and dictionary
+  values. Keys are unique within a DAG.
+- Each call to `run()` validates all newly added nodes for missing inputs and
+  cycles before dispatch. It returns all results in declaration order. Add
+  nodes between calls to extend the graph without rerunning earlier stages.
+- `max_in_flight` bounds submissions (default 16). The flow's executor also
+  limits concurrency. Blocking on a DAG from its own task pool is rejected.
+- After a task error the driver stops admitting work, drains active tasks
+  and propagates the failure. A failed instance cannot be reused.
+- Planning happens within one flow process. A deployment worker starts that
+  flow. Individual nodes do not require separate worker registrations.
+
+## Rust
+
+`rustflow_sdk_rust::DagScheduler::new(&[vec![], vec![0]])` validates parent
+indices. Claim indices with `take_ready()`, call `finish(index)` only after
+success and use `push(&[parent])` to append a node while running. Empty readiness
+with `is_complete() == false` means other nodes are still in flight. The caller
+owns execution and error handling.
