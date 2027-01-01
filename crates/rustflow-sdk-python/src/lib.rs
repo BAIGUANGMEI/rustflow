@@ -694,8 +694,30 @@ impl NativeWorkerClient {
     }
 }
 
+#[pyclass]
+struct NativeDag(rustflow_core::DagScheduler);
+
+#[pymethods]
+impl NativeDag {
+    #[new]
+    fn new(py: Python<'_>, parents: Vec<Vec<usize>>) -> PyResult<Self> {
+        py.detach(move || rustflow_core::DagScheduler::new(&parents))
+            .map(Self)
+            .map_err(|err| PyValueError::new_err(err.to_string()))
+    }
+
+    fn take_ready(&mut self) -> Option<usize> {
+        self.0.take_ready()
+    }
+
+    fn finish(&mut self, index: usize) -> PyResult<()> {
+        self.0.finish(index).map_err(to_py_err)
+    }
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<NativeDag>()?;
     m.add_class::<NativeFlowSession>()?;
     m.add_class::<NativeLeaseGuard>()?;
     m.add_class::<NativeWorkerClient>()?;

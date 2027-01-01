@@ -3,6 +3,7 @@
 
 pub mod blocks;
 pub mod config;
+pub mod dag;
 pub mod error;
 pub mod id;
 pub mod model;
@@ -15,6 +16,7 @@ pub use config::{
     BasicUserConfig, LogFormat, MessagingConfig, ObservabilityConfig, ReaperSettings, Role,
     RustflowConfig, SchedulerSettings, ScopedApiKeyConfig, ServerConfig, ServerRole, StorageConfig,
 };
+pub use dag::DagScheduler;
 pub use error::{Result, RustflowError};
 pub use id::{
     ApiKeyId, ArtifactId, AuditLogId, AutomationId, BlockId, ConcurrencyLimitId, DeploymentId,

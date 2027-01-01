@@ -9,4 +9,5 @@ pub use context::{FlowContext, TaskContext, TaskOutcome};
 pub use error::SdkError;
 pub use options::{FlowOptions, TaskOptions};
 pub use runner::{FlowExecution, FlowRunner};
+pub use rustflow_core::DagScheduler;
 pub use rustflow_sdk_core::{ClientConfig, RustflowClient};
