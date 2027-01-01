@@ -122,6 +122,11 @@ impl SqliteStorage {
 
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
+            // Dropping the only connection destroys the database. Avoid
+            // recycling it or awaiting a ping during a cancellable acquire.
+            .max_lifetime(None)
+            .idle_timeout(None)
+            .test_before_acquire(false)
             .connect_with(opts)
             .await
             .map_err(codec::map_sqlx_err)?;
@@ -289,5 +294,32 @@ impl StorageBackend for SqliteStorage {
 
     fn governance(&self) -> &dyn crate::traits::GovernanceRepo {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SqliteStorage;
+
+    #[tokio::test]
+    async fn memory_pool_keeps_its_sole_connection_between_requests() {
+        let storage = SqliteStorage::connect_in_memory(5000, true).await.unwrap();
+        let options = storage.write_pool().options();
+        assert_eq!(options.get_max_connections(), 1);
+        assert_eq!(options.get_max_lifetime(), None);
+        assert_eq!(options.get_idle_timeout(), None);
+        assert!(!options.get_test_before_acquire());
+        for _ in 0..32 {
+            let request = storage.read_pool().acquire();
+            tokio::select! {
+                _ = request => (),
+                _ = tokio::task::yield_now() => (),
+            }
+        }
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workers")
+            .fetch_one(storage.read_pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
     }
 }
