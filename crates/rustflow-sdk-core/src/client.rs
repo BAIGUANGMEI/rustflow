@@ -528,6 +528,7 @@ impl RustflowClient {
             message: message.into(),
             occurred_at: Some(datetime_to_proto(rustflow_core::now_utc())),
             session_id: session_id.into(),
+            expected_version: None,
         };
         client
             .report_infra_event(self.auth_request(req))

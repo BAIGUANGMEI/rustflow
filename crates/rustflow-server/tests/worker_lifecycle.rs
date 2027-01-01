@@ -114,10 +114,27 @@ enum BeforeLaunch {
     Cancelled,
     Reassigned,
     StartRejected,
+    CompletedBeforeStart,
+    ReassignedBeforeStart,
+    CancelledBeforeStart,
+    SessionReplaced,
+}
+
+async fn change_state(storage: &SqliteStorage, id: rustflow_core::FlowRunId, state: RunState) {
+    let run = storage.flow_runs().get_flow_run(id).await.unwrap();
+    storage
+        .flow_runs()
+        .apply_flow_run_state(rustflow_core::ApplyFlowRunState {
+            flow_run_id: id,
+            expected_version: run.version,
+            state,
+            reason: None,
+        })
+        .await
+        .unwrap();
 }
 
 async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
-    use rustflow_core::ApplyFlowRunState;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let storage = Arc::new(SqliteStorage::connect_in_memory(5000, true).await.unwrap());
@@ -169,23 +186,37 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
                         _ => None,
                     };
                     if let Some(state) = next_state {
-                        let pending = storage.flow_runs().get_flow_run(id).await.unwrap();
-                        storage
-                            .flow_runs()
-                            .apply_flow_run_state(ApplyFlowRunState {
-                                flow_run_id: id,
-                                expected_version: pending.version,
-                                state,
-                                reason: None,
-                            })
-                            .await
-                            .unwrap();
+                        change_state(&storage, id, state).await;
                     }
                 }
                 if path.ends_with("/ReportInfraEvent") {
-                    calls.fetch_add(1, Ordering::SeqCst);
+                    let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
                     if scenario == BeforeLaunch::StartRejected {
                         return tonic::Status::failed_precondition("claim lost").into_http();
+                    }
+                    if first {
+                        // Inject the race after the worker's read, before the server
+                        // can acknowledge the launch.
+                        let state = match scenario {
+                            BeforeLaunch::CompletedBeforeStart => Some(RunState::completed()),
+                            BeforeLaunch::ReassignedBeforeStart => Some(RunState::pending()),
+                            BeforeLaunch::CancelledBeforeStart => Some(RunState::cancelling()),
+                            BeforeLaunch::SessionReplaced => {
+                                storage
+                                    .workers()
+                                    .register_worker(
+                                        rustflow_core::RegisterWorker::new(pool.id, "test-worker"),
+                                        rustflow_core::now_utc(),
+                                    )
+                                    .await
+                                    .unwrap();
+                                None
+                            }
+                            _ => None,
+                        };
+                        if let Some(state) = state {
+                            change_state(&storage, id, state).await;
+                        }
                     }
                 }
                 next.run(req).await
@@ -210,8 +241,12 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
     let launched = scenario == BeforeLaunch::Ready;
     assert_eq!(marker.exists(), launched, "{scenario:?}");
     let expected_reports = match scenario {
-        BeforeLaunch::Ready => 2,
-        BeforeLaunch::StartRejected | BeforeLaunch::Cancelling => 1,
+        BeforeLaunch::Ready | BeforeLaunch::CancelledBeforeStart => 2,
+        BeforeLaunch::StartRejected
+        | BeforeLaunch::Cancelling
+        | BeforeLaunch::CompletedBeforeStart
+        | BeforeLaunch::ReassignedBeforeStart
+        | BeforeLaunch::SessionReplaced => 1,
         _ => 0,
     };
     assert_eq!(
@@ -245,4 +280,20 @@ async fn launch_requires_a_successful_run_lookup() {
 #[tokio::test]
 async fn launch_requires_acknowledgement_from_the_server() {
     check_launch(BeforeLaunch::StartRejected, StateType::Pending).await;
+}
+
+#[tokio::test]
+async fn start_checks_the_latest_registration_before_acknowledging() {
+    check_launch(BeforeLaunch::SessionReplaced, StateType::Pending).await;
+}
+
+#[tokio::test]
+async fn start_checks_the_latest_version_before_acknowledging() {
+    check_launch(BeforeLaunch::ReassignedBeforeStart, StateType::Pending).await;
+}
+
+#[tokio::test]
+async fn start_respects_a_completed_run_and_a_late_cancellation() {
+    check_launch(BeforeLaunch::CompletedBeforeStart, StateType::Completed).await;
+    check_launch(BeforeLaunch::CancelledBeforeStart, StateType::Cancelled).await;
 }

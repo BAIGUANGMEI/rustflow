@@ -74,6 +74,7 @@ impl WorkerGrpcService {
         flow_run_id: FlowRunId,
         worker_id: Option<WorkerId>,
         session_id: Option<Uuid>,
+        expected_version: Option<i64>,
     ) -> Result<FlowRun, Status> {
         let run = self
             .storage
@@ -86,6 +87,7 @@ impl WorkerGrpcService {
         if run.state_type == StateType::Scheduled
             || run.worker_id != worker_id
             || (session_id.is_some() && run.worker_session_id != session_id)
+            || expected_version.is_some_and(|version| version != run.version)
         {
             return Err(Status::failed_precondition(
                 "worker/session no longer owns flow run",
@@ -525,7 +527,12 @@ impl WorkerService for WorkerGrpcService {
 
                 for attempt in 0..MAX_CAS_RETRIES {
                     let run = self
-                        .run_for_infra_event(flow_run_id, worker_id, session_id)
+                        .run_for_infra_event(
+                            flow_run_id,
+                            worker_id,
+                            session_id,
+                            req.expected_version,
+                        )
                         .await?;
 
                     if run.state_type.is_terminal() {
@@ -589,8 +596,37 @@ impl WorkerService for WorkerGrpcService {
                 }
             }
             "process_started" | "process_exited" => {
-                self.run_for_infra_event(flow_run_id, worker_id, session_id)
-                    .await?;
+                if req.event_kind == "process_started"
+                    && let Some(version) = req.expected_version
+                {
+                    let (Some(worker), Some(session)) = (worker_id, session_id) else {
+                        return Err(Status::invalid_argument(
+                            "a versioned start requires worker_id and session_id",
+                        ));
+                    };
+                    if !self
+                        .storage
+                        .can_start_flow_run(flow_run_id, worker, session, version)
+                        .await
+                        .map_err(map_err_to_status)?
+                    {
+                        return Err(Status::failed_precondition(
+                            "assignment is no longer current",
+                        ));
+                    }
+                } else {
+                    let run = self
+                        .run_for_infra_event(
+                            flow_run_id,
+                            worker_id,
+                            session_id,
+                            req.expected_version,
+                        )
+                        .await?;
+                    if req.event_kind == "process_started" && run.state_type != StateType::Pending {
+                        return Err(Status::failed_precondition("run is no longer pending"));
+                    }
+                }
                 tracing::info!(
                     worker_id = %req.worker_id,
                     %flow_run_id,

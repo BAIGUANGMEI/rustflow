@@ -527,7 +527,6 @@ async fn execute_assignment(
     assignment: v1::WorkAssignment,
     cancel: CancellationToken,
 ) {
-    let mut client = WorkerServiceClient::new(unary_channel.clone());
     let Some(flow_run) = assignment.flow_run else {
         tracing::warn!("received WorkAssignment without flow_run payload");
         return;
@@ -553,52 +552,21 @@ async fn execute_assignment(
     };
     let initial_signal_stream = subscription.ok().map(tonic::Response::into_inner);
 
-    // Check run state AFTER subscribing so a cancel issued right before spawn is never missed.
-    let check = orch_unary_client.get_flow_run(auth_req(
-        v1::GetFlowRunRequest {
-            flow_run_id: flow_run_id.clone(),
-        },
-        &headers,
-    ));
-    let Some(current) = cancel.run_until_cancelled(check).await else {
+    let mut reporter = AssignmentReporter {
+        client: WorkerServiceClient::new(unary_channel.clone()),
+        worker_id,
+        session_id,
+        flow_run_id: &flow_run_id,
+        headers: &headers,
+    };
+    // Subscribe before reading the run so cancellation cannot fall between them.
+    let check = reporter.pending_version(&mut orch_unary_client);
+    let Some(Some(version)) = cancel.run_until_cancelled(check).await else {
         return;
     };
-    let current = match current {
-        Ok(response) => response.into_inner(),
-        Err(err) => {
-            tracing::warn!(%flow_run_id, error = %err, "could not verify assignment before launch");
-            return;
-        }
-    };
-    if current.id != flow_run_id {
-        tracing::warn!(%flow_run_id, actual = %current.id, "server returned a different flow run");
+    if version != flow_run.version {
+        tracing::info!(%flow_run_id, assigned_version = flow_run.version, version, "skipping a stale assignment");
         return;
-    }
-    let state = current
-        .state
-        .and_then(|s| v1::StateType::try_from(s.state_type).ok());
-    match state {
-        Some(v1::StateType::Pending) if current.version == flow_run.version => {}
-        Some(v1::StateType::Cancelling) => {
-            let cancelled = report_event(
-                &mut client,
-                &worker_id,
-                &session_id,
-                &flow_run_id,
-                "process_cancelled",
-                "cancelled before process spawn".to_string(),
-                &headers,
-            );
-            cancel.run_until_cancelled(cancelled).await;
-            return;
-        }
-        _ => {
-            tracing::info!(
-                %flow_run_id, ?state, assigned_version = flow_run.version, current_version = current.version,
-                "skipping a stale assignment"
-            );
-            return;
-        }
     }
 
     let mut rendered = match render_job_template_with_context(
@@ -613,14 +581,11 @@ async fn execute_assignment(
     ) {
         Ok(job) => job,
         Err(err) => {
-            let failure = report_event(
-                &mut client,
-                &worker_id,
-                &session_id,
-                &flow_run_id,
+            let failure = reporter.report_before_launch(
+                &mut orch_unary_client,
                 "process_failed",
                 format!("template render failed: {err}"),
-                &headers,
+                version,
             );
             cancel.run_until_cancelled(failure).await;
             return;
@@ -646,14 +611,11 @@ async fn execute_assignment(
     }
 
     let program_name = rendered.command.first().map_or("<empty>", String::as_str);
-    let started = report_event(
-        &mut client,
-        &worker_id,
-        &session_id,
-        &flow_run_id,
+    let started = reporter.report_before_launch(
+        &mut orch_unary_client,
         "process_started",
         format!("spawning `{program_name}`"),
-        &headers,
+        version,
     );
     if cancel.run_until_cancelled(started).await != Some(true) {
         return;
@@ -754,63 +716,30 @@ async fn execute_assignment(
     let _ = signal_handle.await;
     finish_log_forwarder(&flow_run_id, log_forwarder).await;
 
-    if cancelled_by_signal.load(Ordering::SeqCst) {
-        report_event(
-            &mut client,
-            &worker_id,
-            &session_id,
-            &flow_run_id,
+    let (event, message) = if cancelled_by_signal.load(Ordering::SeqCst) {
+        (
             "process_cancelled",
             "terminated due to cancel signal".to_string(),
-            &headers,
         )
-        .await;
-        return;
-    }
-
-    match exec_result {
-        Ok(report) if report.success => {
-            report_event(
-                &mut client,
-                &worker_id,
-                &session_id,
-                &flow_run_id,
+    } else {
+        match exec_result {
+            Ok(report) if report.success => (
                 "process_exited",
                 format!("exit_code={:?}", report.exit_code),
-                &headers,
-            )
-            .await;
-        }
-        Ok(report) => {
-            let msg = format!(
-                "process exited with code {:?}: {}",
-                report.exit_code,
-                report.stderr_tail.trim()
-            );
-            report_event(
-                &mut client,
-                &worker_id,
-                &session_id,
-                &flow_run_id,
+            ),
+            Ok(report) => (
                 "process_failed",
-                msg,
-                &headers,
-            )
-            .await;
+                format!(
+                    "process exited with code {:?}: {}",
+                    report.exit_code,
+                    report.stderr_tail.trim()
+                ),
+            ),
+            Err(err) => ("process_failed", err.to_string()),
         }
-        Err(err) => {
-            report_event(
-                &mut client,
-                &worker_id,
-                &session_id,
-                &flow_run_id,
-                "process_failed",
-                err.to_string(),
-                &headers,
-            )
-            .await;
-        }
-    }
+    };
+    // The workload can advance the state while it executes.
+    reporter.report(event, message, None).await;
 }
 
 async fn send_worker_logs(
@@ -861,34 +790,107 @@ async fn finish_log_forwarder(flow_run_id: &str, mut forwarder: AbortOnDropHandl
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn report_event(
-    client: &mut WorkerServiceClient<Channel>,
-    worker_id: &str,
-    session_id: &str,
-    flow_run_id: &str,
-    event_kind: &str,
-    message: String,
-    headers: &RequestHeaders,
-) -> bool {
-    let req = v1::ReportInfraEventRequest {
-        worker_id: worker_id.to_string(),
-        flow_run_id: flow_run_id.to_string(),
-        event_kind: event_kind.to_string(),
-        message,
-        occurred_at: Some(datetime_to_proto(now_utc())),
-        session_id: session_id.to_string(),
-    };
-    match client.report_infra_event(auth_req(req, headers)).await {
-        Ok(response) if response.get_ref().acknowledged => true,
-        Ok(_) => {
-            tracing::warn!(%flow_run_id, %event_kind, "server declined infra event");
-            false
+struct AssignmentReporter<'a> {
+    client: WorkerServiceClient<Channel>,
+    worker_id: String,
+    session_id: String,
+    flow_run_id: &'a str,
+    headers: &'a RequestHeaders,
+}
+
+impl AssignmentReporter<'_> {
+    async fn report(
+        &mut self,
+        event_kind: &str,
+        message: String,
+        expected_version: Option<i64>,
+    ) -> bool {
+        let flow_run_id = self.flow_run_id;
+        let req = v1::ReportInfraEventRequest {
+            worker_id: self.worker_id.clone(),
+            flow_run_id: flow_run_id.to_string(),
+            event_kind: event_kind.to_string(),
+            message,
+            occurred_at: Some(datetime_to_proto(now_utc())),
+            session_id: self.session_id.clone(),
+            expected_version,
+        };
+        match self
+            .client
+            .report_infra_event(auth_req(req, self.headers))
+            .await
+        {
+            Ok(response) if response.get_ref().acknowledged => true,
+            Ok(_) => {
+                tracing::warn!(%flow_run_id, %event_kind, "server declined infra event");
+                false
+            }
+            Err(err) => {
+                tracing::warn!(%flow_run_id, %event_kind, error = %err, "failed to report infra event");
+                false
+            }
         }
-        Err(err) => {
-            tracing::warn!(%flow_run_id, %event_kind, error = %err, "failed to report infra event");
-            false
+    }
+
+    /// Resolve outstanding cancellation while the worker still owns the
+    /// unstarted assignment. Only a pending run can return a launch version.
+    async fn pending_version(
+        &mut self,
+        client: &mut OrchestrationServiceClient<Channel>,
+    ) -> Option<i64> {
+        let flow_run_id = self.flow_run_id;
+        let request = auth_req(
+            v1::GetFlowRunRequest {
+                flow_run_id: flow_run_id.to_string(),
+            },
+            self.headers,
+        );
+        let current = match client.get_flow_run(request).await {
+            Ok(response) => response.into_inner(),
+            Err(err) => {
+                tracing::warn!(%flow_run_id, error = %err, "could not verify assignment before launch");
+                return None;
+            }
+        };
+        if current.id != flow_run_id {
+            tracing::warn!(%flow_run_id, actual = %current.id, "server returned a different flow run");
+            return None;
         }
+        let state = current
+            .state
+            .and_then(|s| v1::StateType::try_from(s.state_type).ok());
+        match state {
+            Some(v1::StateType::Pending) => Some(current.version),
+            Some(v1::StateType::Cancelling) => {
+                self.report(
+                    "process_cancelled",
+                    "cancelled before process spawn".to_string(),
+                    Some(current.version),
+                )
+                .await;
+                None
+            }
+            _ => {
+                tracing::info!(%flow_run_id, ?state, "skipping a non-pending assignment");
+                None
+            }
+        }
+    }
+
+    async fn report_before_launch(
+        &mut self,
+        client: &mut OrchestrationServiceClient<Channel>,
+        event_kind: &str,
+        message: String,
+        version: i64,
+    ) -> bool {
+        if self.report(event_kind, message, Some(version)).await {
+            return true;
+        }
+        // A cancellation can race the version check. There will be no
+        // running driver to handle the signal after a rejected start.
+        self.pending_version(client).await;
+        false
     }
 }
 

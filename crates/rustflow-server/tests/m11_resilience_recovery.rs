@@ -1060,6 +1060,7 @@ async fn m11_worker_session_fencing_and_stream_backpressure() {
             message: "stale crash".to_string(),
             occurred_at: None,
             session_id: reg_a.session_id.clone(),
+            expected_version: None,
         })
         .await
         .expect_err("stale infra event must be rejected");
@@ -1073,6 +1074,7 @@ async fn m11_worker_session_fencing_and_stream_backpressure() {
             event_kind: kind.to_string(),
             message: "worker report".to_string(),
             occurred_at: None,
+            expected_version: None,
         }
     };
     for kind in [

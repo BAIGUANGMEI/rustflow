@@ -84,6 +84,9 @@ message ReportInfraEventRequest {
   string message = 4;
   google.protobuf.Timestamp occurred_at = 5;
   string session_id = 6;
+  // If present, the event applies only to this version of the flow run.
+  // A guarded process_started also requires a live worker registration.
+  optional int64 expected_version = 7;
 }
 
 message ReportInfraEventResponse {
