@@ -298,6 +298,30 @@ impl OrchestrationCoordinator {
             });
         }
 
+        if proposed_state.state_type == StateType::Paused
+            && let Some(wait) = proposed_state.details.get("rustflow_wait")
+        {
+            let execution = flow_run
+                .parameters
+                .get("execution_id")
+                .and_then(|v| v.as_str());
+            let key = wait.as_str();
+            if flow_run.state_type != StateType::Running
+                || flow_run.deployment_id.is_none()
+                || flow_run.work_pool_id.is_none()
+                || flow_run.parent_task_run_id.is_some()
+            {
+                return Err(RustflowError::Conflict(
+                    "only a running root deployment can suspend".into(),
+                ));
+            }
+            let (Some(execution), Some(key)) = (execution, key) else {
+                return Err(RustflowError::InvalidInput(
+                    "wait requires execution_id and key".into(),
+                ));
+            };
+            self.storage.waits().get_wait(execution, key).await?;
+        }
         let retry_policy = parse_retry_policy(&proposed_state.details)?;
         let attempt = resolve_attempt(
             flow_run.state_type,

@@ -112,6 +112,7 @@ pub struct WaitRecord {
 
 #[async_trait]
 pub trait WaitRepo: Send + Sync {
+    async fn ready_wait_runs(&self) -> Result<Vec<(rustflow_core::FlowRunId, i64)>>;
     async fn register_wait(
         &self,
         execution: &str,
@@ -138,9 +139,30 @@ fn codec_error(err: serde_json::Error) -> RustflowError {
 }
 
 macro_rules! waits {
-    ($backend:ty, $read:ident, $write:ident, $clock:literal) => {
+    ($backend:ty, $read:ident, $write:ident, $clock:literal, $execution:literal, $key:literal) => {
         #[async_trait]
         impl WaitRepo for $backend {
+            async fn ready_wait_runs(&self) -> Result<Vec<(rustflow_core::FlowRunId, i64)>> {
+                // Join only paused, still-routable deployments. A matching
+                // version is required again when scheduling the run.
+                let rows: Vec<(String, i64)> = sqlx::query_as(concat!(
+                    "SELECT CAST(f.id AS TEXT), f.version FROM flow_runs f
+                     JOIN deployments d ON d.id=f.deployment_id AND NOT d.paused
+                         AND f.flow_id=d.flow_id AND f.work_pool_id=d.work_pool_id
+                         AND (f.work_queue_id=d.work_queue_id OR
+                            (f.work_queue_id IS NULL AND d.work_queue_id IS NULL))
+                     JOIN execution_waits w ON w.execution_id=", $execution,
+                    " AND w.wait_key=", $key,
+                    " WHERE f.state_type='paused' AND f.parent_task_run_id IS NULL
+                      AND (w.outcome_json IS NOT NULL OR w.deadline_ms<=", $clock,
+                    ") ORDER BY f.created_at,f.id LIMIT 128"
+                )).fetch_all(self.$read()).await.map_err(db_error)?;
+                rows.into_iter().map(|(id, version)| {
+                    let id = id.parse().map_err(|_| RustflowError::Serialization("invalid paused flow ID".into()))?;
+                    Ok((id, version))
+                }).collect()
+            }
+
             async fn register_wait(&self, execution: &str, key: &str, spec: &WaitSpec) -> Result<WaitRecord> {
                 validate_key(execution)?;
                 validate_key(key)?;
@@ -212,11 +234,15 @@ waits!(
     PostgresStorage,
     pool,
     pool,
-    "CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT)"
+    "CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT)",
+    "(f.parameters->>'execution_id')",
+    "(f.state_details->>'rustflow_wait')"
 );
 waits!(
     SqliteStorage,
     read_pool,
     write_pool,
-    "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
+    "CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+    "json_extract(f.parameters_json, '$.execution_id')",
+    "json_extract(f.state_details_json, '$.rustflow_wait')"
 );

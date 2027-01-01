@@ -100,3 +100,48 @@ pub(crate) async fn decide(
             .await,
     )
 }
+
+/// A replica may crash anywhere in this loop. The run stays discoverable
+/// until its versioned transition commits. Pool notifications are hints.
+pub(crate) async fn wake_loop(
+    db: std::sync::Arc<dyn rustflow_storage::StorageBackend>,
+    hub: std::sync::Arc<crate::work_hub::WorkNotifyHub>,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    use rustflow_core::{ApplyFlowRunState, RunState, RustflowError};
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => break,
+            _ = tick.tick() => (),
+        }
+        let ready = match db.waits().ready_wait_runs().await {
+            Ok(ready) => ready,
+            Err(err) => {
+                tracing::warn!(%err, "failed to read due durable waits");
+                continue;
+            }
+        };
+        for (id, version) in ready {
+            if shutdown.is_cancelled() {
+                return;
+            }
+            let cmd = ApplyFlowRunState {
+                flow_run_id: id,
+                expected_version: version,
+                state: RunState::scheduled(None),
+                reason: Some("durable wait resolved".into()),
+            };
+            match db.flow_runs().apply_flow_run_state(cmd).await {
+                Ok(run) => {
+                    if let Some(pool) = run.work_pool_id {
+                        hub.notify_pool(pool);
+                    }
+                }
+                Err(RustflowError::VersionMismatch { .. }) => (),
+                Err(err) => tracing::warn!(%err, %id, "failed to schedule a resolved wait"),
+            }
+        }
+    }
+}

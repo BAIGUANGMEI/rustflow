@@ -548,7 +548,7 @@ impl WorkerService for WorkerGrpcService {
                         )
                         .await?;
 
-                    if run.state_type.is_terminal() {
+                    if run.state_type.is_terminal() || run.state_type == StateType::Paused {
                         applied_type = None;
                         last_err = None;
                         break;

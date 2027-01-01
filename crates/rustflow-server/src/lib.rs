@@ -418,7 +418,18 @@ fn spawn_background_services(
             tracing::error!(error = %err, "automation engine exited with error");
         }
     });
-    vec![sched_handle, reaper_handle, auto_handle, action_handle]
+    let wait_handle = tokio::spawn(waits::wake_loop(
+        state.storage.clone(),
+        state.work_hub.clone(),
+        shutdown.child_token(),
+    ));
+    vec![
+        sched_handle,
+        reaper_handle,
+        auto_handle,
+        action_handle,
+        wait_handle,
+    ]
 }
 
 fn spawn_cancel_relay(
