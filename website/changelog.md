@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.7.2] — 2027-01-01
+
+### Recoverable Python steps
+- DurableExecution.run records intent before execution, checks input identity and reuses committed JSON results. After interruption, reconcile pending steps with resolve or allow_retry using the exact revision. External actions still require idempotency.
+
 ## [0.7.1] — 2027-01-01
 
 ### Python checkpoint client
