@@ -4109,6 +4109,7 @@ async fn conformance_atomic_reactive_trigger_and_event_dedup(backend: Arc<dyn St
     let first = queue.claim_jobs(Lane::Action, t, 8).await.unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].id, "job-0");
+    assert!(!format!("{:?}", first[0]).contains("payload-0"));
     assert!(
         queue
             .claim_jobs(Lane::Action, t, 8)

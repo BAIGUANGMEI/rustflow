@@ -34,7 +34,6 @@ impl std::fmt::Debug for PendingAction {
     }
 }
 
-#[derive(Debug)]
 pub struct DeliveryJob {
     pub kind: Lane,
     pub id: String,
@@ -42,6 +41,16 @@ pub struct DeliveryJob {
     pub attempts: i64,
     pub created_ms: i64,
     lease: String,
+}
+
+impl std::fmt::Debug for DeliveryJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeliveryJob")
+            .field("kind", &self.kind)
+            .field("id", &self.id)
+            .field("attempts", &self.attempts)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default, serde::Serialize)]
