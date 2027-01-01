@@ -159,6 +159,8 @@ Example work pool `base_job_template`:
 
 ### Kubernetes Worker
 
+The [Helm chart](../deploy/helm/rustflow/README.md) includes an optional Kubernetes worker, namespace-scoped permissions, Secret references and a local cluster test.
+
 Build with `--features kubernetes`:
 
 ```bash
