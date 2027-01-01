@@ -146,6 +146,13 @@ the process counters `rustflow_wait_wake_{scheduled,conflicts,failures,scan_erro
 Conflicts can be normal during concurrent recovery. Investigate sustained failures
 or scan errors. No prompt, payload or execution ID is used as a metric label.
 
+For a process that runs the wake loop, check the age of
+`rustflow_wait_wake_last_scan_timestamp_seconds`. Every successful scan advances
+this Unix timestamp, including an empty page. A value of zero means the process
+has yet to complete a scan. API-only replicas keep it at zero. Investigate a
+stale timestamp together with scan errors and backlog. Logs show one example
+failure per page while the counters include each failed transition.
+
 See [durable waits](durable-waits.md) for registration, signal delivery,
 approval, cancellation, pending cursors and deployment suspension. The HTTP
 contract is also available in `/openapi.json` under `/api/v1/waits`.

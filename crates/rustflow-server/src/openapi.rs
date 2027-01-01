@@ -2130,6 +2130,7 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                         "wait_wake_conflicts": { "type": "integer" },
                         "wait_wake_failures": { "type": "integer" },
                         "wait_wake_scan_errors": { "type": "integer" },
+                        "wait_wake_last_scan_timestamp_seconds": { "type": "integer", "minimum":0 },
                         "flow_runs_created": { "type": "integer" },
                         "flow_runs_completed": { "type": "integer" },
                         "flow_runs_failed": { "type": "integer" },

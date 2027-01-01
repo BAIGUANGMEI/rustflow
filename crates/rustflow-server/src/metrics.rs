@@ -27,6 +27,7 @@ pub struct MetricsRegistry {
     pub(crate) wait_wake_conflicts: AtomicU64,
     pub(crate) wait_wake_failures: AtomicU64,
     pub(crate) wait_wake_scan_errors: AtomicU64,
+    pub(crate) wait_wake_last_scan: AtomicU64,
 }
 
 impl MetricsRegistry {
@@ -116,6 +117,7 @@ impl MetricsRegistry {
             "wait_wake_scheduled": self.wait_wake_scheduled.load(Ordering::Relaxed),
             "wait_wake_conflicts": self.wait_wake_conflicts.load(Ordering::Relaxed),
             "wait_wake_failures": self.wait_wake_failures.load(Ordering::Relaxed),
+            "wait_wake_last_scan_timestamp_seconds": self.wait_wake_last_scan.load(Ordering::Relaxed),
             "wait_wake_scan_errors": self.wait_wake_scan_errors.load(Ordering::Relaxed),
         })
     }
@@ -236,6 +238,11 @@ impl MetricsRegistry {
         ] {
             write_counter(&mut out, name, help, count.load(Ordering::Relaxed));
         }
+        out.push_str("# HELP rustflow_wait_wake_last_scan_timestamp_seconds Unix time of the last successful wake scan on this process, or zero before the first scan.\n");
+        out.push_str("# TYPE rustflow_wait_wake_last_scan_timestamp_seconds gauge\n");
+        out.push_str("rustflow_wait_wake_last_scan_timestamp_seconds ");
+        out.push_str(&self.wait_wake_last_scan.load(Ordering::Relaxed).to_string());
+        out.push('\n');
         self.http_latency
             .render(&mut out, "rustflow_http_response_seconds");
         self.grpc_latency

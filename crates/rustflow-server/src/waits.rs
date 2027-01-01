@@ -133,6 +133,10 @@ pub(crate) async fn wake_loop(
                     break;
                 }
             };
+            // A successful empty scan is still proof that this process is polling.
+            metrics
+                .wait_wake_last_scan
+                .store(rustflow_core::now_utc().timestamp().max(0) as u64, Relaxed);
             // Advance past failures and CAS races too. Wrap only at the end
             // so a full page of failing transitions cannot hide later runs.
             let at_end = ready.len() < PAGE as usize;
@@ -141,6 +145,8 @@ pub(crate) async fn wake_loop(
             } else {
                 ready.last().map(|row| row.0)
             };
+            let mut first_failure = None;
+            let mut failed = 0;
             for (id, version) in ready {
                 if shutdown.is_cancelled() {
                     return;
@@ -163,9 +169,14 @@ pub(crate) async fn wake_loop(
                     }
                     Err(err) => {
                         metrics.wait_wake_failures.fetch_add(1, Relaxed);
-                        tracing::warn!(%err, %id, "failed to schedule a resolved wait");
+                        failed += 1;
+                        first_failure.get_or_insert((id, err));
                     }
                 }
+            }
+            // Keep diagnostics bounded even when every write in a page fails.
+            if let Some((id, err)) = first_failure {
+                tracing::warn!(failed, first_run=%id, %err, "failed to schedule resolved waits in this page");
             }
             if at_end {
                 break;
