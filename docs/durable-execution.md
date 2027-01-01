@@ -79,3 +79,12 @@ Then re-enter the workflow. Both decisions require the observed pending revision
 Task-internal retries still follow the wrapped task's policy. For operations with
 external effects, disable those retries or implement idempotency at the target.
 Use separate keys for manual cursors and managed steps.
+
+## Asynchronous steps
+
+Inside an async flow, use `await state.run_async("part-1", async_compute, item)`
+with an async function or an async `@task`. Give parallel calls distinct keys.
+The SDK moves blocking checkpoint requests off the event loop. Cancellation
+waits for a write already in flight to settle. If the operation was interrupted,
+check the persisted state before retrying. A pending intent requires the same
+reconciliation as a synchronous step.

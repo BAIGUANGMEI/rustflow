@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-from typing import Any, Callable, TypeVar
+from typing import Any, Awaitable, Callable, TypeVar
 
 from .checkpoints import Checkpoint, Checkpoints, _identifier, _validate_json
+from .decorators import _native_step
 from .exceptions import RustflowError
 
 _T = TypeVar("_T")
@@ -80,12 +81,30 @@ class DurableExecution:
 
     def run(self, step: str, operation: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
         """Run a synchronous operation once claimed, or return its committed JSON result."""
-        if not callable(operation) or inspect.iscoroutinefunction(operation):
+        if (not callable(operation) or inspect.iscoroutinefunction(operation)
+                or inspect.iscoroutinefunction(getattr(operation, "__call__", None))):
             raise TypeError("run requires a synchronous callable")
         record = self._begin(step, _fingerprint(args, kwargs))
         if record.value["state"] == "completed":
             return record.value["result"]
         return self._commit(step, record, operation(*args, **kwargs))
+
+    async def run_async(self, step: str, operation: Callable[..., Awaitable[_T]], /,
+                        *args: Any, **kwargs: Any) -> _T:
+        """Await a step while keeping checkpoint I/O off the event loop.
+
+        Cancellation settles any in-flight write before propagating. If the
+        operation did not commit, its intent remains pending for reconciliation.
+        """
+        if not (inspect.iscoroutinefunction(operation)
+                or inspect.iscoroutinefunction(getattr(operation, "__call__", None))):
+            raise TypeError("run_async requires an async callable")
+        inputs = _fingerprint(args, kwargs)
+        record = await _native_step(self._begin, step, inputs)
+        if record.value["state"] == "completed":
+            return record.value["result"]
+        result = await operation(*args, **kwargs)
+        return await _native_step(self._commit, step, record, result)
 
     def _pending(self, step: str, revision: int) -> Checkpoint:
         record = self._read(step)
