@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.8.2] — 2027-01-01
+
+### Bounded loop execution
+- DAG.loop unfolds each iteration into a distinct task with explicit edges and a hard iteration limit. A skipped loop preserves its upstream dependencies. This release also fixes the v0.8.1 source checkout’s rrweb-cssom lock entry for clean frontend builds.
+
 ## [0.8.1] — 2027-01-01
 
 ### Conditional routing
