@@ -1,0 +1,60 @@
+{
+  "v0.6.0": [
+    {
+      "workers": 1000,
+      "processes": 4,
+      "register_s": 2.125,
+      "idle_commits_per_s": 3234.792946303262,
+      "claim_s": 1.8590000000040163,
+      "finish_s": 6.359000000004016,
+      "verified_launches": 1000
+    },
+    {
+      "workers": 1000,
+      "processes": 4,
+      "register_s": 1.8279999999940628,
+      "idle_commits_per_s": 3215.4515778029954,
+      "claim_s": 1.889999999999418,
+      "finish_s": 6.327999999994063,
+      "verified_launches": 1000
+    },
+    {
+      "workers": 1000,
+      "processes": 4,
+      "register_s": 1.889999999999418,
+      "idle_commits_per_s": 3244.294502877124,
+      "claim_s": 1.7660000000032596,
+      "finish_s": 6.297000000005937,
+      "verified_launches": 1000
+    }
+  ],
+  "v0.6.1": [
+    {
+      "workers": 1000,
+      "processes": 4,
+      "register_s": 1.75,
+      "idle_commits_per_s": 817.6225441560681,
+      "claim_s": 2.25,
+      "finish_s": 4.296999999998661,
+      "verified_launches": 1000
+    },
+    {
+      "workers": 1000,
+      "processes": 4,
+      "register_s": 1.5780000000013388,
+      "idle_commits_per_s": 809.3917178524041,
+      "claim_s": 2.0780000000013388,
+      "finish_s": 4.360000000000582,
+      "verified_launches": 1000
+    },
+    {
+      "workers": 1000,
+      "processes": 4,
+      "register_s": 1.5939999999973224,
+      "idle_commits_per_s": 817.4240920816536,
+      "claim_s": 2.4839999999967404,
+      "finish_s": 4.328000000001339,
+      "verified_launches": 1000
+    }
+  ]
+}

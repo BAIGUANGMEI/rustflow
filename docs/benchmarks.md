@@ -1,5 +1,42 @@
 # Benchmarks
 
+## v0.6.1 Worker fleet
+
+Four processes run 250 RustflowWorker instances each against one local
+API-only server, 16 primary connections and disposable PostgreSQL 17.
+These are debug builds on Windows. Each worker has its own registration,
+session, heartbeats and gRPC channels. A probe driver holds one slot
+until all workers have pending assignments, then reports a deliberate
+failure. The test verifies every launch ID, terminal state and offline
+status. No external job commands run.
+
+[Three alternating trials](performance/0.6.1.json), medians below.
+The 10-second idle window includes heartbeats and reads. Commit counts
+come from pg_stat_database, including read transactions. Inserting all
+runs directly into PostgreSQL tests discovery without local wakeups.
+Both completion times start at insertion, including the polling delay.
+
+| Measurement | v0.6.0 | v0.6.1 |
+|---|---:|---:|
+| Register 1,000 sessions (s) | 1.89 | 1.59 |
+| Idle database commits/s | 3234.79 | 817.42 |
+| All pending (s) | 1.86 | 2.25 |
+| All failure reports persisted (s) | 6.33 | 4.33 |
+
+Idle traffic dropped, but time to assign the last run increased in this
+sample. A shared hint is valid for 75 ms. Fallback polls continue at
+250 ms and periodically recheck sessions even on empty pools. Local
+wakeups always bypass this hint. Keep capacity and session checks in
+the authoritative database claim.
+
+```sh
+cargo build --locked -p rustflow-worker --example fleet
+python scripts/bench_fleet.py target/debug/rustflow target/debug/examples/fleet --workers 1000 --output target/fleet.json
+```
+
+Use a host with enough open files and loopback ports for at least 2,000
+connections per server and a local postgres:17-alpine Docker image.
+
 ## v0.6.0 million-run history
 
 The [raw samples](performance/0.6.0.json) compare v0.5.6 and v0.6.0
