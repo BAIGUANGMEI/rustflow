@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.7.5] - 2027-01-01
+
+### Deployment re-entry
+- Use rustflow run resume with the original execution_id to schedule a recovery attempt after a failed or crashed deployment. Concurrent duplicate requests for a source converge on one attempt. See docs/durable-execution.md for the checks required before re-entry.
+
 ## [0.7.4] - 2027-01-01
 
 ### Checkpoint inspection
