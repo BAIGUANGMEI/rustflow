@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.8.5] — 2027-01-01
+
+### Durable dynamic DAGs
+- Opt in with `DAG(durable=...)` to verify stage definitions, reuse confirmed task results and replay loop decisions. Resolve uncertain work at the exact iteration, map slot or reduction group before resuming.
+
 ## [0.8.4] — 2027-01-01
 
 ### Nested DAG flow runs
