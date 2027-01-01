@@ -37,6 +37,7 @@ enum OutputFormat {
 enum Suite {
     All,
     Scheduler,
+    Burst,
     Backlog,
     Grpc,
     Events,
@@ -48,7 +49,7 @@ enum Suite {
 #[derive(Parser)]
 #[command(name = "rustflow-bench", about = "End-to-end benchmarks for rustflow")]
 struct Cli {
-    /// Number of operations/flows per benchmark suite.
+    /// Operations per suite, or simultaneously due schedules for burst.
     #[arg(long, default_value_t = 200)]
     iterations: usize,
 
@@ -64,11 +65,11 @@ struct Cli {
     #[arg(long, env = "RUSTFLOW_BENCH_POSTGRES_URL", hide_env_values = true)]
     postgres_url: Option<String>,
 
-    /// Number of daily interval schedules in the scheduler or gRPC workload.
+    /// Daily schedules in scheduler or gRPC, additional idle schedules for burst.
     #[arg(long, default_value_t = 0)]
     deployments: usize,
 
-    /// Nonmatching enabled reactive rules for the background gRPC workload.
+    /// Nonmatching enabled reactive rules for the gRPC and backlog workloads.
     #[arg(long, default_value_t = 0)]
     rules: usize,
 
@@ -702,6 +703,70 @@ async fn seed_rules(storage: &dyn StorageBackend, n: usize) -> Result<()> {
     Ok(())
 }
 
+/// A clock jump brings a known subset of schedules due at the same instant.
+/// The warm pass, seed writes and repeated idempotence check are untimed.
+async fn scheduler_burst(
+    storage: Arc<dyn StorageBackend>,
+    idle: usize,
+    due: usize,
+) -> Result<BenchResult> {
+    use rustflow_core::{Schedule, UpsertDeployment};
+    use rustflow_services::{SchedulerConfig, SchedulerService};
+    let anchor = seed_schedules(storage.as_ref(), idle).await? - chrono::Duration::hours(6);
+    let flow = storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("bench", "burst"))
+        .await?;
+    let mut keys = Vec::with_capacity(due);
+    for index in 0..due {
+        let dep = storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                schedule: Some(Schedule::Interval {
+                    seconds: 86400,
+                    anchor_time: Some(anchor),
+                }),
+                ..UpsertDeployment::new(flow.id, format!("burst-{index}"))
+            })
+            .await?;
+        keys.push(format!("schedule:{}:{}", dep.id, anchor.timestamp_micros()));
+    }
+    let scheduler = SchedulerService::new(storage.clone(), SchedulerConfig::default());
+    let warm = scheduler
+        .tick(anchor - chrono::Duration::seconds(120))
+        .await?;
+    if warm.deployments_evaluated != due + idle || warm.runs_created != 0 {
+        return Err(RustflowError::Internal(
+            "unexpected scheduler warm-up".into(),
+        ));
+    }
+    let start = Instant::now();
+    let fired = scheduler.tick(anchor).await?;
+    let elapsed = start.elapsed();
+    if fired.deployments_evaluated != due
+        || fired.runs_created != due
+        || storage
+            .flow_runs()
+            .list_existing_idempotency_keys(&keys)
+            .await?
+            .len()
+            != due
+        || scheduler.tick(anchor).await?.runs_created != 0
+    {
+        return Err(RustflowError::Internal(format!(
+            "unexpected burst result for {due} schedules: {fired:?}"
+        )));
+    }
+    Ok(summarize(
+        "scheduler_burst",
+        storage.backend_name(),
+        due,
+        1,
+        elapsed,
+        vec![elapsed.as_secs_f64() * 1000.],
+    ))
+}
+
 /// Preload the outbox and inbox before starting consumers. Verify every ID
 /// through live fanout and check both queues for stalled or quarantined work.
 async fn backlog_benchmark(storage: Arc<dyn StorageBackend>, n: usize) -> Result<BenchResult> {
@@ -903,7 +968,14 @@ async fn run() -> Result<()> {
         s
     };
 
-    let results = if cli.suite == Suite::Backlog {
+    let results = if cli.suite == Suite::Burst {
+        if cli.rules != 0 {
+            return Err(RustflowError::InvalidInput(
+                "--rules requires grpc, all or backlog".into(),
+            ));
+        }
+        vec![scheduler_burst(storage, cli.deployments, cli.iterations).await?]
+    } else if cli.suite == Suite::Backlog {
         if cli.deployments != 0 {
             return Err(RustflowError::InvalidInput(
                 "backlog cannot seed deployments".into(),
@@ -965,6 +1037,14 @@ mod tests {
         assert_eq!(percentile(&samples, 0.50), 3.0);
         assert_eq!(percentile(&samples, 0.95), 5.0);
         assert_eq!(percentile(&samples, 0.99), 5.0);
+    }
+
+    #[tokio::test]
+    async fn scheduler_checks_each_due_key_and_ignores_idle_deployments() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5000, true).await.unwrap());
+        let result = scheduler_burst(storage, 37, 8).await.unwrap();
+        assert_eq!(result.ops, 8);
+        assert_eq!(result.latency_samples, 1);
     }
 
     #[tokio::test]
