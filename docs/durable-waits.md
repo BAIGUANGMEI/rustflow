@@ -179,3 +179,11 @@ record so you can see the recorded result. If the response is lost, keep
 the confirmation open and use **Retry** to resend identical data with the
 same request ID. Refresh the wait before starting a new action after a
 reload. The browser keeps the retry ID only while the form stays open.
+
+## Inspect a suspended deployment
+
+In **Flow Runs**, open the paused run and select **Inspect wait** to load
+the corresponding wait without leaving the run. The panel appears only
+for suspended root deployments with a valid execution ID and wait key.
+When a worker resumes the run, the next run refresh removes the panel.
+Closing the panel has no effect on execution.

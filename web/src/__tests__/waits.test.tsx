@@ -1,3 +1,5 @@
+import { suspendedWait } from '../lib/waits';
+import { SuspendedWait } from '../components/SuspendedWait';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -125,4 +127,32 @@ it('preserves falsy JSON and refuses a signal that would lose integer precision'
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'false' } });
   fireEvent.click(screen.getByText('Confirm Send signal'));
   await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ value: false })));
+});
+
+it('exposes only valid suspended root deployments and waits for deliberate inspection', async () => {
+  const run = {
+    state_type: 'paused' as const, parameters: { execution_id: 'flow:1' }, state_details: { rustflow_wait: 'step-0' },
+    deployment_id: 'dep', work_pool_id: 'pool', parent_task_run_id: null,
+  };
+  const target = suspendedWait(run);
+  expect(target).toEqual({ execution_id: 'flow:1', key: 'step-0' });
+  expect(suspendedWait(null)).toBeNull();
+  expect(suspendedWait({ ...run, state_type: 'cancelled' })).toBeNull();
+  expect(suspendedWait({ ...run, parent_task_run_id: 'other' })).toBeNull();
+  expect(suspendedWait({ ...run, deployment_id: null })).toBeNull();
+  expect(suspendedWait({ ...run, parameters: { execution_id: '..' } })).toBeNull();
+  expect(suspendedWait({ ...run, state_details: { rustflow_wait: '/invalid' } })).toBeNull();
+
+  const get = vi.fn(async (url: string) =>
+    response(url.includes('whoami') ? { principal: { is_anonymous: true } } : record));
+  vi.stubGlobal('fetch', get);
+  render(<QueryClientProvider client={new QueryClient()}><I18nProvider>
+    <SuspendedWait target={target!} />
+  </I18nProvider></QueryClientProvider>);
+  expect(get).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Inspect wait'));
+  expect(await screen.findByText('Review request')).toBeVisible();
+  expect(get.mock.calls[0][0]).toEqual('/api/v1/waits/flow%3A1/step-0');
+  fireEvent.click(screen.getByText('Hide wait'));
+  expect(screen.queryByText('Review request')).toBeNull();
 });

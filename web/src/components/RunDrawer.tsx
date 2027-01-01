@@ -11,6 +11,8 @@ import {
   Table2,
   X,
 } from 'lucide-react';
+import { suspendedWait, waitPath } from '../lib/waits';
+import { SuspendedWait } from './SuspendedWait';
 import { api, buildAuthHeaders, shouldPausePoll } from '../lib/api';
 import { streamSse } from '../lib/sse';
 import {
@@ -225,6 +227,7 @@ export function RunDrawer() {
     setTab('logs');
   };
 
+  const wait = suspendedWait(flowRun);
   const canCancel = flowRun && !TERMINAL_STATES.has(flowRun.state_type);
 
   const tabs: Array<{ id: DrawerTab; label: string; count?: number }> = [
@@ -352,6 +355,7 @@ export function RunDrawer() {
 
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto p-5">
+          {wait && !detailQ.isError && <SuspendedWait key={waitPath(wait)} target={wait} />}
           {detailQ.isLoading && !flowRun ? (
             <div className="py-12 text-center text-[var(--text-muted)]">{t('label.loading')}</div>
           ) : detailQ.error ? (

@@ -1,3 +1,4 @@
+import type { FlowRun } from '../types/api';
 import { apiRequest } from './api';
 
 export type WaitKind = 'approval' | 'signal' | 'timer';
@@ -30,4 +31,14 @@ export function listWaits(kind: WaitKind | 'all', after: WaitTarget | undefined,
     params.set('after_key', after.key);
   }
   return apiRequest<{ waits: WaitRow[] }>('/api/v1/waits?' + params, { signal });
+}
+
+type RunLink = Pick<FlowRun, 'state_type' | 'parameters' | 'state_details' | 'parent_task_run_id' | 'deployment_id' | 'work_pool_id'>;
+const validKey = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(s);
+
+export function suspendedWait(run: RunLink | null): WaitTarget | null {
+  if (run?.state_type !== 'paused' || run.parent_task_run_id || !run.deployment_id || !run.work_pool_id) return null;
+  const key = run.state_details?.rustflow_wait;
+  const execution_id = run.parameters?.execution_id;
+  return validKey(key) && validKey(execution_id) ? { execution_id, key } : null;
 }
