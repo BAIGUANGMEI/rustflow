@@ -105,3 +105,17 @@ def test_wait_suspension_rejects_unattached_flow(rustflow_server):
 
     with pytest.raises(RustflowError, match="deployed root flow"):
         inline()
+
+def test_late_signal_cannot_reactivate_cancelled_deployment(tmp_path):
+    key = uuid4().hex
+    with recovery_server(tmp_path, False) as url:
+        run = launch(url, deploy(tmp_path, url, key), key, "signal")
+        with process_worker(url, key, tmp_path) as worker:
+            await_pause(url, run, worker)
+            path = f"{url}/api/v1/flow-runs/{run}"
+            http_json("POST", path + "/cancel", {"reason": "stop"})
+            state = DurableExecution(key, version="1", api_url=url)
+            state.waits.send_signal("ready", 2, request_id="late")
+            time.sleep(1.25)
+            assert http_json("GET", path)[1]["flow_run"]["state_type"] == "cancelled"
+            assert state.checkpoints.load("done") is None
