@@ -2,6 +2,13 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.5.1] — 2027-01-01
+
+### Incremental scheduler
+- Read changed deployments and due work using indexed SQLite and PostgreSQL queries. An in-memory wakeup index skips idle schedules between lookahead windows.
+- A cold start or clock rollback rebuilds timing hints. Manual work and unfinished catch-up remain eligible. Tick summaries count the deployments actually evaluated.
+- Back up the database before applying migration 16. Each replica keeps its own cursor.
+
 ## [0.5.0] — 2027-01-01
 
 ### Background workload benchmarks
