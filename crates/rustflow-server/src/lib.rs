@@ -376,6 +376,7 @@ fn spawn_background_services(
     let auto_metrics = state.metrics.clone();
     let automation_engine =
         AutomationEngine::new(state.storage.clone(), state.broker.clone(), executor)
+            .with_durable_inbox()
             .with_triggered_hook(Arc::new(move || auto_metrics.inc_automations_triggered()));
 
     let sched_handle = tokio::spawn(scheduler.run(shutdown.child_token()));
@@ -461,7 +462,10 @@ async fn join_with_timeout(
 /// Runs only the background services (`SchedulerService`, `LeaseReaperService`, `AutomationEngine`)
 /// without binding an HTTP/gRPC listener (used for `--role background`).
 pub async fn run_background_only(state: ServerState, shutdown: CancellationToken) -> Result<()> {
-    let handles = spawn_background_services(&state, &shutdown);
+    let mut handles = spawn_background_services(&state, &shutdown);
+    handles.push(tokio::spawn(
+        state.events.clone().run_dispatcher(shutdown.child_token()),
+    ));
     shutdown.cancelled().await;
     join_with_timeout(handles, state.graceful_shutdown_timeout).await;
     Ok(())
@@ -475,7 +479,9 @@ pub async fn serve(
     shutdown: CancellationToken,
 ) -> Result<()> {
     let shutdown_timeout = state.graceful_shutdown_timeout;
-    let mut bg_handles = Vec::new();
+    let mut bg_handles = vec![tokio::spawn(
+        state.events.clone().run_dispatcher(shutdown.child_token()),
+    )];
     if state.role.runs_background() && state.start_background_services {
         bg_handles.extend(spawn_background_services(&state, &shutdown));
     }

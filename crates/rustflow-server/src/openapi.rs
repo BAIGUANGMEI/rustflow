@@ -414,7 +414,7 @@ fn build_paths(
                 "operationId": "getReadyz",
                 "tags": ["System"],
                 "summary": "Readiness probe",
-                "description": "Checks storage connectivity and recent event publication errors.",
+                "description": "Checks storage connectivity and durable delivery capacity.",
                 "responses": {
                     "200": json_response("Server is ready", json!({
                         "type": "object",

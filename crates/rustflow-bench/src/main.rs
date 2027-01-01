@@ -387,6 +387,7 @@ async fn bench_event_ingest_and_fanout(
             .collect();
         let t0 = Instant::now();
         let accepted = ingestor.ingest_batch(events).await?;
+        while ingestor.dispatch_batch().await? == 32 {}
         latencies.push(t0.elapsed().as_secs_f64() * 1_000.0);
         if accepted != count as u64 {
             return Err(RustflowError::Internal(format!(

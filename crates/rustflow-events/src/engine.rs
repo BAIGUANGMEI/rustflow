@@ -53,6 +53,7 @@ pub struct AutomationEngine {
     storage: Arc<dyn StorageBackend>,
     broker: Arc<dyn EventBroker>,
     executor: Arc<dyn ActionExecutor>,
+    durable: bool,
     on_triggered: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -94,6 +95,7 @@ impl AutomationEngine {
             storage,
             broker,
             executor,
+            durable: false,
             on_triggered: None,
         }
     }
@@ -101,6 +103,13 @@ impl AutomationEngine {
     #[must_use]
     pub fn with_triggered_hook(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
         self.on_triggered = Some(hook);
+        self
+    }
+
+    /// Read the persistent automation inbox independently of live broker fanout.
+    #[must_use]
+    pub fn with_durable_inbox(mut self) -> Self {
+        self.durable = true;
         self
     }
 
@@ -113,10 +122,15 @@ impl AutomationEngine {
         let action_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_ACTIONS));
 
         // Subscribe BEFORE recovering timers or processing events so nothing is missed.
-        let mut stream = self
-            .broker
-            .subscribe_group_ack(AUTOMATION_CONSUMER_GROUP)
-            .await?;
+        let mut inbox_tick = tokio::time::interval(Duration::from_millis(50));
+        inbox_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut stream: rustflow_messaging::DeliveryStream = if self.durable {
+            Box::pin(futures_util::stream::pending())
+        } else {
+            self.broker
+                .subscribe_group_ack(AUTOMATION_CONSUMER_GROUP)
+                .await?
+        };
         let recovered = self
             .recover_pending_buckets(&mut delay_queue, &mut active_keys)
             .await?;
@@ -134,6 +148,30 @@ impl AutomationEngine {
                 _ = sweep_tick.tick() => {
                     if let Err(err) = self.recover_missing_pending_buckets(&mut delay_queue, &mut active_keys).await {
                         tracing::warn!(error = %err, "periodic proactive bucket sweep failed");
+                    }
+                }
+                _ = inbox_tick.tick(), if self.durable => {
+                    let repo=self.storage.events();
+                    let jobs=match repo.claim_jobs(rustflow_storage::Lane::Evaluate,now_utc().timestamp_millis(),32).await {
+                        Ok(jobs)=>jobs,
+                        Err(err)=>{tracing::warn!(error=%err,"automation inbox scan failed");continue;}
+                    };
+                    if jobs.len()==32 { inbox_tick.reset_immediately(); }
+                    for job in jobs {
+                        let result=async {
+                            let event=repo.get_event(job.id.parse().map_err(|_| RustflowError::Internal("invalid delivery event ID".into()))?).await?;
+                            self.handle_event(&event,&mut delay_queue,&mut active_keys,&mut action_tasks,&action_sem).await
+                        }.await;
+                        let updated=match result {
+                            Ok(())=>repo.finish_job(&job).await,
+                            Err(err)=>{
+                                tracing::warn!(event_id=%job.id,error=%err,"automation evaluation failed");
+                                repo.retry_job(&job,crate::ingestor::retry_at(&job),"evaluation failed",false).await
+                            }
+                        };
+                        if let Err(err)=updated {
+                            tracing::warn!(event_id=%job.id,error=%err,"inbox lease will expire");
+                        }
                     }
                 }
                 maybe_delivery = stream.next() => {

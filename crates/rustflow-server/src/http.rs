@@ -445,13 +445,28 @@ async fn livez() -> impl IntoResponse {
     (StatusCode::OK, Json(json!({ "status": "ok" })))
 }
 
+async fn can_buffer(state: &HttpState) -> bool {
+    use rustflow_storage::Lane;
+    for kind in [Lane::Publish, Lane::Evaluate, Lane::Action] {
+        match state.coordinator.storage().events().queue_depth(kind).await {
+            Ok(depth) if depth.pending < 100_000 => (),
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"status":"unavailable","error":"event storage unavailable or at capacity"})),
+    )
+        .into_response()
+}
+
 async fn readyz(State(state): State<HttpState>) -> Response {
-    if state.metrics.recently_failed() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"status":"unavailable","error":"recent event publication failure"})),
-        )
-            .into_response();
+    if !can_buffer(&state).await {
+        return unavailable();
     }
     let coord = state.coordinator;
     match coord.storage().health_check().await {
@@ -1826,6 +1841,9 @@ async fn receive_webhook(
         }
     };
 
+    if !can_buffer(&state).await {
+        return unavailable();
+    }
     state.metrics.inc_webhook_requests();
     let now = now_utc();
     let event = Event {
@@ -1840,6 +1858,7 @@ async fn receive_webhook(
 
     match state.events.ingest(event).await {
         Ok(saved) => (StatusCode::ACCEPTED, Json(json!({ "event": saved }))).into_response(),
+        Err(RustflowError::Database(_)) => unavailable(),
         Err(err) => error_response(err),
     }
 }

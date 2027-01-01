@@ -934,7 +934,7 @@ async fn redis_publish_failure_is_visible() {
         .await
         .unwrap();
     let key = broker.stream_key().to_owned();
-    let mut conn = redis::Client::open(redis_url)
+    let mut conn = redis::Client::open(redis_url.as_str())
         .unwrap()
         .get_multiplexed_async_connection()
         .await
@@ -964,13 +964,20 @@ async fn redis_publish_failure_is_visible() {
             .await
             .unwrap();
     assert!(persisted);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while server.http_json(Method::GET, "/healthz", None).await.1["status"] != "degraded" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("publication fails and is scheduled for retry");
     assert_eq!(
         server.http_json(Method::GET, "/livez", None).await.0,
         StatusCode::OK
     );
     assert_eq!(
         server.http_json(Method::GET, "/readyz", None).await.0,
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::OK
     );
     assert_eq!(
         server.http_json(Method::GET, "/healthz", None).await.1["status"],
@@ -981,12 +988,62 @@ async fn redis_publish_failure_is_visible() {
             .http_raw(Method::GET, "/metrics", None)
             .await
             .2
-            .contains("rustflow_event_publish_failures_total 1")
+            .lines()
+            .any(
+                |line| line.starts_with("rustflow_event_publish_failures_total ")
+                    && !line.ends_with(" 0")
+            )
+    );
+    server.shutdown().await;
+    let broker = rustflow_messaging::RedisStreamsBroker::connect(&redis_url, &prefix)
+        .await
+        .unwrap();
+    let storage = Arc::new(
+        rustflow_storage::PostgresStorage::connect(&db, 6, 1, 5, true)
+            .await
+            .unwrap(),
     );
     redis::cmd("DEL")
         .arg(&key)
         .query_async::<i64>(&mut conn)
         .await
         .unwrap();
+    let server = M3TestServer::with_state(
+        TempDir::new().unwrap(),
+        ServerState::new(storage).with_broker(Arc::new(broker)),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let remaining: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM delivery_jobs WHERE job_id=$1")
+                    .bind(body["event"]["id"].as_str().unwrap())
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            if remaining == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("both delivery records completed after restart");
+    let entries: redis::streams::StreamRangeReply = redis::cmd("XRANGE")
+        .arg(&key)
+        .arg("-")
+        .arg("+")
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert!(entries.ids.iter().any(|e| e.map.values().any(|v| {
+        redis::from_redis_value::<String>(v.clone())
+            .is_ok_and(|s| s.contains(body["event"]["id"].as_str().unwrap()))
+    })));
     server.shutdown().await;
+    redis::cmd("DEL")
+        .arg(&key)
+        .query_async::<i64>(&mut conn)
+        .await
+        .unwrap();
 }
