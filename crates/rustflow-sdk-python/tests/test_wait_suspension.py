@@ -81,6 +81,7 @@ def test_wait_frees_slot_and_resumes_after_restart(tmp_path, postgres):
         with process_worker(url, key, tmp_path) as worker:
             wait_for_completion(url, first, worker)
         assert state.checkpoints.load("done").value["result"] == 42
+        assert http_json("GET", url + "/api/v1/stats")[1]["metrics"]["wait_wake_scheduled"] >= 1
         assert (tmp_path / "steps.log").read_text() == "A"
 
 

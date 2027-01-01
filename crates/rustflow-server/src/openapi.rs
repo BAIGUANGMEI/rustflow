@@ -402,6 +402,17 @@ fn wait_paths(map: &mut serde_json::Map<String, Value>) {
         "put":{"operationId":"registerWait","tags":["Flows & Runs"],"summary":"Register a wait once per execution and key (operator)",
             "parameters":args,"requestBody":body(definition),"responses":responses}
     }));
+    let count = json!({"type":"integer","minimum":0});
+    let summary = json_response(
+        "Wait backlog and wake eligibility",
+        json!({"type":"object","required":["timers","signals","approvals","oldest_pending_ms","ready_runs","blocked_runs"],"properties":{
+            "timers":count,"signals":count,"approvals":count,"oldest_pending_ms":count,
+            "ready_runs":count,"blocked_runs":count
+        }}),
+    );
+    map.insert("/api/v1/waits/summary".into(),json!({"get":{
+        "operationId":"getWaitSummary","tags":["Flows & Runs"],"summary":"Inspect aggregate wait health (operator)",
+        "responses":merge_responses(json!({"200":summary,"503":{"description":"Storage unavailable"}}),error_responses())}}));
     let pending = json_response(
         "Pending wait metadata",
         json!({"type":"object","required":["waits"],
@@ -2115,6 +2126,10 @@ fn build_schemas(state_types: &[&str], run_kinds: &[&str]) -> Value {
                 "metrics": {
                     "type": "object",
                     "properties": {
+                        "wait_wake_scheduled": { "type": "integer" },
+                        "wait_wake_conflicts": { "type": "integer" },
+                        "wait_wake_failures": { "type": "integer" },
+                        "wait_wake_scan_errors": { "type": "integer" },
                         "flow_runs_created": { "type": "integer" },
                         "flow_runs_completed": { "type": "integer" },
                         "flow_runs_failed": { "type": "integer" },
@@ -2814,6 +2829,7 @@ mod tests {
         ("/api/v1/events/stream", &["get"]),
         ("/api/v1/automations", &["get", "post"]),
         ("/api/v1/waits", &["get"]),
+        ("/api/v1/waits/summary", &["get"]),
         ("/api/v1/waits/{execution}/{key}", &["get", "put"]),
         ("/api/v1/waits/{execution}/{key}/signal", &["post"]),
         ("/api/v1/waits/{execution}/{key}/decision", &["post"]),

@@ -119,6 +119,19 @@ work. It leaves the source run unchanged. See the
 
 ### Durable waits
 
+Operators can call `GET /api/v1/waits/summary` for a database snapshot. Counts for
+`timers`, `signals` and `approvals` exclude elapsed deadlines and recorded outcomes.
+`oldest_pending_ms` is the age of the earliest pending registration, or zero.
+`ready_runs` and `blocked_runs` count paused root runs with resolved waits. Check for
+a missing, paused or rerouted deployment if the blocked count is nonzero.
+
+Prometheus exposes these as `rustflow_wait_pending{kind}`,
+`rustflow_wait_oldest_pending_seconds` and `rustflow_wait_wake_runs{status}`.
+Use max across replicas for shared database gauges. Sum rates across replicas for
+the process counters `rustflow_wait_wake_{scheduled,conflicts,failures,scan_errors}_total`.
+Conflicts can be normal during concurrent recovery. Investigate sustained failures
+or scan errors. No prompt, payload or execution ID is used as a metric label.
+
 See [durable waits](durable-waits.md) for registration, signal delivery,
 approval, cancellation, pending cursors and deployment suspension. The HTTP
 contract is also available in `/openapi.json` under `/api/v1/waits`.

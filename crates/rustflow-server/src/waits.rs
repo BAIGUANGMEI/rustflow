@@ -104,11 +104,13 @@ pub(crate) async fn decide(
 /// A replica may crash anywhere in this loop. The run stays discoverable
 /// until its versioned transition commits. Pool notifications are hints.
 pub(crate) async fn wake_loop(
+    metrics: std::sync::Arc<crate::metrics::MetricsRegistry>,
     db: std::sync::Arc<dyn rustflow_storage::StorageBackend>,
     hub: std::sync::Arc<crate::work_hub::WorkNotifyHub>,
     shutdown: tokio_util::sync::CancellationToken,
 ) {
     use rustflow_core::{ApplyFlowRunState, RunState, RustflowError};
+    use std::sync::atomic::Ordering::Relaxed;
     const PAGE: u32 = 128;
     const PAGES_PER_TICK: usize = 4;
     let mut after = None;
@@ -126,6 +128,7 @@ pub(crate) async fn wake_loop(
             let ready = match db.waits().ready_wait_runs_after(after, PAGE).await {
                 Ok(ready) => ready,
                 Err(err) => {
+                    metrics.wait_wake_scan_errors.fetch_add(1, Relaxed);
                     tracing::warn!(%err, "failed to read due durable waits");
                     break;
                 }
@@ -150,12 +153,18 @@ pub(crate) async fn wake_loop(
                 };
                 match db.flow_runs().apply_flow_run_state(cmd).await {
                     Ok(run) => {
+                        metrics.wait_wake_scheduled.fetch_add(1, Relaxed);
                         if let Some(pool) = run.work_pool_id {
                             hub.notify_pool(pool);
                         }
                     }
-                    Err(RustflowError::VersionMismatch { .. }) => (),
-                    Err(err) => tracing::warn!(%err, %id, "failed to schedule a resolved wait"),
+                    Err(RustflowError::VersionMismatch { .. }) => {
+                        metrics.wait_wake_conflicts.fetch_add(1, Relaxed);
+                    }
+                    Err(err) => {
+                        metrics.wait_wake_failures.fetch_add(1, Relaxed);
+                        tracing::warn!(%err, %id, "failed to schedule a resolved wait");
+                    }
                 }
             }
             if at_end {
@@ -234,4 +243,15 @@ pub(crate) async fn cancel(
         repo.finish_wait(&execution, &key, &request.version, &result)
             .await,
     )
+}
+
+pub(crate) async fn summary(State(state): State<HttpState>) -> Response {
+    match state.coordinator.storage().waits().wait_summary().await {
+        Ok(snapshot) => ([("cache-control", "no-store")], Json(snapshot)).into_response(),
+        Err(_) => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error":"wait summary unavailable"})),
+        )
+            .into_response(),
+    }
 }

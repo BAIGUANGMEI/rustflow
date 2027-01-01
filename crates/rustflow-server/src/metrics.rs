@@ -23,6 +23,10 @@ pub struct MetricsRegistry {
     last_publish_failure: AtomicU64,
     automations_triggered: AtomicU64,
     webhook_requests: AtomicU64,
+    pub(crate) wait_wake_scheduled: AtomicU64,
+    pub(crate) wait_wake_conflicts: AtomicU64,
+    pub(crate) wait_wake_failures: AtomicU64,
+    pub(crate) wait_wake_scan_errors: AtomicU64,
 }
 
 impl MetricsRegistry {
@@ -109,6 +113,10 @@ impl MetricsRegistry {
             "events_ingested": self.events_ingested.load(Ordering::Relaxed),
             "automations_triggered": self.automations_triggered.load(Ordering::Relaxed),
             "webhook_requests": self.webhook_requests.load(Ordering::Relaxed),
+            "wait_wake_scheduled": self.wait_wake_scheduled.load(Ordering::Relaxed),
+            "wait_wake_conflicts": self.wait_wake_conflicts.load(Ordering::Relaxed),
+            "wait_wake_failures": self.wait_wake_failures.load(Ordering::Relaxed),
+            "wait_wake_scan_errors": self.wait_wake_scan_errors.load(Ordering::Relaxed),
         })
     }
 
@@ -204,6 +212,30 @@ impl MetricsRegistry {
             self.webhook_requests.load(Ordering::Relaxed),
         );
 
+        for (name, help, count) in [
+            (
+                "rustflow_wait_wake_scheduled_total",
+                "Paused runs scheduled after a durable wait.",
+                &self.wait_wake_scheduled,
+            ),
+            (
+                "rustflow_wait_wake_conflicts_total",
+                "Concurrent changes detected while waking paused runs.",
+                &self.wait_wake_conflicts,
+            ),
+            (
+                "rustflow_wait_wake_failures_total",
+                "Failed attempts to schedule resumed runs.",
+                &self.wait_wake_failures,
+            ),
+            (
+                "rustflow_wait_wake_scan_errors_total",
+                "Failed database scans for resolved waits.",
+                &self.wait_wake_scan_errors,
+            ),
+        ] {
+            write_counter(&mut out, name, help, count.load(Ordering::Relaxed));
+        }
         self.http_latency
             .render(&mut out, "rustflow_http_response_seconds");
         self.grpc_latency

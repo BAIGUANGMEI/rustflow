@@ -419,6 +419,7 @@ fn spawn_background_services(
         }
     });
     let wait_handle = tokio::spawn(waits::wake_loop(
+        state.metrics.clone(),
         state.storage.clone(),
         state.work_hub.clone(),
         shutdown.child_token(),

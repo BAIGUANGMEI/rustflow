@@ -284,6 +284,7 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
 
     let protected_routes = Router::new()
         .route("/api/v1/waits", get(crate::waits::list))
+        .route("/api/v1/waits/summary", get(crate::waits::summary))
         .route(
             "/api/v1/waits/{execution}/{key}/cancel",
             post(crate::waits::cancel),
@@ -507,6 +508,32 @@ async fn replay_delivery(
 async fn prometheus_metrics(State(state): State<HttpState>) -> impl IntoResponse {
     use std::fmt::Write;
     let mut out = state.metrics.render_prometheus();
+    if let Ok(summary) = state.coordinator.storage().waits().wait_summary().await {
+        out.push_str("# TYPE rustflow_wait_pending gauge\n");
+        for (kind, count) in [
+            ("timer", summary.timers),
+            ("signal", summary.signals),
+            ("approval", summary.approvals),
+        ] {
+            let _ = writeln!(out, "rustflow_wait_pending{{kind=\"{kind}\"}} {count}");
+        }
+        out.push_str("# TYPE rustflow_wait_oldest_pending_seconds gauge\n");
+        let _ = writeln!(
+            out,
+            "rustflow_wait_oldest_pending_seconds {}",
+            summary.oldest_pending_ms as f64 / 1000.
+        );
+        out.push_str("# TYPE rustflow_wait_wake_runs gauge\n");
+        for (status, count) in [
+            ("ready", summary.ready_runs),
+            ("blocked", summary.blocked_runs),
+        ] {
+            let _ = writeln!(
+                out,
+                "rustflow_wait_wake_runs{{status=\"{status}\"}} {count}"
+            );
+        }
+    }
     if let Some(usage) = state.coordinator.storage().primary_pool_usage() {
         for (label, value) in [
             ("size", usage.size as usize),
