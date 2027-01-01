@@ -162,10 +162,34 @@ rustflow worker start \
 
 ## 6. Prometheus 关键指标
 
-抓取代价极低的 `GET /metrics`（`text/plain; version=0.0.4`）：
+抓取 `GET /metrics`（`text/plain; version=0.0.4`）：
 
 - `rustflow_flow_runs_created_total` / `completed_total` / `failed_total` / `cancelled_total` / `crashed_total`
 - `rustflow_task_runs_created_total` / `completed_total` / `failed_total`
 - `rustflow_events_ingested_total`
 - `rustflow_automations_triggered_total`
 - `rustflow_webhook_requests_total`
+
+### 等待恢复与探针
+
+用 `/livez` 检查进程存活。仅在 `/readyz` 返回 200 时接收流量，该接口同时检查存储与持久化队列容量。
+消息代理断开时，系统仍可缓存事件，`/healthz` 可能返回 `degraded`。
+投递队列查询失败或超过两秒时，`/healthz` 返回 503。请将探针超时设置为大于两秒。
+
+使用操作员或管理员密钥进入工作台的**等待中心**，查看待处理的计时器、信号与审批。
+通过**查找等待**输入执行 ID 和等待键，可以查询已处理记录。
+打开挂起的部署运行，点击**查看等待**即可就地处理。
+
+| 观测结果 | 排查建议 |
+| --- | --- |
+| `rustflow_collector_up == 0` | 检查数据库延迟、锁和连接池。采集失败时省略相应指标，仍可读取其他指标。 |
+| `rustflow_wait_wake_runs{status="blocked"} > 0` | 等待已结束，部署可能被暂停、删除或更改了路由。恢复前核对工作池和队列。 |
+| `rustflow_wait_wake_runs{status="ready"}` 持续偏高 | 检查后台服务，以及 `rustflow_wait_wake_failures_total` 和 `rustflow_wait_wake_scan_errors_total` 的增长速率。 |
+| `rustflow_wait_pending{kind="approval"}` 增长 | 查看审批截止时间及最久等待时长，确认是否符合预期。 |
+
+对同时运行后台服务的进程，检查 `rustflow_wait_wake_last_scan_timestamp_seconds`。
+成功扫描空页也会更新这个时间戳。仅运行 API 的进程始终为零。
+
+同一数据库的多个副本共享积压数量，汇总时取最大值。进程计数器先计算速率再求和。另行监控抓取失败。
+每轮最多扫描四页，每页 128 个运行，后续轮次会重试失败的状态变更。
+多副本并发恢复时会校验版本，外部操作仍需自行保证幂等。

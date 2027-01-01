@@ -88,7 +88,7 @@ rustflow server start --config rustflow.toml
 By default, the server binds `127.0.0.1:4200`, enables SQLite WAL with read/write pool separation, uses `InMemoryBroker`, and serves:
 
 - Web UI: `http://127.0.0.1:4200/`
-- Health / Readiness: `/healthz`, `/readyz`
+- Use `/livez` for process liveness, `/readyz` for traffic and `/healthz` for delivery diagnostics.
 - Prometheus metrics: `http://127.0.0.1:4200/metrics`
 - SSE event stream: `http://127.0.0.1:4200/api/v1/events/stream`
 - Inbound webhooks: `POST http://127.0.0.1:4200/webhooks/{slug}`
@@ -219,6 +219,36 @@ Scrape `GET /metrics` (`text/plain; version=0.0.4`):
 - `rustflow_events_ingested_total`
 - `rustflow_automations_triggered_total`
 - `rustflow_webhook_requests_total`
+
+### Wait recovery and probes
+
+Use `/livez` for process liveness. Route traffic only when `/readyz` returns
+200. The readiness check covers storage and durable queue capacity.
+`/healthz` can report `degraded` while a disconnected broker catches up.
+It returns 503 if the delivery snapshot fails or exceeds two seconds. Set
+probe timeouts above that budget.
+
+Open **Waits** in the workbench with an operator or admin key. The inbox
+shows unresolved timers, signals and approvals. **Find wait** looks up a
+specific execution ID and key even after the wait has closed. From a paused
+deployment run, select **Inspect wait** to open its request in place.
+
+| Symptom | What to check |
+| --- | --- |
+| `rustflow_collector_up == 0` | Check database latency, locks and connection pool usage. A failed collector omits its gauges. Other metrics are still served. |
+| `rustflow_wait_wake_runs{status="blocked"} > 0` | A resolved wait has a paused, missing or rerouted deployment. Check its work pool and queue before resuming the deployment. |
+| `rustflow_wait_wake_runs{status="ready"}` stays high | Check the background service and the rates of `rustflow_wait_wake_failures_total` and `rustflow_wait_wake_scan_errors_total`. |
+| `rustflow_wait_pending{kind="approval"}` grows | Inspect deadlines and the oldest pending age. A long approval can be intentional. |
+
+On processes running background services, inspect
+`rustflow_wait_wake_last_scan_timestamp_seconds`. Even an empty successful
+page updates this timestamp. API-only processes keep it at zero.
+
+For replicas of one database, take the maximum of the shared backlog gauges.
+For process counters, sum their rates. Monitor scrape failures separately.
+The scanner attempts up to four pages of 128 runs per tick. A failed
+transition is retried on a later pass. Version checks protect the transition
+when replicas race. External side effects still need idempotency keys.
 
 ## 5. Restart Resilience & Graceful Drain
 

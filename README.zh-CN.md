@@ -105,7 +105,7 @@ print(daily_revenue())
 
 ## 系统架构
 
-**[持久化等待、外部信号与人工审批](docs/durable-waits.md)** · 部署流程可以设置 `suspend_on_wait=True`，等待期间释放 Worker 槽位。用 `rustflow wait list --kind approval` 查看待审批记录。等待结束后，Worker 在同一运行 ID 上重新进入流程，复用已确认的步骤。
+**[持久化等待、外部信号与人工审批](docs/durable-waits.md)** · 部署流程可以设置 `suspend_on_wait=True`，等待期间释放 Worker 槽位。在工作台的**等待中心**或运行详情中确认审批、发送 JSON 信号，也可以用 `rustflow wait list --kind approval` 查看待办。等待结束后，Worker 在同一运行 ID 上重新进入流程，复用已确认的步骤。通过[等待监控与健康探针](docs/api.md#probe-behavior)排查阻塞的部署。
 
 **[动态 DAG](docs/dynamic-dag.md)** · 根据上游结果选择分支、执行有上限的循环、动态展开任务并分组汇总。子工作流会记录父任务和根运行，也可以在各阶段间导出 [Mermaid 图](docs/dynamic-dag.md#diagram-snapshots)。
 

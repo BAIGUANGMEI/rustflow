@@ -117,8 +117,10 @@ To reproduce the recording, save [orders.py](examples/orders.py) and run
 
 **[Wait for a timer, signal or human decision](docs/durable-waits.md).**
 Deployed flows can release their worker slot with `suspend_on_wait=True`.
-Inspect pending approvals with `rustflow wait list --kind approval`. When
+Open **Waits** in the workbench or use `rustflow wait list --kind approval`.
+Inspect a suspended run in place, confirm a decision or send a JSON signal. When
 the wait resolves, a worker re-enters the same run and can reuse confirmed steps.
+[Wait monitoring and probes](docs/api.md#probe-behavior) help identify blocked deployments.
 
 **Build [dynamic DAGs](docs/dynamic-dag.md).** Use upstream results to select
 branches, run bounded loops, expand maps and reduce results. Each child flow
