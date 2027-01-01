@@ -1,5 +1,8 @@
 # Benchmarks
 
+See [Endurance and recovery verification](soak.md) for the separate timed
+Webhook-to-Worker workload and failure drills.
+
 ## v0.6.1 Worker fleet
 
 Four processes run 250 RustflowWorker instances each against one local
