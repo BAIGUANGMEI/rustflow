@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.6.4] - 2027-01-01
+
+### History archives and log retention
+- Export finished runs as paged JSON Lines with db archive-runs. Run records remain in the database.
+- Export old logs in bounded batches with db archive-logs. Only --prune clears matching payloads after a synced, verified export. Migration 21 preserves log IDs to prevent replay.
+
 ## [0.6.3] - 2027-01-01
 
 ### Request observability
