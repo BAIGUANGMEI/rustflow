@@ -6,6 +6,7 @@ pub(super) async fn exercise(db: Arc<dyn StorageBackend>) {
     let timer = WaitSpec {
         version: "1".into(),
         kind: WaitKind::Timer,
+        prompt: None,
         timeout_ms: Some(60_000),
     };
     let saved = repo.register_wait("clock", "delay", &timer).await.unwrap();
@@ -45,12 +46,14 @@ async fn signals(db: Arc<dyn StorageBackend>) {
     let spec = WaitSpec {
         version: "1".into(),
         kind: WaitKind::Signal,
+        prompt: None,
         timeout_ms: None,
     };
     let issued = WaitOutcome {
         status: WaitStatus::Signalled,
         actor: "operator".into(),
         request_id: "one".into(),
+        recorded_ms: None,
         value: json!({"data":null}),
     };
     waits.register_wait("inbox", "gate", &spec).await.unwrap();

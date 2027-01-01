@@ -50,10 +50,53 @@ pub(crate) async fn signal(
         request_id: signal.request_id,
         actor: principal.actor,
         value: signal.value,
+        recorded_ms: None,
     };
     let repo = state.coordinator.storage().waits();
     reply(
         repo.finish_wait(&execution, &key, &signal.version, &result)
+            .await,
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Decision {
+    version: String,
+    request_id: String,
+    approve: bool,
+    comment: Option<String>,
+}
+
+pub(crate) async fn decide(
+    State(state): State<HttpState>,
+    axum::Extension(principal): axum::Extension<crate::auth::AuthPrincipal>,
+    Path((execution, key)): Path<(String, String)>,
+    Json(decision): Json<Decision>,
+) -> Response {
+    use rustflow_storage::WaitStatus;
+    // Even in local open-admin mode a human decision requires an identity.
+    if principal.is_anonymous {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error":"authenticated reviewer required"})),
+        )
+            .into_response();
+    }
+    let result = rustflow_storage::WaitOutcome {
+        status: if decision.approve {
+            WaitStatus::Approved
+        } else {
+            WaitStatus::Rejected
+        },
+        request_id: decision.request_id,
+        actor: principal.actor,
+        value: serde_json::json!(decision.comment),
+        recorded_ms: Some(rustflow_core::now_utc().timestamp_millis()),
+    };
+    let repo = state.coordinator.storage().waits();
+    reply(
+        repo.finish_wait(&execution, &key, &decision.version, &result)
             .await,
     )
 }

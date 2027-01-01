@@ -10,6 +10,7 @@ use crate::{PostgresStorage, SqliteStorage, checkpoints::validate_key};
 pub enum WaitKind {
     Timer,
     Signal,
+    Approval,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub enum WaitStatus {
     Elapsed,
     Signalled,
     TimedOut,
+    Approved,
+    Rejected,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -27,6 +30,8 @@ pub struct WaitSpec {
     pub version: String,
     pub kind: WaitKind,
     pub timeout_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 impl WaitSpec {
@@ -38,7 +43,23 @@ impl WaitSpec {
         {
             return Err(RustflowError::InvalidInput("invalid wait duration".into()));
         }
+        if self.kind != WaitKind::Approval && self.prompt.is_some() {
+            return Err(RustflowError::InvalidInput(
+                "prompt is only valid for approvals".into(),
+            ));
+        }
         match self.kind {
+            WaitKind::Approval
+                if self
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|v| !v.trim().is_empty() && v.len() <= 4096) =>
+            {
+                Ok("approval")
+            }
+            WaitKind::Approval => Err(RustflowError::InvalidInput(
+                "approval requires a prompt of 1..=4096 bytes".into(),
+            )),
             WaitKind::Signal => Ok("signal"),
             WaitKind::Timer if self.timeout_ms.is_some() => Ok("timer"),
             WaitKind::Timer => Err(RustflowError::InvalidInput("timer needs timeout_ms".into())),
@@ -52,13 +73,27 @@ pub struct WaitOutcome {
     pub request_id: String,
     pub actor: String,
     pub value: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_ms: Option<i64>,
 }
 
 impl WaitOutcome {
+    fn same_request(&self, other: &Self) -> bool {
+        self.actor == other.actor
+            && self.request_id == other.request_id
+            && self.status == other.status
+            && self.value == other.value
+    }
+
     fn validate(&self, kind: WaitKind) -> Result<()> {
         validate_key(&self.request_id)?;
         match (kind, self.status) {
             (WaitKind::Signal, WaitStatus::Signalled) => Ok(()),
+            (WaitKind::Approval, WaitStatus::Approved | WaitStatus::Rejected)
+                if self.value.is_null() || self.value.as_str().is_some_and(|v| v.len() <= 4096) =>
+            {
+                Ok(())
+            }
             _ => Err(RustflowError::Conflict("incompatible wait type".into())),
         }
     }
@@ -164,7 +199,7 @@ macro_rules! waits {
                      AND outcome_json IS NULL AND (deadline_ms IS NULL OR deadline_ms>", $clock, ")"
                 )).bind(encoded).bind(execution).bind(key).execute(self.$write()).await.map_err(db_error)?;
                 let saved = self.get_wait(execution, key).await?;
-                if saved.outcome.as_ref() != Some(outcome) {
+                if !saved.outcome.as_ref().is_some_and(|o| o.same_request(outcome)) {
                     return Err(RustflowError::Conflict("wait expired or already resolved".into()));
                 }
                 Ok(saved)

@@ -284,6 +284,10 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
 
     let protected_routes = Router::new()
         .route(
+            "/api/v1/waits/{execution}/{key}/decision",
+            post(crate::waits::decide),
+        )
+        .route(
             "/api/v1/waits/{execution}/{key}/signal",
             post(crate::waits::signal),
         )
