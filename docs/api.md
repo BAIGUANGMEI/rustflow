@@ -105,6 +105,8 @@ HTTP archives and S3 steps accept optional integer `max_bytes` (1–104857600) a
 
 ### Durable checkpoints
 
+See the [Python checkpoint guide](durable-execution.md) for cursor handling and recovery.
+
 Use `/api/v1/checkpoints/{execution}/{step}` with an operator or admin credential.
 Choose a stable execution ID across retries and a different ID for independent
 runs. Both identifiers match `[A-Za-z0-9][A-Za-z0-9._:-]{0,159}`. Keys are

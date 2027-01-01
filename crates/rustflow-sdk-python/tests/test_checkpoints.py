@@ -1,0 +1,55 @@
+"""Exercise durable checkpoints against a real rustflow server."""
+
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from rustflow import CheckpointConflict, Checkpoints, RustflowError, flow
+
+
+def test_checkpoint_roundtrip_and_conflict(rustflow_server):
+    @flow(api_url=rustflow_server)
+    def write():
+        state = Checkpoints("same-work")
+        assert state.load("cursor") is None
+        record = state.save("cursor", None)
+        assert record.value is None and record.revision == 1
+
+    write()
+    state = Checkpoints("same-work", api_url=rustflow_server)
+    assert state.load("cursor").value is None
+    with pytest.raises(CheckpointConflict):
+        state.save("cursor", "already exists")
+
+    def advance(i):
+        try:
+            return state.save("cursor", {"part": i, "label": "一"}, expected_revision=1)
+        except CheckpointConflict:
+            return None
+
+    with ThreadPoolExecutor(6) as pool:
+        wins = list(filter(None, pool.map(advance, range(6))))
+    assert wins == [state.load("cursor")]
+    assert wins[0].revision == 2
+    assert "label" not in repr(wins[0])
+
+
+def test_invalid_checkpoint_never_becomes_lossy():
+    with pytest.raises(ValueError):
+        Checkpoints("../")
+    state = Checkpoints("valid")
+    for value in [(1, 2), float("nan"), {1: 2}, 2**64, {1, 2}, "\ud800"]:
+        with pytest.raises(ValueError):
+            state.save("k", value)
+    for revision in [True, -1, 2**63-1, 2.5]:
+        with pytest.raises(ValueError):
+            state.save("k", "x", expected_revision=revision)
+    with pytest.raises(ValueError):
+        state.load("a/b")
+
+
+@pytest.mark.parametrize("status,payload", [(404, {}), (403, {}), (200, {"revision": 1})])
+def test_checkpoint_rejects_unknown_responses(monkeypatch, status, payload):
+    monkeypatch.setattr("rustflow.checkpoints._request_json", lambda *a: (status, payload))
+    with pytest.raises(RustflowError):
+        Checkpoints("key").load("step")

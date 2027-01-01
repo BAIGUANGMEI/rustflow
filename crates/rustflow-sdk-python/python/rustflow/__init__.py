@@ -19,6 +19,7 @@ from .blocks import (
     load_block,
     save_block,
 )
+from .checkpoints import Checkpoint, CheckpointConflict, Checkpoints
 from .context import (
     CachedResult,
     FlowRunContext,
@@ -46,6 +47,9 @@ __all__ = [
     "AwsCredentials",
     "Block",
     "CachedResult",
+    "Checkpoint",
+    "CheckpointConflict",
+    "Checkpoints",
     "FlowCancelledError",
     "FlowRunContext",
     "LocalResultStore",
