@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.6.1] - 2027-01-01
+
+### Distributed worker polling
+- Share short-lived, indexed due-work probes for idle streams on the same pool. Immediate notifications and session-fenced claims remain authoritative.
+- Add a loopback Worker fleet test for registration, database load, capacity, assignment IDs, failure reporting and drain.
+
 ## [0.6.0] - 2027-01-01
 
 ### Million-run history
