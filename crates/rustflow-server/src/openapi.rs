@@ -374,6 +374,88 @@ fn build_openapi_spec() -> Value {
     })
 }
 
+fn wait_paths(map: &mut serde_json::Map<String, Value>) {
+    let id = json!({"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"});
+    let kinds = json!({"type":"string","enum":["timer","signal","approval"]});
+    let duration = json!({"type":["integer","null"],"minimum":0,"maximum":315360000000i64});
+    let timestamp = json!({"type":["integer","null"], "format":"int64"});
+    let args = ["execution", "key"]
+        .map(|name| json!({"name":name,"in":"path","required":true,"schema":id}));
+    let definition = json!({"type":"object","required":["kind","version"],"additionalProperties":false,
+        "properties":{"kind":kinds,"version":id,"timeout_ms":duration,
+            "prompt":{"type":["string","null"],"description":"Required only for approvals. Maximum 4096 UTF-8 bytes."}}});
+    let response = json_response(
+        "Durable wait",
+        json!({"type":"object","required":["status","spec","created_ms","deadline_ms","remaining_ms"],
+        "properties":{"status":{"type":"string","enum":["waiting","elapsed","signalled","approved","rejected","timed_out","cancelled"]},
+        "created_ms":{"type":"integer"},"deadline_ms":timestamp,"remaining_ms":timestamp,"spec":definition,
+        "outcome":{"type":"object","properties":{"request_id":id,"actor":{"type":"string"},"status":{"type":"string"},
+            "recorded_ms":timestamp,"value":{}}}}}),
+    );
+    let responses = merge_responses(json!({"200":response}), error_responses());
+    let body =
+        |schema: Value| json!({"required":true,"content":{"application/json":{"schema":schema}}});
+    let path = "/api/v1/waits/{execution}/{key}";
+    map.insert(path.into(),json!({
+        "get":{"operationId":"getWait","tags":["Flows & Runs"],"summary":"Inspect a wait (operator)",
+            "parameters":args,"responses":responses},
+        "put":{"operationId":"registerWait","tags":["Flows & Runs"],"summary":"Register a wait once per execution and key (operator)",
+            "parameters":args,"requestBody":body(definition),"responses":responses}
+    }));
+    let pending = json_response(
+        "Pending wait metadata",
+        json!({"type":"object","required":["waits"],
+        "properties":{"waits":{"type":"array","items":{"type":"object","properties":{
+            "execution_id":id,"key":id,"kind":kinds,"created_ms":{"type":"integer"},"deadline_ms":timestamp
+        }}}}}),
+    );
+    map.insert("/api/v1/waits".into(),json!({"get":{
+        "operationId":"listPendingWaits","tags":["Flows & Runs"],"summary":"List pending metadata (operator)",
+        "parameters":[{"name":"kind","in":"query","schema":kinds},
+            {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":200}},
+            {"name":"after_execution","in":"query","schema":id,"description":"Use together with after_key."},
+            {"name":"after_key","in":"query","schema":id,"description":"Use together with after_execution."}],
+        "responses":merge_responses(json!({"200":pending}),error_responses())}}));
+    for (suffix, operation, field, summary) in [
+        (
+            "signal",
+            "signalWait",
+            "value",
+            "Deliver a signal (operator)",
+        ),
+        (
+            "decision",
+            "decideWait",
+            "approve",
+            "Approve or reject (authenticated operator)",
+        ),
+        (
+            "cancel",
+            "cancelWait",
+            "reason",
+            "Cancel a pending wait (authenticated operator)",
+        ),
+    ] {
+        let mut properties = json!({"version":id,"request_id":id});
+        properties[field] = match field {
+            "approve" => {
+                properties["comment"] = json!({"type":["string","null"],"maxLength":4096});
+                json!({"type":"boolean"})
+            }
+            "reason" => json!({"type":"string","minLength":1,"maxLength":4096}),
+            _ => json!({}),
+        };
+        let request = json!({"type":"object","required":["version","request_id",field],
+            "additionalProperties":false,"properties":properties});
+        map.insert(
+            format!("{path}/{suffix}"),
+            json!({"post":{
+            "operationId":operation,"tags":["Flows & Runs"],"summary":summary,
+            "parameters":args,"requestBody":body(request),"responses":responses}}),
+        );
+    }
+}
+
 fn build_paths(
     flow_runs_params: Vec<Value>,
     events_params: Vec<Value>,
@@ -975,6 +1057,7 @@ fn build_paths(
             }
         }),
     );
+    wait_paths(&mut map);
     let checkpoint_response = json_response(
         "Current checkpoint",
         json!({
@@ -2730,6 +2813,11 @@ mod tests {
         ("/api/v1/events", &["get"]),
         ("/api/v1/events/stream", &["get"]),
         ("/api/v1/automations", &["get", "post"]),
+        ("/api/v1/waits", &["get"]),
+        ("/api/v1/waits/{execution}/{key}", &["get", "put"]),
+        ("/api/v1/waits/{execution}/{key}/signal", &["post"]),
+        ("/api/v1/waits/{execution}/{key}/decision", &["post"]),
+        ("/api/v1/waits/{execution}/{key}/cancel", &["post"]),
         ("/api/v1/checkpoints/{execution}", &["get"]),
         ("/api/v1/checkpoints/{execution}/{step}", &["get", "put"]),
         ("/api/v1/variables", &["get", "post"]),

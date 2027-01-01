@@ -117,6 +117,12 @@ rejects paused deployments, changed routing, and collisions that would cancel
 work. It leaves the source run unchanged. See the
 [recovery procedure](durable-execution.md#resume-a-deployment) before re-entry.
 
+### Durable waits
+
+See [durable waits](durable-waits.md) for registration, signal delivery,
+approval, cancellation, pending cursors and deployment suspension. The HTTP
+contract is also available in `/openapi.json` under `/api/v1/waits`.
+
 ### Durable checkpoints
 
 See the [Python checkpoint guide](durable-execution.md) for cursor handling and recovery.
