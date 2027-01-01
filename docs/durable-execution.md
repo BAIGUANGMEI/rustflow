@@ -100,3 +100,25 @@ rustflow checkpoint get batch-42 item-2 --json
 List returns only keys, revisions and update times in database key order.
 Pass the last key as `--after` for the next page. The explicit get command
 prints the full value. Keep its output out of shared logs.
+
+## Resume a deployment
+
+Give the deployed flow an explicit string parameter named `execution_id` and
+use that parameter as the logical checkpoint ID. Assign it once when triggering
+the deployment. Use a unique ID per logical job across the entire instance.
+
+1. Verify the old process stopped and the run reached `failed` or `crashed`.
+2. Review checkpoint metadata, reconcile pending intents, and verify the current
+   deployed code is compatible. The new attempt uses the current deployment's
+   code. The server checks the deployment, route, parameters and presence of
+   checkpoints. It cannot tell whether user code uses checkpoints consistently.
+3. Run `rustflow run resume RUN_UUID --execution-id batch-42 --json`.
+4. Inspect the returned flow run. Its parameters come from the source without
+   merging changed defaults. A repeated request for the same source returns
+   the same attempt, even if it has already finished. If that attempt fails,
+   use its own run ID as the source of the next recovery.
+
+Only use this on workflows designed for re-entry. Code outside durable steps
+will execute again. The server does not restore Python stacks or local variables.
+A resume request does not alter or cancel earlier attempts. The run's root ID
+links attempts across failures.

@@ -234,7 +234,7 @@ enum Commands {
         command: FlowCommands,
     },
 
-    /// List, inspect, and cancel flow runs.
+    /// List, inspect, cancel, and resume flow runs.
     Run {
         #[command(subcommand)]
         command: RunCommands,
@@ -338,6 +338,17 @@ enum RunCommands {
         #[command(flatten)]
         api: ApiOpts,
     },
+    /// Re-enter a failed or crashed deployment with its original parameters.
+    Resume {
+        /// Source flow run UUID.
+        id: String,
+        /// Confirm the source's durable execution identifier.
+        #[arg(long)]
+        execution_id: String,
+        #[command(flatten)]
+        api: ApiOpts,
+    },
+
     /// Request cancellation of a flow run.
     Cancel {
         id: String,
@@ -1316,6 +1327,23 @@ async fn run() -> Result<()> {
                         Method::GET,
                         &format!("/api/v1/flow-runs/{}", encode_path_segment(&id)),
                         None,
+                    )
+                    .await?;
+                print_output(&res, api.json);
+                Ok(())
+            }
+            RunCommands::Resume {
+                id,
+                execution_id,
+                api,
+            } => {
+                let body = json!({"execution_id":execution_id});
+                let res = api
+                    .client()
+                    .request_json(
+                        Method::POST,
+                        &format!("/api/v1/flow-runs/{}/resume", encode_path_segment(&id)),
+                        Some(&body),
                     )
                     .await?;
                 print_output(&res, api.json);
