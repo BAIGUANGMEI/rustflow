@@ -33,6 +33,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --workspace
       - run: cargo test --locked -p rustflow-worker --all-features
+      - name: Verify benchmark counts and delivery on clean SQLite databases
+        run: |
+          cargo build --locked -p rustflow-bench
+          python3 scripts/test_check_performance.py
+          python3 scripts/check_performance.py target/debug/rustflow-bench --output target/perf-smoke.json
       - name: Verify Docker worker output and cancellation against the local daemon
         run: |
           docker pull python:3.12-slim
