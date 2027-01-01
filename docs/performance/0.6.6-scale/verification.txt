@@ -1,0 +1,70 @@
+Ready rustflow
+Warm-up complete
+rustflow 1 1 20 6.31958
+rustflow 1 4 76 6.981151
+rustflow 1 16 240 6.104112
+rustflow 2 4 76 6.881561
+rustflow 2 16 240 6.203602
+rustflow 2 1 20 5.970399
+rustflow 3 16 240 6.086606
+rustflow 3 1 20 6.263647
+rustflow 3 4 76 6.987358
+rustflow verified completed runs and tasks including warm-up: 1010|5050
+
+Ready windmill
+Warm-up complete
+windmill 1 1 20 6.693527
+windmill 1 4 76 6.018459
+windmill 1 16 240 6.027652
+windmill 2 4 76 6.002476
+windmill 2 16 240 5.803403
+windmill 2 1 20 5.7883
+windmill 3 16 240 5.79706
+windmill 3 1 20 5.999036
+windmill 3 4 76 6.139426
+windmill verified completed runs and tasks including warm-up: 1010|5050
+
+Ready airflow
+Warm-up complete
+airflow 1 1 20 30.288839
+airflow 1 4 76 33.699227
+airflow 1 16 240 59.849075
+airflow 2 4 76 33.552086
+airflow 2 16 240 61.493034
+airflow 2 1 20 30.782707
+airflow 3 16 240 63.568421
+airflow 3 1 20 30.480061
+airflow 3 4 76 32.997908
+airflow verified completed runs and tasks including warm-up: 1010|5050
+
+Ready prefect
+Warm-up complete
+prefect 1 1 20 36.431874
+prefect 1 4 76 39.321983
+prefect 1 16 240 62.642129
+prefect 2 4 76 40.694262
+prefect 2 16 240 63.498324
+prefect 2 1 20 36.410244
+prefect 3 16 240 61.174486
+prefect 3 1 20 38.019253
+prefect 3 4 76 40.182659
+prefect verified completed runs and tasks including warm-up: 1010|5050
+
+Ready dagster
+Warm-up complete
+dagster 1 1 20 27.251466
+dagster 1 4 76 30.460655
+dagster 1 16 240 62.963953
+dagster 2 4 76 30.333091
+dagster 2 16 240 62.477034
+dagster 2 1 20 27.796524
+dagster 3 16 240 61.529451
+dagster 3 1 20 28.743261
+dagster 3 4 76 29.962855
+dagster verified completed runs and tasks including warm-up: 1010|5050
+
+Ready python
+Warm-up complete
+python 1 1 336 0.932134
+python 2 1 336 1.034776
+python 3 1 336 0.931119
