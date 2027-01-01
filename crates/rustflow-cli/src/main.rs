@@ -3,6 +3,7 @@
 mod archive;
 mod http_client;
 mod profiles;
+mod wait;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -220,6 +221,12 @@ enum Commands {
     Worker {
         #[command(subcommand)]
         command: WorkerCommands,
+    },
+
+    /// Inspect and respond to durable waits.
+    Wait {
+        #[command(subcommand)]
+        command: wait::Command,
     },
 
     /// Inspect the durable state of a logical execution.
@@ -1670,6 +1677,7 @@ async fn run() -> Result<()> {
                 Ok(())
             }
         },
+        Commands::Wait { command } => command.run().await,
         Commands::Checkpoint { command } => {
             let (api, path) = match command {
                 CheckpointCommands::List {

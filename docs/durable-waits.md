@@ -119,3 +119,24 @@ with durable steps and idempotency. Reuse compatible code and stable keys.
 A timeout or rejection also wakes the flow so its exception handler can run.
 Local functions can use the default polling mode without a deployment. For
 suspension, upgrade every API and background server as well as the worker SDK.
+
+## Operator commands
+
+Use the same profile or API environment variables as other CLI commands.
+Inspect the version and prompt before making a decision. Keep credentials
+out of command arguments. Avoid placing sensitive payloads in shell history.
+
+```sh
+rustflow wait list --kind approval --limit 20 --json
+rustflow wait get execution-42 review --json
+rustflow wait decide execution-42 review --version v1 --request-id decision-1 --decision approve --comment "Reviewed"
+rustflow wait signal execution-42 ready --version v1 --request-id event-1 --value '{"v":1}'
+```
+
+Use `--decision reject` for a negative decision. List shows pending records
+without prompts or outcomes. Filter by `approval`, `signal` or `timer`.
+Pass the last row's ID and key with `--after-execution ID --after-key KEY`
+for another page. The equivalent API is `GET /api/v1/waits` with optional
+`kind`, `limit` (1–200), `after_execution` and `after_key` query parameters.
+The result is a live view. Refresh from the first page to see new records
+sorted before the cursor.
