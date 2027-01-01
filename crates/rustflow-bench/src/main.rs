@@ -36,6 +36,7 @@ enum OutputFormat {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 enum Suite {
     All,
+    Scheduler,
     Grpc,
     Events,
     Claims,
@@ -61,6 +62,14 @@ struct Cli {
     /// Empty disposable PostgreSQL database. Defaults to temporary SQLite WAL.
     #[arg(long, env = "RUSTFLOW_BENCH_POSTGRES_URL", hide_env_values = true)]
     postgres_url: Option<String>,
+
+    /// Number of daily interval schedules in the scheduler or gRPC workload.
+    #[arg(long, default_value_t = 0)]
+    deployments: usize,
+
+    /// Nonmatching enabled reactive rules for the background gRPC workload.
+    #[arg(long, default_value_t = 0)]
+    rules: usize,
 
     /// Output format (`table`, `markdown`, or `json`).
     #[arg(long, value_enum, default_value_t = OutputFormat::Markdown)]
@@ -558,6 +567,129 @@ async fn bench_grpc_end_to_end(
     Ok(result)
 }
 
+async fn seed_schedules(
+    storage: &dyn StorageBackend,
+    n: usize,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    use rustflow_core::{Schedule, UpsertDeployment};
+    let flow = storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("bench", "scheduler"))
+        .await?;
+    let anchor = now_utc() + chrono::Duration::hours(12);
+    for i in 0..n {
+        storage
+            .deployments()
+            .upsert_deployment(UpsertDeployment {
+                schedule: Some(Schedule::Interval {
+                    seconds: 86400,
+                    anchor_time: Some(anchor),
+                }),
+                ..UpsertDeployment::new(flow.id, format!("idle-{i}"))
+            })
+            .await?;
+    }
+    Ok(anchor)
+}
+
+async fn scheduler_benchmark(
+    storage: Arc<dyn StorageBackend>,
+    n: usize,
+    ticks: usize,
+) -> Result<Vec<BenchResult>> {
+    use rustflow_core::{Schedule, UpsertDeployment};
+    use rustflow_services::{SchedulerConfig, SchedulerService};
+    if n == 0 || ticks > 8000 {
+        return Err(RustflowError::InvalidInput(
+            "scheduler needs --deployments >= 1 and at most 8000 ticks".into(),
+        ));
+    }
+    let anchor = seed_schedules(storage.as_ref(), n).await?;
+    let now = anchor - chrono::Duration::hours(11);
+    let service = SchedulerService::new(storage.clone(), SchedulerConfig::default());
+    let t = Instant::now();
+    let cold = service.tick(now).await?;
+    let cold_time = t.elapsed();
+    if cold.deployments_evaluated != n || cold.runs_created != 0 {
+        return Err(RustflowError::Internal(
+            "unexpected cold scheduler count".into(),
+        ));
+    }
+    let mut samples = Vec::with_capacity(ticks);
+    let start = Instant::now();
+    for i in 1..=ticks {
+        let t = Instant::now();
+        let pass = service
+            .tick(now + chrono::Duration::seconds(i as i64 * 4))
+            .await?;
+        samples.push(t.elapsed().as_secs_f64() * 1e3);
+        if pass.runs_created != 0 {
+            return Err(RustflowError::Internal("early schedule".into()));
+        }
+    }
+    let elapsed = start.elapsed();
+    // A change after a long idle period must be visible immediately, exactly once.
+    let after = now + chrono::Duration::seconds(ticks as i64 * 4 + 1);
+    let f = storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("bench", "sentinel"))
+        .await?;
+    storage
+        .deployments()
+        .upsert_deployment(UpsertDeployment {
+            schedule: Some(Schedule::Interval {
+                seconds: 86400,
+                anchor_time: Some(after + chrono::Duration::seconds(1)),
+            }),
+            ..UpsertDeployment::new(f.id, "sentinel")
+        })
+        .await?;
+    if service.tick(after).await?.runs_created != 1 || service.tick(after).await?.runs_created != 0
+    {
+        return Err(RustflowError::Internal(
+            "missed or duplicate sentinel run".into(),
+        ));
+    }
+    let backend = storage.backend_name();
+    Ok(vec![
+        summarize(
+            "scheduler_cold",
+            backend,
+            1,
+            1,
+            cold_time,
+            vec![cold_time.as_secs_f64() * 1e3],
+        ),
+        summarize("scheduler_idle", backend, ticks, 1, elapsed, samples),
+    ])
+}
+
+async fn seed_rules(storage: &dyn StorageBackend, n: usize) -> Result<()> {
+    use rustflow_core::{ActionSpec, TriggerSpec, UpsertAutomation};
+    for i in 0..n {
+        storage
+            .automations()
+            .upsert_automation(UpsertAutomation {
+                name: format!("rule-{i}"),
+                enabled: true,
+                trigger: TriggerSpec::Reactive {
+                    event_name_prefix: format!("bench.unrelated.{i}."),
+                    resource_kind: None,
+                    resource_id: None,
+                    threshold: 1,
+                    within_ms: 60000,
+                    group_by_resource: false,
+                },
+                actions: vec![ActionSpec::LogAlert {
+                    level: "info".into(),
+                    message: "unexpected match".into(),
+                }],
+            })
+            .await?;
+    }
+    Ok(())
+}
+
 async fn run_benchmarks(
     storage: Arc<dyn StorageBackend>,
     iterations: usize,
@@ -686,7 +818,27 @@ async fn run() -> Result<()> {
         s
     };
 
-    let results = run_benchmarks(storage, cli.iterations, cli.concurrency, cli.suite).await?;
+    let results = if cli.suite == Suite::Scheduler {
+        if cli.rules != 0 {
+            return Err(RustflowError::InvalidInput(
+                "--rules requires grpc or all".into(),
+            ));
+        }
+        scheduler_benchmark(storage, cli.deployments, cli.iterations).await?
+    } else {
+        if (cli.rules != 0 || cli.deployments != 0)
+            && !matches!(cli.suite, Suite::Grpc | Suite::All)
+        {
+            return Err(RustflowError::InvalidInput(
+                "background fixtures require grpc or all".into(),
+            ));
+        }
+        seed_rules(storage.as_ref(), cli.rules).await?;
+        if cli.deployments > 0 {
+            seed_schedules(storage.as_ref(), cli.deployments).await?;
+        }
+        run_benchmarks(storage, cli.iterations, cli.concurrency, cli.suite).await?
+    };
     print!("{}", render_results(&results, cli.format));
     Ok(())
 }
@@ -716,6 +868,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scheduler_checks_new_work_after_idle_ticks() {
+        let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        let results = scheduler_benchmark(storage, 8, 3).await.unwrap();
+        assert_eq!(results[1].ops, 3);
+    }
+
+    #[tokio::test]
     async fn run_all_benchmarks_smoke_sqlite_wal() {
         let dir = TempDir::new().expect("temp dir");
         let path = dir.path().join("bench_smoke.db");
@@ -724,6 +883,7 @@ mod tests {
                 .await
                 .expect("sqlite wal"),
         );
+        seed_rules(storage.as_ref(), 3).await.unwrap();
         let results = run_benchmarks(storage, 10, 2, Suite::All)
             .await
             .expect("benchmarks complete");
