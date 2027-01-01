@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
+use futures_util::StreamExt;
 use rustflow_core::{
     ApplyFlowRunState, CreateFlowRun, Deployment, DeploymentId, FlowRun, FlowRunId,
     MAX_SCHEDULE_WINDOW_SECS, MisfirePolicy, Result, RunState, SchedulerSettings, StateType,
@@ -139,6 +140,12 @@ fn next_check(dep: &Deployment, now: DateTime<Utc>, lookahead: Duration) -> Date
         }
     }
     check
+}
+
+// Leave room in the shared pool for the API, workers and event delivery.
+// SQLite exposes its one writer. Unknown repositories remain serial.
+fn evaluation_width(maximum: u32) -> usize {
+    (maximum / 2).clamp(1, 8) as usize
 }
 
 /// Background service evaluating active deployment schedules idempotently.
@@ -684,19 +691,30 @@ impl SchedulerService {
         };
         let mut pools_to_notify: HashSet<WorkPoolId> = HashSet::new();
 
-        for dep in &deployments {
-            match self
-                .tick_deployment(
-                    due.as_ref().is_none_or(|ids| ids.contains(&dep.id)),
-                    dep,
-                    now,
-                    until,
-                    &mut pools_to_notify,
-                )
-                .await
-            {
+        // Only distinct deployments overlap. Each future evaluates all of
+        // its own slots, collision decisions and catch-up pages in order.
+        let width = evaluation_width(
+            self.storage
+                .primary_pool_usage()
+                .map_or(1, |usage| usage.maximum),
+        );
+        let mut evaluated = futures_util::stream::iter(deployments)
+            .map(|dep| {
+                let has_due = due.as_ref().is_none_or(|ids| ids.contains(&dep.id));
+                async move {
+                    let mut pools = HashSet::new();
+                    let result = self
+                        .tick_deployment(has_due, &dep, now, until, &mut pools)
+                        .await;
+                    (dep, pools, result)
+                }
+            })
+            .buffer_unordered(width);
+        while let Some((dep, pools, result)) = evaluated.next().await {
+            pools_to_notify.extend(pools);
+            match result {
                 Ok(created) => {
-                    updates.push((dep.id, next_check(dep, now, self.config.lookahead)));
+                    updates.push((dep.id, next_check(&dep, now, self.config.lookahead)));
                     summary.runs_created += created;
                 }
                 Err(err) => {
@@ -765,6 +783,13 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn scheduling_budget_respects_small_pools_and_caps_parallelism() {
+        for (maximum, expected) in [(1, 1), (2, 1), (7, 3), (16, 8), (200, 8)] {
+            assert_eq!(evaluation_width(maximum), expected);
+        }
+    }
 
     #[tokio::test]
     async fn two_cursors_wake_for_edits_manual_work_and_clock_rollback() {

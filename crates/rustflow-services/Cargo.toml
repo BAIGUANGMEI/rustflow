@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+futures-util.workspace = true
 rustflow-core.workspace = true
 rustflow-schedule.workspace = true
 rustflow-storage.workspace = true

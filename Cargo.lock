@@ -2865,6 +2865,7 @@ version = "0.5.5"
 dependencies = [
  "chrono",
  "criterion",
+ "futures-util",
  "rustflow-core",
  "rustflow-schedule",
  "rustflow-storage",
