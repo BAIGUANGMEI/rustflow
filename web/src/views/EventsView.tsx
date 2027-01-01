@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Pause, Play, Search, Trash2, Webhook } from 'lucide-react';
+import { DeliveryPanel } from './DeliveryPanel';
 import { api } from '../lib/api';
 import { formatClock, formatIsoWithOffset } from '../lib/format';
 import { useI18n } from '../i18n';
@@ -22,7 +23,10 @@ export function EventsView() {
     resolvedTimeZone,
   } = useWorkbench();
 
-  const [mode, setMode] = useState<'live' | 'history'>('live');
+  const { data: session } = useQuery({ queryKey: ['whoami'], queryFn: api.whoami });
+  const canReview = session?.principal?.role === 'admin' && session.principal.workspace === '*';
+  const [chosen, setMode] = useState<'live' | 'history' | 'delivery'>('live');
+  const mode = chosen === 'delivery' && !canReview ? 'live' : chosen;
   const [prefix, setPrefix] = useState('');
   const [kind, setKind] = useState('');
   const [appliedHistory, setAppliedHistory] = useState({ prefix: '', kind: '' });
@@ -58,7 +62,7 @@ export function EventsView() {
       )}
       <div className="rf-card flex flex-wrap items-center justify-between gap-2.5 p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <SegmentedControl
+          <SegmentedControl<'live' | 'history' | 'delivery'>
             size="xs"
             ariaLabel="Event stream mode"
             value={mode}
@@ -66,9 +70,11 @@ export function EventsView() {
             options={[
               { value: 'live', label: t('label.liveSse') },
               { value: 'history', label: t('label.history') },
+              ...(canReview ? [{ value: 'delivery' as const, label: t('delivery.title') }] : []),
             ]}
           />
 
+          {mode !== 'delivery' && <>
           <input
             className="rf-input h-[32px] w-52 py-0 font-mono-code text-[11.5px]"
             value={prefix}
@@ -81,6 +87,7 @@ export function EventsView() {
             onChange={(e) => setKind(e.target.value)}
             placeholder={t('events.kindPlaceholder')}
           />
+          </>}
           {mode === 'history' && (
             <button
               type="button"
@@ -126,6 +133,7 @@ export function EventsView() {
         </div>
       </div>
 
+      {mode === 'delivery' ? <DeliveryPanel /> : (
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div className="rf-card overflow-hidden xl:col-span-7">
           <div className="max-h-[62vh] divide-y divide-[var(--border-subtle)] overflow-y-auto">
@@ -195,7 +203,7 @@ export function EventsView() {
             </>
           )}
         </div>
-      </div>
+      </div>)}
     </div>
   );
 }

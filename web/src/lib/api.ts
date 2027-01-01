@@ -244,7 +244,28 @@ export interface UpsertDeploymentPayload {
   paused: boolean;
 }
 
+export type DeliveryKind = 'publish' | 'evaluate' | 'action';
+export interface DeadLetter {
+  kind: DeliveryKind;
+  seq: number;
+  job_id: string;
+  replays: number;
+  attempts: number;
+  created_ms: number;
+  last_error: string | null;
+}
+export interface DeliveryStatus {
+  queues: Record<DeliveryKind, { pending: number; dead: number; oldest_age_ms: number }>;
+  dead_letters: DeadLetter[];
+}
+
 export const api = {
+  deliveries: (after: number) =>
+    apiRequest<DeliveryStatus>('/api/v1/deliveries?limit=25&after=' + after),
+  replayDelivery: ({ kind, job_id, replays }: DeadLetter, reason: string) =>
+    apiRequest<{ queued: boolean }>('/api/v1/deliveries/replay', {
+      method: 'POST', body: { kind, job_id, replays, reason },
+    }),
   stats: () => apiRequest<StatsResponse>('/api/v1/stats'),
   overview: () => apiRequest<Overview>('/api/v1/overview'),
 

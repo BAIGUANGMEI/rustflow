@@ -14,6 +14,7 @@ import { Layout } from '../components/Layout';
 import { formatIsoShort } from '../lib/format';
 import { TIMEZONE_STORAGE_KEY } from '../lib/timezone';
 import { api } from '../lib/api';
+import { DeliveryPanel } from '../views/DeliveryPanel';
 import { OverviewView } from '../views/OverviewView';
 import { FlowRunsView } from '../views/FlowRunsView';
 import { DeploymentsView } from '../views/DeploymentsView';
@@ -1973,5 +1974,31 @@ describe('WebUI interactive components', () => {
     await waitFor(() => expect(screen.getByTestId('sse-status')).toHaveTextContent('error'));
     expect(screen.getByTestId('auth-open')).toHaveTextContent('false');
     fetchSpy.mockRestore();
+  });
+});
+
+describe('Delivery recovery', () => {
+  it('requires a review reason and submits only the selected generation', async () => {
+    const depth = { pending: 0, dead: 0, oldest_age_ms: 0 };
+    const spy = mockJsonFetch({
+      '/api/v1/deliveries/replay': { queued: true },
+      '/api/v1/deliveries?': {
+        queues: { publish: depth, evaluate: depth, action: { ...depth, dead: 1 } },
+        dead_letters: [{ kind: 'action', job_id: 'job-1', seq: 3, replays: 2,
+          attempts: 8, created_ms: 1730000000000, last_error: 'target unavailable' }],
+      },
+    });
+    withProviders(<DeliveryPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+    const retry = screen.getByRole('button', { name: 'Requeue job' });
+    expect(retry).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Reason for replay'), { target: { value: '  checked target  ' } });
+    fireEvent.click(retry);
+    await screen.findByText('Job queued. Check its downstream result.');
+    const requests = spy.mock.calls.filter(([url]) => String(url).endsWith('/deliveries/replay'));
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(String(requests[0][1]?.body))).toEqual({
+      kind: 'action', job_id: 'job-1', replays: 2, reason: 'checked target',
+    });
   });
 });
