@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.7.3] — 2027-01-01
+
+### Asynchronous recovery
+- Use DurableExecution.run_async for concurrent async steps. Cancellation waits for outstanding checkpoint writes to settle. Interrupted calls retain a pending intent for explicit reconciliation.
+
 ## [0.7.2] — 2027-01-01
 
 ### Recoverable Python steps
