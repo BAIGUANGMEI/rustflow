@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.6.3] — 2027-01-01
+
+### Request observability
+- Connect observability.otlp_endpoint to a batched OTLP/gRPC exporter. Inbound HTTP and gRPC spans inherit W3C trace context and record route templates instead of raw URLs.
+- Expose cumulative HTTP and gRPC response-time histograms. Times stop at response headers, including for long-lived streams.
+
 ## [0.6.2] — 2027-01-01
 
 ### Scheduler coordination
