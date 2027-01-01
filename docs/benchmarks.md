@@ -1,5 +1,16 @@
 # Benchmarks
 
+## v0.5.1 incremental scheduling
+
+Using the v0.5.0 commands on the same host, the PostgreSQL 17 cold pass at
+1,000 schedules took 11.60 ms. The median of 12 idle ticks fell from
+1099.76 ms to 2.14 ms. SQLite took 14.17 ms cold and 0.055 ms median idle.
+With `--deployments 10000 --iterations 100`, PostgreSQL took 56.36 ms cold,
+then 2.05 ms median, 2.43 ms p95 and 3.05 ms p99. The sentinel passed.
+Most idle polls now read only the change revision and due deployment IDs.
+These figures do not describe simultaneous firing. The gRPC comparison was
+70.3 flows/s versus 71.6 on v0.5.0, with no meaningful gain there.
+
 ## v0.5.0 baseline
 
 Use a fresh empty database for **each** PostgreSQL invocation. Set
