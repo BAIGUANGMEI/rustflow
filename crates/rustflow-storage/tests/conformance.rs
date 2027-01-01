@@ -1885,6 +1885,46 @@ async fn conformance_deployments_and_workers_lifecycle(backend: Arc<dyn StorageB
     assert!(!active_ids.contains(&paused_dep.id));
     assert!(!active_ids.contains(&unscheduled_dep.id));
 
+    let repo = backend.deployments();
+    let before = repo.scheduler_revision().await.unwrap().unwrap();
+    assert!(
+        repo.scheduler_candidates(before, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let requested = repo
+        .scheduler_candidates(
+            before,
+            &[dep1.id, dep1.id, paused_dep.id, unscheduled_dep.id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(requested.len(), 1);
+    assert_eq!(requested[0].id, dep1.id);
+    let edited = repo
+        .upsert_deployment(UpsertDeployment {
+            schedule: Some(Schedule::Interval {
+                seconds: 120,
+                anchor_time: None,
+            }),
+            ..UpsertDeployment::new(flow.id, "delta")
+        })
+        .await
+        .unwrap();
+    let after = repo.scheduler_revision().await.unwrap().unwrap();
+    assert!(after > before);
+    let changed = repo.scheduler_candidates(before, &[]).await.unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].id, edited.id);
+    assert!(repo.delete_deployment(edited.id).await.unwrap());
+    assert!(
+        repo.scheduler_candidates(before, &[edited.id])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
     // Worker registration, heartbeat, and stale offline marking.
     let t0 = now_utc();
     let w_stale = backend

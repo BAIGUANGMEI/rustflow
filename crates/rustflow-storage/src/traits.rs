@@ -559,6 +559,27 @@ pub trait DeploymentRepo: Send + Sync {
     /// Lists unpaused deployments that define a schedule.
     async fn list_active_scheduled_deployments(&self) -> Result<Vec<Deployment>>;
 
+    /// Read before fetching deployments. Concurrent changes may be evaluated
+    /// twice but a scheduler cannot advance past an uncommitted edit.
+    async fn scheduler_revision(&self) -> Result<Option<i64>> {
+        Ok(None)
+    }
+
+    /// Fetch active changes and timer wakeups in the original evaluation order.
+    async fn scheduler_candidates(
+        &self,
+        _since: i64,
+        _wake: &[DeploymentId],
+    ) -> Result<Vec<Deployment>> {
+        self.list_active_scheduled_deployments().await
+    }
+
+    /// Include manual schedules and rescheduled work even on idle deployments.
+    /// None keeps the per-deployment fallback for custom repositories.
+    async fn due_deployments(&self, _now: DateTime<Utc>) -> Result<Option<HashSet<DeploymentId>>> {
+        Ok(None)
+    }
+
     /// Deletes a deployment by ID. Returns `true` if a row was deleted.
     async fn delete_deployment(&self, id: DeploymentId) -> Result<bool>;
 }

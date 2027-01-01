@@ -237,6 +237,41 @@ impl DeploymentRepo for PostgresStorage {
         rows.iter().map(row_to_deployment).collect()
     }
 
+    async fn scheduler_revision(&self) -> Result<Option<i64>> {
+        sqlx::query_scalar("SELECT revision FROM scheduler_clock WHERE id=1")
+            .fetch_one(self.pool())
+            .await
+            .map(Some)
+            .map_err(map_pg_err)
+    }
+
+    async fn scheduler_candidates(
+        &self,
+        since: i64,
+        wake: &[DeploymentId],
+    ) -> Result<Vec<Deployment>> {
+        let sql=format!("SELECT {DEPLOYMENT_COLUMNS} FROM deployments WHERE paused = FALSE AND (schedule IS NOT NULL OR jsonb_array_length(schedules) > 0)
+            AND id IN (SELECT deployment_id FROM scheduler_changes WHERE revision > $1 UNION ALL SELECT unnest($2::uuid[]))
+            ORDER BY created_at ASC, id ASC");
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(since)
+            .bind(wake.iter().map(|id| id.into_uuid()).collect::<Vec<_>>())
+            .fetch_all(self.pool())
+            .await
+            .map_err(map_pg_err)?;
+        rows.iter().map(row_to_deployment).collect()
+    }
+
+    async fn due_deployments(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<std::collections::HashSet<DeploymentId>>> {
+        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT DISTINCT deployment_id FROM flow_runs
+           WHERE state_type='scheduled' AND deployment_id IS NOT NULL AND (scheduled_start_time IS NULL OR scheduled_start_time <= $1)")
+            .bind(now).fetch_all(self.pool()).await.map_err(map_pg_err)?;
+        Ok(Some(ids.into_iter().map(DeploymentId::from_uuid).collect()))
+    }
+
     async fn delete_deployment(&self, id: DeploymentId) -> Result<bool> {
         let res = sqlx::query("DELETE FROM deployments WHERE id = $1")
             .bind(id.into_uuid())

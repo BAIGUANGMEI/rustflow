@@ -259,6 +259,51 @@ impl DeploymentRepo for SqliteStorage {
         rows.iter().map(row_to_deployment).collect()
     }
 
+    async fn scheduler_revision(&self) -> Result<Option<i64>> {
+        sqlx::query_scalar("SELECT revision FROM scheduler_clock WHERE id=1")
+            .fetch_one(self.read_pool())
+            .await
+            .map(Some)
+            .map_err(map_sqlx_err)
+    }
+
+    async fn scheduler_candidates(
+        &self,
+        since: i64,
+        wake: &[DeploymentId],
+    ) -> Result<Vec<Deployment>> {
+        let sql=format!("SELECT {DEPLOYMENT_COLUMNS} FROM deployments WHERE paused = 0 AND (schedule_json IS NOT NULL OR schedules_json != '[]')
+            AND id IN (SELECT deployment_id FROM scheduler_changes WHERE revision > ?1 UNION ALL SELECT value FROM json_each(?2))
+            ORDER BY created_at ASC, id ASC");
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(since)
+            .bind(encode_json(&serde_json::json!(
+                wake.iter()
+                    .map(|id| encode_uuid(id.into_uuid()))
+                    .collect::<Vec<_>>()
+            ))?)
+            .fetch_all(self.read_pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        rows.iter().map(row_to_deployment).collect()
+    }
+
+    async fn due_deployments(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<std::collections::HashSet<DeploymentId>>> {
+        let ids:Vec<String>=sqlx::query_scalar("SELECT DISTINCT deployment_id FROM flow_runs
+           WHERE state_type='scheduled' AND deployment_id IS NOT NULL AND (scheduled_start_time IS NULL OR scheduled_start_time <= ?1)")
+            .bind(encode_ts(now)).fetch_all(self.read_pool()).await.map_err(map_sqlx_err)?;
+        Ok(Some(
+            ids.into_iter()
+                .map(|raw| {
+                    decode_uuid(&raw, "flow_runs.deployment_id").map(DeploymentId::from_uuid)
+                })
+                .collect::<Result<_>>()?,
+        ))
+    }
+
     async fn delete_deployment(&self, id: DeploymentId) -> Result<bool> {
         let res = sqlx::query("DELETE FROM deployments WHERE id = ?1")
             .bind(encode_uuid(id.into_uuid()))
