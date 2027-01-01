@@ -48,7 +48,11 @@ log_level = "info"
 log_format = "pretty" # "pretty" | "json"
 ```
 
-## 2. Production Cluster Mode (PostgreSQL 17 + Redis / NATS)
+## 2. Deploy a cluster {#cluster}
+
+Start with PostgreSQL and a shared Redis Streams or NATS JetStream broker. For Kubernetes, the [Helm chart](https://github.com/BAIGUANGMEI/rustflow/tree/main/deploy/helm/rustflow) deploys a server and an optional worker.
+
+To split scheduling across replicas, set `RUSTFLOW_SCHEDULER__SHARDING=true` on every scheduler connected to the same PostgreSQL database. Keep their timing settings identical. Sharding is off by default.
 
 Switch backends without recompiling binaries:
 
@@ -68,7 +72,7 @@ export RUSTFLOW_OBSERVABILITY__LOG_FORMAT=json
 rustflow server start
 ```
 
-For NATS JetStream, compile with `--features rustflow-messaging/nats`:
+Release binaries include NATS support. For source builds, enable `--features rustflow-messaging/nats`.
 
 ```toml
 [messaging]

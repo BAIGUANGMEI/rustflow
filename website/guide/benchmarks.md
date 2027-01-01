@@ -1,6 +1,13 @@
 # Benchmarks
 
-All numbers below were measured directly in `--release` mode on the same host (`Microsoft Windows 10.0.26100`, 14 logical CPUs, `rustc 1.96.0`, Python `3.12.12`).
+## v0.6.6 verification
+
+- On a local debug build, querying the latest 50 runs from **one million PostgreSQL records** took 16.29 ms at p50 and 30.68 ms at p95. [Test setup and storage costs](https://github.com/BAIGUANGMEI/rustflow/blob/main/docs/benchmarks.md)
+- The Webhook smoke test passed. The **72-hour test stopped early** after about 2 hours and 12 minutes. At that point, 794 distinct keys had produced 794 completed runs. [Test scope and recovery drills](https://github.com/BAIGUANGMEI/rustflow/blob/main/docs/soak.md)
+
+## Earlier benchmarks
+
+The following comparison uses rustflow **v0.1.0**. These release builds ran on Windows 10.0.26100 with 14 logical CPUs, Rust 1.96.0 and Python 3.12.12.
 
 <BenchmarkShowcase />
 

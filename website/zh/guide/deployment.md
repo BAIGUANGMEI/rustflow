@@ -48,7 +48,11 @@ log_level = "info"
 log_format = "pretty" # "pretty" | "json"
 ```
 
-## 2. 生产集群模式（PostgreSQL 17 + Redis / NATS）
+## 2. 部署到集群 {#cluster}
+
+使用 PostgreSQL 存储数据，各实例共用 Redis Streams 或 NATS JetStream。部署到 Kubernetes 时，可用 [Helm Chart](https://github.com/BAIGUANGMEI/rustflow/tree/main/deploy/helm/rustflow) 安装服务端并按需启用 Worker。
+
+多个副本分担调度时，在连接同一个 PostgreSQL 数据库的所有调度副本上设置 `RUSTFLOW_SCHEDULER__SHARDING=true`，并保持时间参数一致。调度分片默认关闭。
 
 无需重新编译即可切换后端：
 
@@ -68,7 +72,7 @@ export RUSTFLOW_OBSERVABILITY__LOG_FORMAT=json
 rustflow server start
 ```
 
-如使用 NATS JetStream，请以 `--features rustflow-messaging/nats` 编译并配置：
+发行版已内置 NATS 支持。从源码构建时可用 `--features rustflow-messaging/nats` 启用。
 
 ```toml
 [messaging]

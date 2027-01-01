@@ -1,6 +1,7 @@
 /* rustflow Brand Theme — Aligned with the Embedded Orchestration Workbench */
 
 :root {
+  --vp-nav-logo-height: 28px;
   --vp-c-brand-1: #ea580c;
   --vp-c-brand-2: #f97316;
   --vp-c-brand-3: #c2410c;
@@ -252,4 +253,19 @@
 /* Subtle top nav blur matching workbench */
 .VPNavBar {
   backdrop-filter: blur(12px);
+}
+
+.rf-home {
+  --vp-layout-max-width: 1200px;
+  --vp-c-gutter: var(--rf-border-subtle);
+}
+
+.VPNavBarTitle .title {
+  font-size: 20px;
+  font-weight: 680;
+  letter-spacing: -0.035em;
+}
+
+.rf-home .VPFooter {
+  padding: 24px;
 }

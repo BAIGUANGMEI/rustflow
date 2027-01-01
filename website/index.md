@@ -1,7 +1,13 @@
 ---
 layout: page
-title: rustflow — Dynamic Workflow Orchestration Engine in Rust
-description: High-performance dynamic workflow orchestration engine with single-binary SQLite out-of-the-box and PostgreSQL + Redis/NATS production clusters.
+pageClass: rf-home
+title: Workflow orchestration for Python and Rust
+description: Write workflows in Python or Rust. Start a local scheduler and dashboard with one binary, or run workers on a cluster.
+outline: false
 ---
 
-<HomeLanding />
+<HomeLanding>
+
+<!--@include: ./.vitepress/theme/examples.md-->
+
+</HomeLanding>

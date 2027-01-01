@@ -901,22 +901,11 @@ onUnmounted(() => {
     <!-- Intro Banner -->
     <header class="demo-hero rf-card">
       <div class="demo-hero-copy">
-        <div class="demo-badges">
-          <span class="rf-badge rf-badge-brand">{{ isZh ? '纯浏览器交互沙盒 · M0–M7' : 'In-Browser Sandbox · M0–M7' }}</span>
-          <span class="rf-badge rf-badge-ok">{{ isZh ? '零后端 · 实时执行' : 'Zero Backend · Live Engine' }}</span>
-        </div>
-        <h1>{{ isZh ? 'rustflow 在线交互 Demo' : 'rustflow Interactive Demo' }}</h1>
+        <h1>{{ isZh ? '工作流演示' : 'Workflow demo' }}</h1>
         <p>
-          <template v-if="isZh">
-            完整覆盖 <code>RulePipeline</code>（5 条纯规则）、M6 <code>slot_decay_per_second</code> 衰减与 JSON Schema 校验，以及最新
-            <strong>M7</strong> 的 <strong>Task DAG 拓扑图</strong>、<strong>Artifacts 产出物</strong>、<strong>强类型加密 Blocks</strong> 和
-            <strong>RBAC / Workspaces / 审计日志</strong>。
-          </template>
-          <template v-else>
-            Covers <code>RulePipeline</code> (all 5 rules), M6 <code>slot_decay_per_second</code> decay &amp; JSON Schema validation, plus the latest
-            <strong>M7</strong> additions: <strong>Task DAG topology</strong>, <strong>Artifacts</strong>,
-            <strong>typed encrypted Blocks</strong>, and <strong>RBAC / Workspaces / Audit Logs</strong>.
-          </template>
+          {{ isZh
+            ? '选择场景，运行工作流，观察任务状态变化。所有操作都在浏览器中模拟。'
+            : 'Pick a scenario and run a flow to see how task states change. Everything is simulated in your browser.' }}
         </p>
       </div>
       <div class="demo-hero-actions">
@@ -924,7 +913,7 @@ onUnmounted(() => {
           {{ isZh ? '重置沙盒' : 'Reset Sandbox' }}
         </button>
         <a :href="withBase(`${prefix}/guide/quickstart`)" class="rf-btn rf-btn-primary">
-          {{ isZh ? '本地运行原生 Rust 二进制 →' : 'Run Native Binary Locally →' }}
+          {{ isZh ? '本地运行' : 'Run locally' }}
         </a>
       </div>
     </header>
@@ -964,19 +953,19 @@ onUnmounted(() => {
     <!-- Primary Tabs -->
     <nav class="demo-tabs" role="tablist">
       <button type="button" role="tab" :aria-selected="activeTab === 'simulator'" class="demo-tab" :class="{ active: activeTab === 'simulator' }" @click="activeTab = 'simulator'">
-        {{ isZh ? '1. 模拟器与甘特 / DAG' : '1. Simulator & Gantt / DAG' }}
+        {{ isZh ? '工作流' : 'Simulator' }}
       </button>
       <button type="button" role="tab" :aria-selected="activeTab === 'automations'" class="demo-tab" :class="{ active: activeTab === 'automations' }" @click="activeTab = 'automations'">
-        {{ isZh ? '2. 自动化与 Webhook' : '2. Automations & Webhooks' }}
+        {{ isZh ? '自动化与 Webhook' : 'Automations & webhooks' }}
       </button>
       <button type="button" role="tab" :aria-selected="activeTab === 'events'" class="demo-tab" :class="{ active: activeTab === 'events' }" @click="activeTab = 'events'">
-        {{ isZh ? '3. 事件流与 /metrics' : '3. Events & /metrics' }}
+        {{ isZh ? '事件与指标' : 'Events & metrics' }}
       </button>
       <button type="button" role="tab" :aria-selected="activeTab === 'api'" class="demo-tab" :class="{ active: activeTab === 'api' }" @click="activeTab = 'api'">
-        {{ isZh ? '4. REST API 调试器' : '4. REST API Explorer' }}
+        REST API
       </button>
       <button type="button" role="tab" :aria-selected="activeTab === 'governance'" class="demo-tab" :class="{ active: activeTab === 'governance' }" @click="activeTab = 'governance'">
-        {{ isZh ? '5. Blocks、RBAC 与审计 (M7)' : '5. Blocks, RBAC & Audit (M7)' }}
+        {{ isZh ? 'Blocks、权限与审计' : 'Blocks, access & audit' }}
       </button>
     </nav>
 
@@ -1098,7 +1087,7 @@ onUnmounted(() => {
             <h4>
               {{ taskViewMode === 'gantt'
                 ? (isZh ? '任务甘特执行时间线' : 'Task Gantt Execution Timeline')
-                : (isZh ? '任务 DAG 拓扑图 (M7)' : 'Task DAG Topology (M7)') }}
+                : (isZh ? '任务依赖图' : 'Task dependencies') }}
             </h4>
             <div class="view-toggle">
               <button type="button" class="rf-btn rf-btn-sm" :class="{ 'rf-btn-primary': taskViewMode === 'gantt' }" @click="taskViewMode = 'gantt'">
@@ -1514,7 +1503,7 @@ onUnmounted(() => {
       <!-- Left: Typed Encrypted Blocks -->
       <div class="auto-card rf-card">
         <div class="panel-head">
-          <h3>{{ isZh ? '强类型加密 Blocks (M7)' : 'Typed Encrypted Blocks (M7)' }}</h3>
+          <h3>{{ isZh ? '加密 Blocks' : 'Encrypted blocks' }}</h3>
           <span class="rf-badge rf-badge-brand">{{ cp.blockTypes.length }} built-in types</span>
         </div>
         <p class="muted-copy">
@@ -1698,7 +1687,6 @@ onUnmounted(() => {
 }
 
 .demo-hero-copy { max-width: 720px; }
-.demo-badges { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .demo-hero h1 { margin: 0 0 8px; font-size: clamp(24px, 3vw, 34px); font-weight: 800; letter-spacing: -0.025em; }
 .demo-hero p { margin: 0; font-size: 14px; color: var(--rf-text-2); line-height: 1.6; }
 .demo-hero-actions { display: flex; gap: 10px; flex-wrap: wrap; }

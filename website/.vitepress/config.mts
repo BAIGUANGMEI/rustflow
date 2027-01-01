@@ -1,31 +1,33 @@
-import { defineConfig } from 'vitepress'
+import { defineConfigWithTheme, type DefaultTheme } from 'vitepress'
+import { version } from '../../web/package.json'
 
 const rawBase = process.env.VITEPRESS_BASE || '/rustflow/'
 const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
 
-export default defineConfig({
+export default defineConfigWithTheme<DefaultTheme.Config & { version?: string }>({
   base,
   appearance: 'dark',
   cleanUrls: true,
   lastUpdated: false,
   title: 'rustflow',
-  description: 'High-performance dynamic workflow orchestration engine built in Rust',
+  description: 'Open-source workflow orchestration for Python and Rust.',
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
     ['meta', { name: 'theme-color', content: '#f97316' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:title', content: 'rustflow — Dynamic Workflow Orchestration Engine in Rust' }],
+    ['meta', { property: 'og:title', content: 'rustflow — Workflows in Python and Rust' }],
     [
       'meta',
       {
         property: 'og:description',
         content:
-          'Single-binary SQLite out-of-the-box and PostgreSQL + Redis/NATS production clusters, with a PyO3 Python SDK and sub-microsecond RulePipeline.',
+          'Run the scheduler, API and dashboard in one binary. Start with SQLite or deploy workers with PostgreSQL.',
       },
     ],
     ['meta', { property: 'og:image', content: `${base}assets/webui-dashboard.png` }],
   ],
   themeConfig: {
+    version,
     logo: '/logo.svg',
     siteTitle: 'rustflow',
     search: {
@@ -61,13 +63,13 @@ export default defineConfig({
       label: 'English',
       lang: 'en-US',
       title: 'rustflow',
-      description: 'High-performance dynamic workflow orchestration engine built in Rust',
+      description: 'Open-source workflow orchestration for Python and Rust.',
       themeConfig: {
         nav: [
           { text: 'Guide', link: '/guide/getting-started', activeMatch: '^/guide/(?!benchmarks)' },
           { text: 'API', link: '/api/reference', activeMatch: '^/api/' },
           { text: 'Benchmarks', link: '/guide/benchmarks' },
-          { text: 'Interactive Demo', link: '/demo' },
+          { text: 'Demo', link: '/demo' },
           { text: 'Changelog', link: '/changelog' },
         ],
         sidebar: {
@@ -110,7 +112,7 @@ export default defineConfig({
           text: 'Edit this page on GitHub',
         },
         footer: {
-          message: 'Released under the Apache-2.0 OR MIT License.',
+          message: 'Open source under Apache-2.0 or MIT.',
           copyright: 'Copyright © 2026 rustflow contributors',
         },
       },
@@ -120,13 +122,13 @@ export default defineConfig({
       lang: 'zh-CN',
       link: '/zh/',
       title: 'rustflow',
-      description: '用 Rust 构建的高性能动态工作流编排引擎',
+      description: '面向 Python 和 Rust 的开源工作流编排引擎。',
       themeConfig: {
         nav: [
-          { text: '使用指南', link: '/zh/guide/getting-started', activeMatch: '^/zh/guide/(?!benchmarks)' },
-          { text: 'API 文档', link: '/zh/api/reference', activeMatch: '^/zh/api/' },
+          { text: '指南', link: '/zh/guide/getting-started', activeMatch: '^/zh/guide/(?!benchmarks)' },
+          { text: 'API', link: '/zh/api/reference', activeMatch: '^/zh/api/' },
           { text: '性能基准', link: '/zh/guide/benchmarks' },
-          { text: '在线交互 Demo', link: '/zh/demo' },
+          { text: '演示', link: '/zh/demo' },
           { text: '更新日志', link: '/zh/changelog' },
         ],
         sidebar: {
@@ -181,7 +183,7 @@ export default defineConfig({
           text: '在 GitHub 上编辑此页',
         },
         footer: {
-          message: '基于 Apache-2.0 OR MIT 双协议开源。',
+          message: '采用 Apache-2.0 或 MIT 许可。',
           copyright: 'Copyright © 2026 rustflow contributors',
         },
       },

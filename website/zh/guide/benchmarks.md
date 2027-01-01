@@ -1,6 +1,13 @@
 # 性能基准报告
 
-以下所有数据均来自同一台机器上的 `--release` 实测（`Microsoft Windows 10.0.26100`，14 逻辑核，`rustc 1.96.0`，Python `3.12.12`）。
+## v0.6.6 验证结果
+
+- 在本机使用调试构建，从 PostgreSQL 的 **100 万条运行记录**中查询最新 50 条，耗时中位数为 16.29 毫秒，P95 为 30.68 毫秒。[测试环境与存储开销](https://github.com/BAIGUANGMEI/rustflow/blob/main/docs/benchmarks.md)
+- Webhook 短时测试通过。计划运行 **72 小时的测试提前停止**，实际运行约 2 小时 12 分钟，当时 794 个不同业务键对应 794 次已完成运行。[测试范围与故障演练](https://github.com/BAIGUANGMEI/rustflow/blob/main/docs/soak.md)
+
+## 历史基准
+
+下方编排器对比使用 rustflow **v0.1.0**。各项测试使用发布构建，环境为 Windows 10.0.26100、14 个逻辑核、Rust 1.96.0 和 Python 3.12.12。
 
 <BenchmarkShowcase />
 

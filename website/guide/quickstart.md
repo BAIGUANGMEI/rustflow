@@ -1,19 +1,12 @@
 # Quickstart
 
-## Prerequisites
+## 1. Install rustflow
 
-- **Pre-built binaries (`v0.6.6`, recommended)**: Zero runtime dependencies. Release archives bundle the embedded Web UI, SQLite/PostgreSQL, Redis/NATS, and Process/Docker/Kubernetes drivers.
-- **Python SDK (optional)**: Python `>= 3.11` for pre-built `abi3-py311` wheels (no Rust toolchain required).
-- **Building from source (only if compiling yourself)**: Rust `>= 1.95` (Edition 2024; `protoc-bin-vendored` handles Protobuf code generation).
-- **Production cluster / container drivers (optional)**: Docker Desktop or Docker Engine.
+Choose your platform to download and verify v0.6.6 from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.6.6). The binary includes SQLite and the dashboard. You can skip installing Rust.
 
-## 1. Install & Run Single-Binary Local Mode (SQLite WAL)
+::: code-group
 
-Download the archive for your platform from [GitHub Releases (`v0.6.6`)](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.6.6):
-
-**Linux (`x86_64`)**
-
-```bash
+```bash [Linux x64]
 VERSION=v0.6.6
 TARGET=x86_64-unknown-linux-gnu
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
@@ -23,22 +16,17 @@ tar -xzf "rustflow-${VERSION}-${TARGET}.tar.gz"
 sudo install -m 0755 rustflow /usr/local/bin/rustflow
 ```
 
-**macOS (`aarch64` / Apple Silicon)**
-
-```bash
+```bash [macOS arm64]
 VERSION=v0.6.6
 TARGET=aarch64-apple-darwin
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
 shasum -a 256 -c "rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
 tar -xzf "rustflow-${VERSION}-${TARGET}.tar.gz"
-# If Gatekeeper flags the unsigned binary: xattr -d com.apple.quarantine ./rustflow
 sudo install -m 0755 rustflow /usr/local/bin/rustflow
 ```
 
-**Windows (`x64` / PowerShell)**
-
-```powershell
+```powershell [Windows x64]
 $Version = "v0.6.6"
 $Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
@@ -47,17 +35,35 @@ $Expected = (Get-Content "$Zip.sha256").Split(" ")[0].ToLower()
 $Actual = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
 if ($Expected -ne $Actual) { throw "SHA256 mismatch: $Actual != $Expected" }
 Expand-Archive -Path $Zip -DestinationPath "$HOME\.local\bin" -Force
-# Add $HOME\.local\bin to PATH, then verify with: rustflow version
+$env:Path = "$HOME\.local\bin;$env:Path"
 ```
 
-Start the local control plane:
+:::
+
+Start the server in a writable directory. It initializes the SQLite database automatically.
 
 ```bash
-rustflow version
+rustflow server start
+```
+
+Open the [local dashboard](http://127.0.0.1:4200/). Leave the server running and continue in another terminal.
+
+::: details Configuration and local endpoints
+
+```bash
 rustflow init-config --output rustflow.toml
 rustflow db migrate --config rustflow.toml
 rustflow server start --config rustflow.toml
 ```
+
+- Web UI Workbench: `http://127.0.0.1:4200/`
+- Interactive OpenAPI 3.1 Explorer: `http://127.0.0.1:4200/docs`
+- OpenAPI 3.1.0 Spec: `http://127.0.0.1:4200/openapi.json`
+- Prometheus metrics: `http://127.0.0.1:4200/metrics`
+- SSE event & log streams: `/api/v1/events/stream`, `/api/v1/logs/stream`
+- Health checks: `/healthz`, `/readyz`
+
+:::
 
 ::: details Or build from source (Rust 1.95+)
 ```bash
@@ -67,25 +73,26 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 ```
 :::
 
-Endpoints exposed on the single port (`http://127.0.0.1:4200`):
+## 2. Run a Python workflow
 
-- Web UI Workbench: `http://127.0.0.1:4200/`
-- Interactive OpenAPI 3.1 Explorer: `http://127.0.0.1:4200/docs`
-- OpenAPI 3.1.0 Spec: `http://127.0.0.1:4200/openapi.json`
-- Prometheus metrics: `http://127.0.0.1:4200/metrics`
-- SSE event & log streams: `/api/v1/events/stream`, `/api/v1/logs/stream`
-- Health checks: `/healthz`, `/readyz`
+Use Python 3.11 or later. Download the `.whl` file for your platform from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.6.6). Run these commands from the download directory.
 
-## 2. Run Your First Workflow (Python SDK)
+::: code-group
 
-Download the matching `abi3-py311` wheel from [GitHub Releases (`v0.6.6`)](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.6.6) and install it in a virtual environment (no Rust required):
-
-```bash
+```bash [Linux / macOS]
 python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+source .venv/bin/activate
 pip install ./rustflow-0.6.6-cp311-abi3-*.whl
-python -c "import rustflow; print(rustflow.__file__)"
 ```
+
+```powershell [Windows]
+python -m venv .venv
+$Wheel = Get-Item .\rustflow-0.6.6-cp311-abi3-win_amd64.whl
+.\.venv\Scripts\python.exe -m pip install $Wheel.FullName
+.\.venv\Scripts\Activate.ps1
+```
+
+:::
 
 ::: details Or build the Python SDK from source
 ```bash
@@ -98,7 +105,7 @@ maturin develop
 ```
 :::
 
-Save and run `pipeline.py`:
+Save this as `pipeline.py` and run `python pipeline.py`.
 
 ```python
 from rustflow import flow, task, get_run_logger
@@ -129,7 +136,7 @@ pipeline.deploy(
 )
 ```
 
-## 3. Start Workers Across Execution Drivers
+## 3. Start a worker
 
 Release binaries already include `docker`, `kubernetes`, and `nats` support:
 
@@ -147,7 +154,7 @@ rustflow worker start --pool k8s-pool --driver kubernetes \
   --api-url http://rustflow-server:4200
 ```
 
-## 4. Production Cluster via Docker Compose
+## 4. Run with Docker Compose
 
 ```bash
 # Start PostgreSQL 17 + Redis 7 + rustflow-server + rustflow-worker
@@ -157,6 +164,4 @@ docker compose --profile app up -d --build
 docker compose --profile nats up -d nats
 ```
 
-::: tip Try before installing
-Test `RulePipeline`, token-bucket concurrency decay, JSON Schema validation, automations, and REST endpoints right now in the [Interactive Demo](/demo).
-:::
+See the [cluster deployment guide](/guide/deployment#cluster) for configuration.

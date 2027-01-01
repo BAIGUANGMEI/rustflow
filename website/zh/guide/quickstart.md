@@ -1,19 +1,12 @@
 # 快速开始
 
-## 环境要求
+## 1. 安装 rustflow
 
-- **预编译单二进制（`v0.6.6`，推荐）**：零运行时依赖，Release 压缩包已内置 Web UI、SQLite/PostgreSQL、Redis/NATS 与 Process/Docker/Kubernetes 驱动。
-- **Python SDK（可选）**：安装预编译 `abi3-py311` wheel 只需 Python `>= 3.11`（无需安装 Rust 工具链）。
-- **源码编译（仅在自行编译时需要）**：Rust `>= 1.95`（Edition 2024；无需系统 `protoc`，由 `protoc-bin-vendored` 自动提供）。
-- **生产集群与容器驱动（可选）**：Docker Desktop 或 Docker Engine。
+选择你的系统。以下命令从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.6.6) 下载 v0.6.6 并校验文件，无需安装 Rust 或外部数据库。
 
-## 1. 安装并启动单二进制本地模式（SQLite WAL）
+::: code-group
 
-从 [GitHub Releases（`v0.6.6`）](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.6.6) 下载对应平台压缩包：
-
-**Linux（`x86_64`）**
-
-```bash
+```bash [Linux x64]
 VERSION=v0.6.6
 TARGET=x86_64-unknown-linux-gnu
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
@@ -23,22 +16,17 @@ tar -xzf "rustflow-${VERSION}-${TARGET}.tar.gz"
 sudo install -m 0755 rustflow /usr/local/bin/rustflow
 ```
 
-**macOS（`aarch64` / Apple Silicon）**
-
-```bash
+```bash [macOS arm64]
 VERSION=v0.6.6
 TARGET=aarch64-apple-darwin
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
 shasum -a 256 -c "rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
 tar -xzf "rustflow-${VERSION}-${TARGET}.tar.gz"
-# 如遇 macOS 未签名隔离提示：xattr -d com.apple.quarantine ./rustflow
 sudo install -m 0755 rustflow /usr/local/bin/rustflow
 ```
 
-**Windows（`x64` / PowerShell）**
-
-```powershell
+```powershell [Windows x64]
 $Version = "v0.6.6"
 $Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
@@ -47,17 +35,35 @@ $Expected = (Get-Content "$Zip.sha256").Split(" ")[0].ToLower()
 $Actual = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
 if ($Expected -ne $Actual) { throw "SHA256 mismatch: $Actual != $Expected" }
 Expand-Archive -Path $Zip -DestinationPath "$HOME\.local\bin" -Force
-# 将 $HOME\.local\bin 加入 PATH 后运行 rustflow version 验证
+$env:Path = "$HOME\.local\bin;$env:Path"
 ```
 
-启动本地控制面：
+:::
+
+在一个可写目录中启动服务，rustflow 会自动初始化 SQLite 数据库。
 
 ```bash
-rustflow version
+rustflow server start
+```
+
+打开 [本地控制台](http://127.0.0.1:4200/)。保持服务运行，在另一个终端继续。
+
+::: details 自定义配置和服务地址
+
+```bash
 rustflow init-config --output rustflow.toml
 rustflow db migrate --config rustflow.toml
 rustflow server start --config rustflow.toml
 ```
+
+- Web UI 控制台：`http://127.0.0.1:4200/`
+- 交互式 OpenAPI 3.1 调试器：`http://127.0.0.1:4200/docs`
+- OpenAPI 3.1.0 文档：`http://127.0.0.1:4200/openapi.json`
+- Prometheus 指标：`http://127.0.0.1:4200/metrics`
+- SSE 实时事件与日志流：`/api/v1/events/stream`、`/api/v1/logs/stream`
+- 健康检查：`/healthz`、`/readyz`
+
+:::
 
 ::: details 或从源码编译运行（需要 Rust 1.95+）
 ```bash
@@ -67,25 +73,26 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 ```
 :::
 
-启动后同一端口（`http://127.0.0.1:4200`）暴露以下入口：
+## 2. 运行 Python 工作流
 
-- Web UI 控制台：`http://127.0.0.1:4200/`
-- 交互式 OpenAPI 3.1 调试器：`http://127.0.0.1:4200/docs`
-- OpenAPI 3.1.0 文档：`http://127.0.0.1:4200/openapi.json`
-- Prometheus 指标：`http://127.0.0.1:4200/metrics`
-- SSE 实时事件与日志流：`/api/v1/events/stream`、`/api/v1/logs/stream`
-- 健康检查：`/healthz`、`/readyz`
+使用 Python 3.11 或更新版本。从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.6.6) 下载对应系统的 `.whl` 文件，在下载目录中执行以下命令。
 
-## 2. 使用 Python SDK 运行第一个工作流
+::: code-group
 
-从 [GitHub Releases（`v0.6.6`）](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.6.6) 下载对应系统的 `abi3-py311` wheel 并直接安装（无需安装 Rust 工具链）：
-
-```bash
+```bash [Linux / macOS]
 python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+source .venv/bin/activate
 pip install ./rustflow-0.6.6-cp311-abi3-*.whl
-python -c "import rustflow; print(rustflow.__file__)"
 ```
+
+```powershell [Windows]
+python -m venv .venv
+$Wheel = Get-Item .\rustflow-0.6.6-cp311-abi3-win_amd64.whl
+.\.venv\Scripts\python.exe -m pip install $Wheel.FullName
+.\.venv\Scripts\Activate.ps1
+```
+
+:::
 
 ::: details 或从源码构建 Python SDK
 ```bash
@@ -98,7 +105,7 @@ maturin develop
 ```
 :::
 
-运行 `pipeline.py`：
+将下方代码保存为 `pipeline.py`，运行 `python pipeline.py`。
 
 ```python
 from rustflow import flow, task, get_run_logger
@@ -129,7 +136,7 @@ pipeline.deploy(
 )
 ```
 
-## 3. 启动多形态 Worker
+## 3. 启动 Worker
 
 Release 预编译二进制已默认包含 `docker`、`kubernetes` 与 `nats` 特性：
 
@@ -147,7 +154,7 @@ rustflow worker start --pool k8s-pool --driver kubernetes \
   --api-url http://rustflow-server:4200
 ```
 
-## 4. 一键拉起生产集群（Docker Compose）
+## 4. 使用 Docker Compose 启动集群
 
 ```bash
 # 启动 PostgreSQL 17 + Redis 7 + rustflow-server + rustflow-worker
@@ -157,6 +164,4 @@ docker compose --profile app up -d --build
 docker compose --profile nats up -d nats
 ```
 
-::: tip 免安装先行体验
-前往 [在线交互 Demo](/zh/demo) 直接在浏览器里体验 `RulePipeline`、令牌桶衰减、JSON Schema 校验、自动化触发与 REST API。
-:::
+详细配置见[集群部署指南](/zh/guide/deployment#cluster)。
