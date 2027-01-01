@@ -1,5 +1,18 @@
 # Benchmarks
 
+## v0.5.4 work claims
+
+The PostgreSQL 17 workloads below use the v0.5.3 commands. All requested
+runs were claimed exactly once. Single-run p99 increased in this sample.
+The largest gains were for batches. Client counts are async claimers,
+not separately deployed worker processes.
+
+| Clients / connections / batch | v0.5.3 runs/s | v0.5.4 runs/s | p95 ms before / after | p99 ms before / after |
+| --- | ---: | ---: | ---: | ---: |
+| 16 / 16 / 1 | 1796.6 | 2065.7 | 9.90 / 8.64 | 24.75 / 29.55 |
+| 16 / 8 / 16 | 4311.4 | 14771.6 | 65.45 / 20.88 | 76.14 / 28.78 |
+| 32 / 4 / 8 | 1968.6 | 4572.4 | 123.23 / 52.09 | 136.46 / 60.15 |
+
 ## v0.5.3 PostgreSQL event batches
 
 The same 1,000-event fanout benchmark (100 batches of ten) went from 395.3
