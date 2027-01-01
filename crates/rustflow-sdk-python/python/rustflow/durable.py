@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, TypeVar
 from .checkpoints import Checkpoint, Checkpoints, _identifier, _validate_json
 from .decorators import _native_step
 from .exceptions import RustflowError
+from .waits import Waits
 
 _T = TypeVar("_T")
 _KIND = "rustflow.step.v1"
@@ -47,6 +48,8 @@ class DurableExecution:
         self.version = _identifier(version)
         self.checkpoints = Checkpoints(execution_id, api_url=api_url,
                                        api_key=api_key, workspace=workspace)
+        self.waits = Waits(execution_id, version=version, api_url=api_url,
+                           api_key=api_key, workspace=workspace)
 
     def _read(self, step: str) -> Checkpoint | None:
         record = self.checkpoints.load(step)

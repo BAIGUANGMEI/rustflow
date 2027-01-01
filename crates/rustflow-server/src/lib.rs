@@ -15,6 +15,7 @@ mod resume;
 pub mod secrets;
 pub mod signals;
 mod telemetry;
+mod waits;
 pub mod work_hub;
 pub mod worker_grpc;
 
