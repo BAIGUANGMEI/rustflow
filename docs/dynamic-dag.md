@@ -62,3 +62,17 @@ Pass task definitions, not submitted calls. Only the chosen task runs and its
 result feeds the join. Inputs shared by both branches are dependencies and
 always run. The selector is consumed by the router. Pass it again explicitly
 if the selected task needs it. `dag.decisions` reports selected keys.
+
+## Bounded loops
+
+```python
+last = dag.loop("advance", start_ref, advance, while_=lambda x: x < 10, max_iterations=20)
+dag.add("consume", consume, last)
+```
+
+The predicate runs before each iteration in the driver. Use a pure, synchronous
+function returning a boolean. Each successful body result becomes the next input.
+A zero-iteration loop forwards its initial value and dependencies. When the
+predicate is still true at the limit, `LoopLimitExceeded` stops the DAG before
+downstream tasks can run. Inspect `dag.iterations` for completed counts. Each
+iteration creates a new task, so the recorded graph remains acyclic.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass, field
 from queue import SimpleQueue
 from typing import Any, Callable, Iterable
@@ -76,6 +77,17 @@ class _Choice:
         return value, self.fallback
 
 
+class LoopLimitExceeded(RustflowError):
+    """A loop still requested another iteration at its explicit safety limit."""
+
+
+@dataclass(frozen=True)
+class _Loop:
+    body: Callable[..., Any]
+    predicate: Callable[[Any], bool]
+    maximum: int
+
+
 class DAG:
     """Append named tasks, run a stage and use its results to build later stages."""
 
@@ -86,6 +98,7 @@ class DAG:
         self._owner = object()
         self._nodes: dict[str, _Node] = {}
         self._outputs: dict[str, _Output] = {}
+        self._iterations: dict[str, int] = {}
         self._decisions: dict[str, str] = {}
         self._flow_id: str | None = None
         self._running = False
@@ -129,6 +142,34 @@ class DAG:
             _task(default)
         return self._register(name, _Choice(cases.copy(), default), (selector, *args), kwargs, after)
 
+    @property
+    def iterations(self) -> dict[str, int]:
+        """Number of completed body calls per loop."""
+        return self._iterations.copy()
+
+    def loop(self, name: str, initial: Any, body: Callable[..., Any], /, *,
+             while_: Callable[[Any], bool], max_iterations: int,
+             after: Iterable[NodeRef] = ()) -> NodeRef:
+        """While the predicate is true, run body(state) as a new task."""
+        _task(body)
+        if (not callable(while_) or inspect.iscoroutinefunction(while_)
+                or inspect.iscoroutinefunction(getattr(while_, "__call__", None))):
+            raise TypeError("while_ must be a synchronous predicate")
+        if type(max_iterations) is not int or max_iterations < 1:
+            raise ValueError("max_iterations must be a positive integer")
+        loop = _Loop(body, while_, max_iterations)
+        return self._register(name, loop, (initial,), {}, after)
+
+    def _advance(self, name: str, loop: _Loop, output: _Output) -> _Output | TaskFuture:
+        more = loop.predicate(output.value)
+        if type(more) is not bool:
+            raise TypeError("loop predicate must return a boolean")
+        if not more:
+            return output
+        if self._iterations[name] >= loop.maximum:
+            raise LoopLimitExceeded(f"loop {name!r} reached {loop.maximum} iterations")
+        return loop.body.submit(output.value, wait_for=output.parents)
+
     def _register(self, name, operation, args, kwargs, after) -> NodeRef:
         if self._running or self._failed:
             raise RustflowError("cannot change a running or failed DAG")
@@ -168,12 +209,15 @@ class DAG:
     def _resolve(self, ref: NodeRef) -> Any:
         return self._outputs[ref.name].value
 
-    def _start(self, name: str) -> TaskFuture:
+    def _start(self, name: str) -> _Output | TaskFuture:
         node = self._nodes[name]
         args = _transform(node.args, self._resolve)
         kwargs = _transform(node.kwargs, self._resolve)
         upstream = [f for key in node.dependencies for f in self._outputs[key].parents]
         operation = node.operation
+        if isinstance(operation, _Loop):
+            self._iterations[name] = 0
+            return self._advance(name, operation, _Output(args[0], upstream))
         if isinstance(operation, _Choice):
             selected, operation = operation.select(args[0])
             self._decisions[name] = selected
@@ -194,6 +238,15 @@ class DAG:
         self._running = True
         ready: SimpleQueue[int] = SimpleQueue()
         active: dict[int, TaskFuture] = {}
+
+        def accept(index: int, item: _Output | TaskFuture) -> None:
+            if isinstance(item, _Output):
+                self._outputs[names[index]] = item
+                plan.finish(index)
+            else:
+                active[index] = item
+                item._require_future().add_done_callback(lambda _, i=index: ready.put(i))
+
         try:
             while True:
                 if ctx.session.is_cancelled():
@@ -202,15 +255,19 @@ class DAG:
                     index = plan.take_ready()
                     if index is None:
                         break
-                    future = self._start(names[index])
-                    active[index] = future
-                    future._require_future().add_done_callback(lambda _, i=index: ready.put(i))
+                    accept(index, self._start(names[index]))
                 if not active:
                     break
                 index = ready.get()
                 finished = active.pop(index)
-                self._outputs[names[index]] = _Output(finished.result(), [finished])
-                plan.finish(index)
+                output = _Output(finished.result(), [finished])
+                name = names[index]
+                operation = self._nodes[name].operation
+                if isinstance(operation, _Loop):
+                    self._iterations[name] += 1
+                    accept(index, self._advance(name, operation, output))
+                else:
+                    accept(index, output)
         except BaseException:
             self._failed = True
             for future in active.values():

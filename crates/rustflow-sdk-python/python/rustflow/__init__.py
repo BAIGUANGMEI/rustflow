@@ -30,7 +30,7 @@ from .context import (
     get_run_logger,
     get_task_context,
 )
-from .dag import DAG, NodeRef
+from .dag import DAG, LoopLimitExceeded, NodeRef
 from .decorators import build_parameter_schema, flow, task
 from .durable import DurableExecution, StepInDoubt, StepMismatch
 from .exceptions import FlowCancelledError, RustflowError, TaskAbortedError
@@ -57,6 +57,7 @@ __all__ = [
     "FlowCancelledError",
     "FlowRunContext",
     "LocalResultStore",
+    "LoopLimitExceeded",
     "NodeRef",
     "PostgresConnector",
     "ResultStore",
