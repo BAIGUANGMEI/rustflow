@@ -1,4 +1,4 @@
-//! Real gRPC log delivery through the SDK and server using in-memory SQLite.
+//! Exercise gRPC and HTTP log delivery against SQLite and PostgreSQL.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -22,7 +22,7 @@ enum Fault {
 }
 
 struct LogServer {
-    storage: Arc<SqliteStorage>,
+    storage: Arc<dyn StorageBackend>,
     url: String,
     calls: Arc<AtomicUsize>,
     live: broadcast::Receiver<LogEntry>,
@@ -33,6 +33,10 @@ struct LogServer {
 impl LogServer {
     async fn start(fault: Fault) -> Self {
         let storage = Arc::new(SqliteStorage::connect_in_memory(5_000, true).await.unwrap());
+        Self::with_storage(fault, storage).await
+    }
+
+    async fn with_storage(fault: Fault, storage: Arc<dyn StorageBackend>) -> Self {
         let state = ServerState::new(storage.clone());
         let live = state.log_hub.subscribe();
         let shutdown = CancellationToken::new();
@@ -362,4 +366,152 @@ async fn an_oversized_sdk_message_does_not_discard_neighbouring_logs() {
     assert_eq!(combined.len(), message.len());
     assert!(combined == message);
     assert_eq!(server.calls.load(Ordering::SeqCst), 2);
+}
+
+async fn check_diagnostics_with_nul(mut server: LogServer, displayed: &str) {
+    use rustflow_core::{CreateFlowRun, RunState, StateType, UpsertFlow};
+    use rustflow_proto::v1::{ReportInfraEventRequest, worker_service_client::WorkerServiceClient};
+
+    let flow = server
+        .storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("diagnostic", "test"))
+        .await
+        .unwrap();
+    let run = server
+        .storage
+        .flow_runs()
+        .create_flow_run(CreateFlowRun::new(flow.id, "test", RunState::pending()))
+        .await
+        .unwrap();
+    let mut client = WorkerServiceClient::connect(server.url.clone())
+        .await
+        .unwrap();
+    let report = client
+        .report_infra_event(ReportInfraEventRequest {
+            flow_run_id: run.id.to_string(),
+            event_kind: "process_failed".into(),
+            message: "err\0tail".into(),
+            ..Default::default()
+        })
+        .await;
+    let batcher = server.batcher().await;
+    let sender = batcher.sender();
+    for text in ["before", "err\0tail", "after"] {
+        sender.emit(Some(run.id), None, "ERR\0OR", "worker\0test", text);
+    }
+    let accepted = batcher.flush_and_close().await.unwrap();
+    assert_eq!(
+        accepted,
+        3,
+        "worker report status: {:?}",
+        report.as_ref().err()
+    );
+    report.unwrap();
+    let failed = server
+        .storage
+        .flow_runs()
+        .get_flow_run(run.id)
+        .await
+        .unwrap();
+    assert_eq!(failed.state_type, StateType::Crashed);
+    assert_eq!(failed.state_message, Some(format!("err{displayed}tail")));
+    let logs = server
+        .storage
+        .logs()
+        .list_logs_by_flow_run(run.id, Pagination::new(4, 0))
+        .await
+        .unwrap();
+    assert_eq!(logs.len(), 3);
+    assert_eq!(logs[1].message, format!("err{displayed}tail"));
+    assert_eq!(logs[1].level, format!("ERR{displayed}OR"));
+    assert_eq!(logs[1].logger_name, format!("worker{displayed}test"));
+    for log in logs {
+        assert_eq!(server.live.try_recv().unwrap(), log);
+    }
+    check_http_diagnostics_with_nul(&mut server, displayed).await;
+}
+
+async fn check_http_diagnostics_with_nul(server: &mut LogServer, displayed: &str) {
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Bytes;
+    use hyper_util::rt::TokioIo;
+    use serde_json::json;
+
+    let host = server.url.strip_prefix("http://").unwrap();
+    let socket = tokio::net::TcpStream::connect(host).await.unwrap();
+    let (mut client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
+        .await
+        .unwrap();
+    let _connection = AbortOnDropHandle::new(tokio::spawn(connection));
+    let body = json!({
+        "logs": [
+            { "level": "IN\0FO", "message": "http\0tail", "logger_name": "a\0b" },
+            { "level": "INFO", "message": "next", "logger_name": "http" }
+        ]
+    });
+    let request = http::Request::post("/api/v1/logs")
+        .header(http::header::HOST, host)
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body.to_string())))
+        .unwrap();
+    let response = client.send_request(request).await.unwrap();
+    assert_eq!(response.status(), http::StatusCode::CREATED);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        json!({ "accepted": 2 })
+    );
+    let first = server.live.try_recv().unwrap();
+    let second = server.live.try_recv().unwrap();
+    assert_eq!(first.level, format!("IN{displayed}FO"));
+    assert_eq!(first.message, format!("http{displayed}tail"));
+    assert_eq!(first.logger_name, format!("a{displayed}b"));
+    assert_eq!(second.message, "next");
+    let stored = server
+        .storage
+        .logs()
+        .query_logs(&LogFilter::default(), Pagination::new(8, 0))
+        .await
+        .unwrap();
+    assert!(stored.contains(&first));
+    assert!(stored.contains(&second));
+    assert!(server.live.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn sqlite_diagnostics_preserve_nul() {
+    check_diagnostics_with_nul(LogServer::start(Fault::None).await, "\0").await;
+}
+
+#[tokio::test]
+#[ignore = "Requires RUSTFLOW_TEST_POSTGRES_URL pointing to a running PostgreSQL instance"]
+async fn postgres_diagnostics_with_nul_preserve_batch_and_terminal_state() {
+    use rustflow_storage::PostgresStorage;
+    use sqlx::{AssertSqlSafe, Executor, PgPool, postgres::PgConnectOptions};
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_URL").unwrap();
+    let admin = PgPool::connect(&url).await.unwrap();
+    let schema = format!("rustflow_logs_{}", uuid::Uuid::now_v7().simple());
+    let options = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", schema.as_str())]);
+    admin
+        .execute(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .await
+        .unwrap();
+    let result = tokio::spawn(async move {
+        let storage = PostgresStorage::connect_with_options(options, 4, 1, 10, true)
+            .await
+            .unwrap();
+        let server = LogServer::with_storage(Fault::None, Arc::new(storage)).await;
+        check_diagnostics_with_nul(server, "␀").await;
+    })
+    .await;
+    admin
+        .execute(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
 }

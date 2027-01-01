@@ -508,7 +508,8 @@ impl WorkerService for WorkerGrpcService {
         &self,
         request: Request<v1::ReportInfraEventRequest>,
     ) -> Result<Response<v1::ReportInfraEventResponse>, Status> {
-        let req = request.into_inner();
+        let mut req = request.into_inner();
+        crate::log_hub::normalize_diagnostic_text(self.storage.backend_name(), &mut req.message);
         let flow_run_id: FlowRunId = parse_id(&req.flow_run_id, "flow_run_id")?;
         let worker_id: Option<WorkerId> = parse_opt_id(&req.worker_id, "worker_id")?;
         let session_id: Option<Uuid> = parse_opt_id(&req.session_id, "session_id")?;

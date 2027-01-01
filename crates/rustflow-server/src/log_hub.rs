@@ -5,6 +5,20 @@ use tokio::sync::broadcast;
 
 const DEFAULT_LOG_HUB_CAPACITY: usize = 2_048;
 
+/// PostgreSQL cannot represent NUL in text or JSONB. Make it visible before
+/// persistence so live subscribers and history see the same diagnostics.
+pub(crate) fn normalize_diagnostic_text(backend: &str, text: &mut String) {
+    if backend == "postgres" && text.contains('\0') {
+        *text = text.replace('\0', "\u{2400}");
+    }
+}
+
+pub(crate) fn normalize_log_entry(backend: &str, entry: &mut LogEntry) {
+    normalize_diagnostic_text(backend, &mut entry.level);
+    normalize_diagnostic_text(backend, &mut entry.message);
+    normalize_diagnostic_text(backend, &mut entry.logger_name);
+}
+
 /// Lightweight broadcast hub carrying newly persisted [`LogEntry`] records.
 #[derive(Clone, Debug)]
 pub struct LogHub {

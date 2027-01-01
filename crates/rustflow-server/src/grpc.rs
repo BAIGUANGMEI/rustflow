@@ -641,7 +641,7 @@ impl OrchestrationService for OrchestrationGrpcService {
                 Some(ts) => proto_to_datetime(ts).map_err(map_err_to_status)?,
                 None => now_utc(),
             };
-            let entry = LogEntry {
+            let mut entry = LogEntry {
                 id,
                 flow_run_id: parse_opt_id(msg.flow_run_id, "log.flow_run_id")?,
                 task_run_id: parse_opt_id(msg.task_run_id, "log.task_run_id")?,
@@ -650,6 +650,10 @@ impl OrchestrationService for OrchestrationGrpcService {
                 logger_name: msg.logger_name,
                 timestamp,
             };
+            crate::log_hub::normalize_log_entry(
+                self.coordinator.storage().backend_name(),
+                &mut entry,
+            );
             let bytes = entry.level.len() + entry.message.len() + entry.logger_name.len();
             if !buffer.is_empty() && text_bytes + bytes > LOG_BATCH_TEXT_BYTES {
                 accepted += self.flush_logs(&mut buffer).await?;

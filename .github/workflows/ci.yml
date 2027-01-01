@@ -61,7 +61,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p rustflow-storage --test conformance postgres_conformance -- --ignored --nocapture
+      - run: cargo test --locked -p rustflow-storage --test conformance -p rustflow-server --test log_delivery postgres_ -- --ignored --nocapture
 
   test-redis:
     name: Redis 7 Streams Integration

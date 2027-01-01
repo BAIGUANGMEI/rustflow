@@ -243,7 +243,7 @@ pub(crate) async fn ingest_logs(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-        entries.push(LogEntry {
+        let mut entry = LogEntry {
             id: Uuid::now_v7(),
             flow_run_id,
             task_run_id,
@@ -251,7 +251,9 @@ pub(crate) async fn ingest_logs(
             message: item.message,
             logger_name: item.logger_name,
             timestamp: item.timestamp.map_or_else(now_utc, truncate_micros),
-        });
+        };
+        crate::log_hub::normalize_log_entry(state.coordinator.storage().backend_name(), &mut entry);
+        entries.push(entry);
     }
     match state
         .coordinator
