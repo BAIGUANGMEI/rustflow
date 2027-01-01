@@ -134,8 +134,20 @@ pub struct WaitInfo {
     pub deadline_ms: Option<i64>,
 }
 
+/// Aggregate wait health. No execution identifiers or payloads cross this boundary.
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+pub struct WaitSummary {
+    pub timers: i64,
+    pub signals: i64,
+    pub approvals: i64,
+    pub oldest_pending_ms: i64,
+    pub ready_runs: i64,
+    pub blocked_runs: i64,
+}
+
 #[async_trait]
 pub trait WaitRepo: Send + Sync {
+    async fn wait_summary(&self) -> Result<WaitSummary>;
     async fn pending_waits(
         &self,
         kind: Option<WaitKind>,
@@ -176,10 +188,49 @@ fn codec_error(err: serde_json::Error) -> RustflowError {
     RustflowError::Serialization(err.to_string())
 }
 
+// A missing, paused or rerouted deployment blocks an otherwise resolved wait.
+macro_rules! wake_from {
+    ($execution:literal, $key:literal) => {
+        concat!(
+            " FROM flow_runs f
+              LEFT JOIN deployments d ON d.id=f.deployment_id AND NOT d.paused
+                  AND f.flow_id=d.flow_id AND f.work_pool_id=d.work_pool_id
+                  AND (f.work_queue_id=d.work_queue_id OR
+                       (f.work_queue_id IS NULL AND d.work_queue_id IS NULL))
+              JOIN execution_waits w ON w.execution_id=",
+            $execution,
+            " AND w.wait_key=",
+            $key
+        )
+    };
+}
+
 macro_rules! waits {
     ($backend:ty, $read:ident, $write:ident, $clock:literal, $execution:literal, $key:literal, $bind:expr) => {
         #[async_trait]
         impl WaitRepo for $backend {
+            async fn wait_summary(&self) -> Result<WaitSummary> {
+                // Both aggregates share one database snapshot and clock value.
+                let (timers,signals,approvals,age,ready_runs,blocked_runs): (i64,i64,i64,Option<i64>,i64,i64) =
+                    sqlx::query_as(concat!(
+                        "WITH sample AS (SELECT ", $clock, " AS t),
+                        pending AS (
+                          SELECT COUNT(CASE WHEN kind='timer' THEN 1 END),
+                                 COUNT(CASE WHEN kind='signal' THEN 1 END),
+                                 COUNT(CASE WHEN kind='approval' THEN 1 END),
+                                 MAX(t-created_ms)
+                          FROM execution_waits CROSS JOIN sample
+                          WHERE outcome_json IS NULL AND (deadline_ms IS NULL OR deadline_ms>t)
+                        ), wake AS (
+                          SELECT COUNT(d.id), COUNT(*)-COUNT(d.id) ",
+                          wake_from!($execution, $key), " CROSS JOIN sample
+                          WHERE f.state_type='paused' AND f.parent_task_run_id IS NULL
+                            AND (w.outcome_json IS NOT NULL OR w.deadline_ms<=t)
+                        ) SELECT * FROM pending CROSS JOIN wake"
+                    )).fetch_one(self.$read()).await.map_err(db_error)?;
+                Ok(WaitSummary{timers,signals,approvals,oldest_pending_ms:age.unwrap_or(0).max(0),ready_runs,blocked_runs})
+            }
+
             async fn pending_waits(&self, kind: Option<WaitKind>, after: Option<(&str,&str)>, limit: u32) -> Result<Vec<WaitInfo>> {
                 if !(1..=200).contains(&limit) {
                     return Err(RustflowError::InvalidInput("wait limit must be 1..=200".into()));
@@ -213,14 +264,8 @@ macro_rules! waits {
                 // Join only paused, still-routable deployments. A matching
                 // version is required again when scheduling the run.
                 let rows: Vec<(String, i64)> = sqlx::query_as(concat!(
-                    "SELECT CAST(f.id AS TEXT), f.version FROM flow_runs f
-                     JOIN deployments d ON d.id=f.deployment_id AND NOT d.paused
-                         AND f.flow_id=d.flow_id AND f.work_pool_id=d.work_pool_id
-                         AND (f.work_queue_id=d.work_queue_id OR
-                            (f.work_queue_id IS NULL AND d.work_queue_id IS NULL))
-                     JOIN execution_waits w ON w.execution_id=", $execution,
-                    " AND w.wait_key=", $key,
-                    " WHERE f.state_type='paused' AND f.parent_task_run_id IS NULL
+                    "SELECT CAST(f.id AS TEXT), f.version", wake_from!($execution, $key),
+                    " WHERE d.id IS NOT NULL AND f.state_type='paused' AND f.parent_task_run_id IS NULL
                       AND (w.outcome_json IS NOT NULL OR w.deadline_ms<=", $clock,
                     ") AND (f.id > $1 OR $1 IS NULL) ORDER BY f.id LIMIT $2"
                 )).bind(after.map($bind)).bind(i64::from(limit)).fetch_all(self.$read()).await.map_err(db_error)?;

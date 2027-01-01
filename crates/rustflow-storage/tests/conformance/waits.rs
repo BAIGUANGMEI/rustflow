@@ -3,6 +3,7 @@ use rustflow_storage::{WaitKind, WaitSpec, WaitStatus};
 
 pub(super) async fn exercise(db: Arc<dyn StorageBackend>) {
     let repo = db.waits();
+    assert_eq!(repo.wait_summary().await.unwrap(), Default::default());
     let timer = WaitSpec {
         version: "1".into(),
         kind: WaitKind::Timer,
@@ -37,6 +38,8 @@ pub(super) async fn exercise(db: Arc<dyn StorageBackend>) {
         assert!(repo.register_wait("clock", "bad", &bad).await.is_err());
     }
     assert!(repo.get_wait("clock", "missing").await.is_err());
+    let stats = repo.wait_summary().await.unwrap();
+    assert_eq!((stats.timers, stats.signals, stats.approvals), (1, 0, 0));
     signals(db).await;
 }
 
@@ -154,6 +157,9 @@ pub(super) async fn wake_pages(db: &dyn StorageBackend) {
             }
         }
     }
+    let stats = db.waits().wait_summary().await.unwrap();
+    assert_eq!((stats.ready_runs, stats.blocked_runs), (5, 5));
+    assert_eq!((stats.timers, stats.signals, stats.approvals), (1, 0, 0));
     expected.sort_unstable();
     let waits = db.waits();
     assert_eq!(waits.ready_wait_runs().await.unwrap(), expected);
