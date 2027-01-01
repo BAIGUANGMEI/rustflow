@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.6.6] - 2027-01-01
+
+### Endurance and recovery verification
+- Exercise the real Worker, Python SDK, PostgreSQL and Redis with repeated Webhook keys under a sustained workload. Check task results, complete queue drain and elapsed time with progress checkpoints.
+- Verify broker interruption, scheduler takeover and recovery separately. The short smoke test passed. The 72-hour run stopped early after about 2 hours 12 minutes with 794 completed runs for 794 keys and an empty delivery queue. See docs/soak.md for the measured scope.
+
 ## [0.6.5] - 2027-01-01
 
 ### Helm and Kubernetes
