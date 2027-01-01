@@ -76,3 +76,23 @@ A zero-iteration loop forwards its initial value and dependencies. When the
 predicate is still true at the limit, `LoopLimitExceeded` stops the DAG before
 downstream tasks can run. Inspect `dag.iterations` for completed counts. Each
 iteration creates a new task, so the recorded graph remains acyclic.
+
+## Dynamic map and tree reduction
+
+```python
+parts = dag.map("parts", transform, list_ref, max_items=50_000)
+total = dag.reduce("total", sum_chunk, parts, fan_in=32)
+```
+
+Map expands a list or tuple, including an upstream result. Results stay in
+input order even when tasks finish out of order. The graph-wide submission
+limit applies across the expansion. The default input cap is 100,000 items.
+Results and task handles stay in memory. Use a separate flow for each page
+when working sets are larger than the available memory.
+
+A reducer accepts one ordered list and returns a single value. Each level
+reduces consecutive groups of at most `fan_in` (default 16, minimum 2) until
+one value remains. Choose an associative operation that accepts its own
+output values. An empty map submits no work. An empty reduction calls the
+reducer once with an empty list. Direct map outputs feed only the matching
+items or groups at the next level.

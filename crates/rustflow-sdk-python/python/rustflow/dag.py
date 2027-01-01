@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from collections import deque
 from dataclasses import dataclass, field
 from queue import SimpleQueue
 from typing import Any, Callable, Iterable
@@ -88,6 +89,52 @@ class _Loop:
     maximum: int
 
 
+@dataclass(frozen=True)
+class _Fan:
+    operation: Callable[..., Any]
+    # Zero designates a map. A reducer consumes groups of at least two.
+    fan_in: int
+    maximum: int
+
+
+@dataclass
+class _Wave:
+    spec: _Fan
+    values: list[Any]
+    shared: list[TaskFuture]
+    sources: list[TaskFuture]
+    level: int = 0
+    next_slot: int = 0
+    finished: dict[int, TaskFuture] = field(default_factory=dict)
+
+    @property
+    def size(self) -> int:
+        width = self.spec.fan_in
+        if not width:
+            return len(self.values)
+        return max(1, (len(self.values) + width - 1) // width)
+
+    def inputs(self, slot: int) -> tuple[Any, list[TaskFuture]]:
+        width = self.spec.fan_in or 1
+        start = slot * width
+        chunk = self.values[start:start + width]
+        parents = self.shared + self.sources[start:start + width]
+        return (chunk if self.spec.fan_in else chunk[0]), parents
+
+    def collect(self, slot: int, future: TaskFuture) -> _Wave | _Output | None:
+        future.result()  # Stop admission immediately on the first observed failure.
+        self.finished[slot] = future
+        if len(self.finished) < self.size:
+            return None
+        ordered = [self.finished[i] for i in range(self.size)]
+        values = [f.result() for f in ordered]
+        if not self.spec.fan_in:
+            return _Output(values, ordered)
+        if len(values) == 1:
+            return _Output(values[0], ordered)
+        return _Wave(self.spec, values, [], ordered, level=self.level + 1)
+
+
 class DAG:
     """Append named tasks, run a stage and use its results to build later stages."""
 
@@ -170,6 +217,46 @@ class DAG:
             raise LoopLimitExceeded(f"loop {name!r} reached {loop.maximum} iterations")
         return loop.body.submit(output.value, wait_for=output.parents)
 
+    def map(self, name: str, operation: Callable[..., Any], items: list | tuple | NodeRef, /, *,
+            max_items: int = 100_000, after: Iterable[NodeRef] = ()) -> NodeRef:
+        """Expand a sequence at runtime while respecting the graph-wide dispatch limit."""
+        return self._fan(name, operation, items, 0, max_items, after)
+
+    def reduce(self, name: str, operation: Callable[..., Any], items: list | tuple | NodeRef,
+               /, *, fan_in: int = 16, max_items: int = 100_000,
+               after: Iterable[NodeRef] = ()) -> NodeRef:
+        """Reduce ordered groups with a task accepting one list and returning one value."""
+        if type(fan_in) is not int or fan_in < 2:
+            raise ValueError("fan_in must be at least 2")
+        return self._fan(name, operation, items, fan_in, max_items, after)
+
+    def _fan(self, name, operation, items, width, maximum, after):
+        _task(operation)
+        if type(maximum) is not int or maximum < 1:
+            raise ValueError("max_items must be a positive integer")
+        if not isinstance(items, (list, tuple, NodeRef)):
+            raise TypeError("map and reduce require a sequence or a node reference")
+        return self._register(name, _Fan(operation, width, maximum), (items,), {}, after)
+
+    def _wave(self, node: _Node, items: Any, upstream: list[TaskFuture]) -> _Wave | _Output:
+        spec = node.operation
+        if not isinstance(items, (list, tuple)):
+            raise TypeError("map and reduce require a list or tuple result")
+        if len(items) > spec.maximum:
+            raise ValueError(f"input exceeds max_items={spec.maximum}")
+        if not items and not spec.fan_in:
+            return _Output([], upstream)
+        # A direct map-to-map or map-to-reduce edge is positional. Connecting
+        # every item to every output would write quadratic task metadata.
+        source = node.args[0]
+        if isinstance(source, NodeRef):
+            parent = self._nodes[source.name].operation
+            if isinstance(parent, _Fan) and not parent.fan_in and items:
+                upstreams = [f for dep in node.dependencies if dep != source.name
+                             for f in self._outputs[dep].parents]
+                return _Wave(spec, list(items), upstreams, self._outputs[source.name].parents)
+        return _Wave(spec, list(items), upstream, [])
+
     def _register(self, name, operation, args, kwargs, after) -> NodeRef:
         if self._running or self._failed:
             raise RustflowError("cannot change a running or failed DAG")
@@ -209,12 +296,14 @@ class DAG:
     def _resolve(self, ref: NodeRef) -> Any:
         return self._outputs[ref.name].value
 
-    def _start(self, name: str) -> _Output | TaskFuture:
+    def _start(self, name: str) -> _Output | TaskFuture | _Wave:
         node = self._nodes[name]
         args = _transform(node.args, self._resolve)
         kwargs = _transform(node.kwargs, self._resolve)
         upstream = [f for key in node.dependencies for f in self._outputs[key].parents]
         operation = node.operation
+        if isinstance(operation, _Fan):
+            return self._wave(node, args[0], upstream)
         if isinstance(operation, _Loop):
             self._iterations[name] = 0
             return self._advance(name, operation, _Output(args[0], upstream))
@@ -236,30 +325,56 @@ class DAG:
         plan = self._plan(names)
         self._flow_id = ctx.flow_run_id
         self._running = True
-        ready: SimpleQueue[int] = SimpleQueue()
-        active: dict[int, TaskFuture] = {}
+        ready: SimpleQueue[tuple[int, int]] = SimpleQueue()
+        active: dict[tuple[int, int], TaskFuture] = {}
+        waves: dict[int, _Wave] = {}
+        expanding: deque[int] = deque()
 
-        def accept(index: int, item: _Output | TaskFuture) -> None:
+        def watch(index: int, slot: int, future: TaskFuture) -> None:
+            key = index, slot
+            active[key] = future
+            future._require_future().add_done_callback(lambda _: ready.put(key))
+
+        def accept(index: int, item: _Output | TaskFuture | _Wave) -> None:
             if isinstance(item, _Output):
                 self._outputs[names[index]] = item
                 plan.finish(index)
+            elif isinstance(item, _Wave):
+                waves[index] = item
+                expanding.append(index)
             else:
-                active[index] = item
-                item._require_future().add_done_callback(lambda _, i=index: ready.put(i))
+                watch(index, -1, item)
 
         try:
             while True:
                 if ctx.session.is_cancelled():
                     raise FlowCancelledError("flow cancelled during DAG execution")
                 while len(active) < self._limit:
-                    index = plan.take_ready()
-                    if index is None:
-                        break
-                    accept(index, self._start(names[index]))
+                    if expanding:
+                        index = expanding.popleft()
+                        wave = waves[index]
+                        slot = wave.next_slot
+                        value, parents = wave.inputs(slot)
+                        future = wave.spec.operation.submit(value, wait_for=parents)
+                        watch(index, slot, future)
+                        wave.next_slot += 1
+                        if wave.next_slot < wave.size:
+                            expanding.append(index)
+                    else:
+                        index = plan.take_ready()
+                        if index is None:
+                            break
+                        accept(index, self._start(names[index]))
                 if not active:
                     break
-                index = ready.get()
-                finished = active.pop(index)
+                index, slot = ready.get()
+                finished = active.pop((index, slot))
+                if slot >= 0:
+                    following = waves[index].collect(slot, finished)
+                    if following is not None:
+                        del waves[index]
+                        accept(index, following)
+                    continue
                 output = _Output(finished.result(), [finished])
                 name = names[index]
                 operation = self._nodes[name].operation
