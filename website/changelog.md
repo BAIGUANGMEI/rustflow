@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.10.1] — 2027-01-01
+
+### Wait backlog and wake diagnostics
+- Track pending timers, signals, approvals and the oldest wait. An operator endpoint and Prometheus gauges separate eligible runs from blocked deployments. Process counters distinguish scheduling, conflicts and failures.
+
 ## [0.10.0] — 2027-01-01
 
 ### Fair recovery of suspended runs
