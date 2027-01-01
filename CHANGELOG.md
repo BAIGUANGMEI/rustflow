@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.9.0] - 2027-01-01
+
+### Durable timers
+- Register versioned timers with stable database deadlines in SQLite and PostgreSQL. Inspect them through the operator API or wait from synchronous and asynchronous Python flows.
+
 ## [0.8.6] - 2027-01-01
 
 ### Dynamic DAG scale and recovery checks
