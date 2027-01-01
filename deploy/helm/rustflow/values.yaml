@@ -1,0 +1,21 @@
+image:
+  # Build from the tagged Dockerfile and set the repository for your cluster.
+  repository: rustflow
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+server:
+  replicas: 1
+  # Must contain rustflow.toml with PostgreSQL settings and authentication.
+  existingSecret: rustflow-config
+  resources: {}
+worker:
+  enabled: false
+  replicas: 1
+  pool: kubernetes
+  maxConcurrent: 4
+  existingSecret: rustflow-worker
+  # A separate, pre-created namespace and a Secret containing only the job key.
+  jobNamespace: rustflow-jobs
+  jobSecret: rustflow-jobs
+  resources: {}

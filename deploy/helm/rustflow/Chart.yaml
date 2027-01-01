@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rustflow
+description: Rustflow control plane and optional Kubernetes worker
+type: application
+version: 0.6.5
+appVersion: "0.6.5"

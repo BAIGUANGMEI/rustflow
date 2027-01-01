@@ -1,0 +1,56 @@
+{{- $name := include "rustflow.name" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector: {app: {{ $name }}}
+  ports:
+    - {name: http, port: 4200, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: {{ .Values.server.replicas }}
+  selector:
+    matchLabels: {app: {{ $name }}}
+  template:
+    metadata:
+      labels: {app: {{ $name }}}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: server
+          image: {{ include "rustflow.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["server", "start", "--config", "/etc/rustflow/rustflow.toml", "--host", "0.0.0.0", "--port", "4200", "--role", "all"]
+          ports:
+            - {name: http, containerPort: 4200}
+          securityContext: {{- include "rustflow.security" . | nindent 12 }}
+          startupProbe:
+            httpGet: {path: /livez, port: http}
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /livez, port: http}
+            timeoutSeconds: 3
+          resources: {{- toYaml .Values.server.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/rustflow, readOnly: true}
+      volumes:
+        - name: config
+          secret:
+            secretName: {{ required "set server.existingSecret" .Values.server.existingSecret | quote }}
+            items:
+              - {key: rustflow.toml, path: rustflow.toml}

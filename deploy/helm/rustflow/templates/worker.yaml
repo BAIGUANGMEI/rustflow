@@ -1,0 +1,91 @@
+{{- if .Values.worker.enabled }}
+{{- $name := include "rustflow.name" . }}
+{{- $jobs := required "worker.jobNamespace must be set" .Values.worker.jobNamespace }}
+{{- if eq $jobs .Release.Namespace }}{{ fail "use a separate namespace for jobs" }}{{ end }}
+{{- $role := printf "%s-%s" .Release.Namespace $name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-worker
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $role }}
+  namespace: {{ $jobs | quote }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs/status"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $role }}
+  namespace: {{ $jobs | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-worker
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ $role }}
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels: {app: {{ $name }}-worker}
+  template:
+    metadata:
+      labels: {app: {{ $name }}-worker}
+    spec:
+      serviceAccountName: {{ $name }}-worker
+      terminationGracePeriodSeconds: 60
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: {{ include "rustflow.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - worker
+            - start
+            - --api-url
+            - "http://{{ $name }}.{{ .Release.Namespace }}.svc:4200"
+            - --driver
+            - kubernetes
+            - --pool
+            - {{ required "set worker.pool" .Values.worker.pool | quote }}
+            - --namespace
+            - {{ $jobs | quote }}
+            - --max-concurrent
+            - {{ .Values.worker.maxConcurrent | quote }}
+            - --api-key-secret-name
+            - {{ required "set worker.jobSecret" .Values.worker.jobSecret | quote }}
+            - --drain-timeout-secs
+            - "40"
+          env:
+            - name: RUSTFLOW_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "set worker.existingSecret" .Values.worker.existingSecret | quote }}
+                  key: api-key
+          securityContext: {{- include "rustflow.security" . | nindent 12 }}
+          resources: {{- toYaml .Values.worker.resources | nindent 12 }}
+{{- end }}
