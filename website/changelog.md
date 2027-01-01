@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.9.3] — 2027-01-01
+
+### Suspend and resume deployments
+- Opt into worker-free waits with `suspend_on_wait=True`. Requeue the same paused run when ready, preserving deployment routing and guarding cancellation with a run version check.
+
 ## [0.9.2] — 2027-01-01
 
 ### Human approval gates
