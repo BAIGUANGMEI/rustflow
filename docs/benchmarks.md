@@ -1,5 +1,20 @@
 # Benchmarks
 
+## v0.5.3 PostgreSQL event batches
+
+The same 1,000-event fanout benchmark (100 batches of ten) went from 395.3
+events/s on v0.5.0 to 650.6 events/s, with p95 batch latency of 20.12 ms.
+One local PostgreSQL 17 EXPLAIN ANALYZE trial with 100,000 synthetic events
+and 1,000 resource IDs switched the latest 50 events from a sequential scan
+and sort to an ordered index scan. An equality filter on one resource used
+a bitmap index scan. Writes now maintain these indexes. Plan migration time
+for large event histories.
+
+For the claim comparison, run the v0.5.0 claims command, then repeat on
+separate empty databases with 2,000 runs, 16 clients, `--pool-size 8
+--claim-batch 16` and with 1,000 runs, 32 clients, `--pool-size 4
+--claim-batch 8`. Throughput counts runs. Latencies count successful batches.
+
 ## v0.5.2 rule matching
 
 Use the gRPC command below with 100 deployments and vary `--rules`.
