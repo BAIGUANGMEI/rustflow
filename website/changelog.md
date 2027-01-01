@@ -2,6 +2,14 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.4.3] — 2027-01-01
+
+### Event reliability verification
+- The server retains publications when a remote broker is unavailable at startup and retries cancellation subscriptions. Transient timer recovery failures no longer stop durable consumption.
+- Added isolated PostgreSQL 17, Redis 7 and NATS JetStream drills covering rejected writes, process termination, lost acknowledgements, real lease expiry and two replicas. Added a deployment repair and replay regression.
+- The recovery table fits narrow screens and provides translated failure descriptions.
+- See docs/event-recovery.md for the coordinated upgrade from 0.3.x. Use stable incoming request keys and downstream deduplication for external side effects.
+
 ## [0.4.2] — 2027-01-01
 
 ### Dead letters and recovery
