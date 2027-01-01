@@ -59,3 +59,32 @@ deadline) and the execution version. Send a JSON body such as
 `POST /api/v1/waits/{execution}/{key}/signal`. An expired wait returns
 `timed_out` on inspection and raises `WaitTimeout` in Python. The stored
 outcome, including metadata, is limited to 1 MiB.
+
+## Human approval
+
+```python
+# Workflow
+review = state.waits.wait_approval("review", "Continue to the next stage?", timeout=86400)
+
+# Reviewer in another process, using authenticated credentials
+reviewer = Waits(execution_id, version="v1")
+reviewer.decide("review", approve=True, request_id="decision-1", comment="Reviewed")
+```
+
+Configure authentication before using approvals. Prefer an individual scoped
+operator key or Basic Auth user for each reviewer. A shared static token only
+identifies the token group. Open-admin mode cannot approve or reject. Viewers
+cannot read or resolve waits. Operators and administrators can decide, which
+does not enforce a separate reviewer or a two-person rule.
+
+Use `request_approval` to open without waiting. The blocking helpers
+`wait_approval` and `wait_approval_async` return the record only on approval.
+Rejection raises `ApprovalRejected` with the record attached. Timeout raises
+`WaitTimeout`. Either stops the flow unless handled explicitly.
+
+Register `kind: "approval"` with a nonempty `prompt`. Submit a boolean
+`approve`, the `version`, a unique `request_id` and an optional `comment`
+to `POST /api/v1/waits/{execution}/{key}/decision`. Prompt and comment each
+allow up to 4096 UTF-8 bytes. The service records the authenticated actor and
+decision time. The first accepted outcome is immutable. The signal endpoint
+cannot resolve an approval.

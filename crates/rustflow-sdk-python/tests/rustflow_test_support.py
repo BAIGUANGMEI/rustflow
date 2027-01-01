@@ -67,7 +67,7 @@ def wait_for_completion(
 
 
 @contextmanager
-def recovery_server(root: Path, postgres: bool):
+def recovery_server(root: Path, postgres: bool, *, config: Path | None = None):
     """Boot a disposable CLI server and hard-stop it on context exit."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -82,7 +82,8 @@ def recovery_server(root: Path, postgres: bool):
                    RUSTFLOW_STORAGE__ACQUIRE_TIMEOUT_SECS="10")
     with (root / "service.log").open("ab") as log:
         child = subprocess.Popen(
-            [cli_bin(), "server", "start", "--host", "127.0.0.1", "--port", str(port)],
+            [cli_bin(), "server", "start", "--host", "127.0.0.1", "--port", str(port),
+             *(["--config", str(config)] if config else [])],
             cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
         )
         try:

@@ -86,3 +86,59 @@ def test_wait_external_sender_during_async_flow(rustflow_server):
         return await asyncio.wait_for(pending, timeout=4)
 
     assert asyncio.run(listen()) == {"v": False}
+
+def test_approval_requires_identified_actor_and_correct_kind(rustflow_server):
+    from rustflow import RustflowError, WaitTimeout
+
+    waits = Waits("review", version="v1", api_url=rustflow_server)
+    waits.request_approval("gate", "Proceed?")
+    with pytest.raises(RustflowError, match="403"):
+        waits.decide("gate", approve=True, request_id="anonymous")
+    with pytest.raises(WaitConflict):
+        waits.send_signal("gate", True, request_id="wrong-kind")
+    with pytest.raises(WaitConflict):
+        waits.request_approval("gate", "New instructions")
+    with pytest.raises(WaitTimeout):
+        waits.wait_approval("late", "Proceed?", timeout=0)
+    with pytest.raises(TypeError):
+        waits.decide("gate", approve=1, request_id="invalid")
+    assert waits.get("gate").status == "waiting"
+
+
+@pytest.mark.parametrize("postgres", [False, pytest.param(True, marks=pytest.mark.skipif(
+    not os.environ.get("RUSTFLOW_TEST_RECOVERY_POSTGRES_URL"),
+    reason="needs an isolated PostgreSQL database",
+))], ids=["sqlite", "postgres"])
+def test_approval_identity_and_replay_on_restart(tmp_path, postgres):
+    from rustflow import ApprovalRejected, RustflowError
+
+    key, reviewer, viewer = uuid4().hex, uuid4().hex, uuid4().hex
+    config = tmp_path / "review.toml"
+    config.write_text(
+        f'[[server.scoped_keys]]\nname="reviewer"\nkey="{reviewer}"\nrole="operator"\n'
+        f'[[server.scoped_keys]]\nname="reader"\nkey="{viewer}"\nrole="viewer"\n',
+        encoding="utf-8",
+    )
+    with recovery_server(tmp_path, postgres, config=config) as url:
+        waits = Waits(key, version="v1", api_url=url, api_key=reviewer)
+        reader = Waits(key, version="v1", api_url=url, api_key=viewer)
+        waits.request_approval("yes", "Proceed?")
+        waits.request_approval("no", "Proceed?")
+        with pytest.raises(RustflowError, match="403"):
+            reader.get("yes")
+        with pytest.raises(RustflowError, match="403"):
+            reader.decide("yes", approve=True, request_id="denied")
+        yes = waits.decide("yes", approve=True, request_id="1", comment="Reviewed")
+        assert yes.outcome["actor"] == "key:reviewer"
+        assert yes.outcome["recorded_ms"] > 0
+        waits.decide("no", approve=False, request_id="2")
+    with recovery_server(tmp_path, postgres, config=config) as url:
+        waits = Waits(key, version="v1", api_url=url, api_key=reviewer)
+        retry = waits.decide("yes", approve=True, request_id="1", comment="Reviewed")
+        assert retry.outcome == yes.outcome
+        assert waits.wait_approval("yes", "Proceed?").status == "approved"
+        with pytest.raises(WaitConflict):
+            waits.decide("yes", approve=False, request_id="1")
+        with pytest.raises(ApprovalRejected) as rejected:
+            asyncio.run(waits.wait_approval_async("no", "Proceed?"))
+        assert rejected.value.record.status == "rejected"

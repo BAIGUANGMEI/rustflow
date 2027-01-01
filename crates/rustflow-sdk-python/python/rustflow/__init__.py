@@ -44,9 +44,10 @@ from .pull import (
 from .results import LocalResultStore, ResultStore, S3ResultStore
 from .runner import RustflowLogHandler, execute_entrypoint
 from .variables import delete_variable, get_variable, set_variable
-from .waits import Wait, WaitConflict, Waits, WaitTimeout
+from .waits import ApprovalRejected, Wait, WaitConflict, Waits, WaitTimeout
 
 __all__ = [
+    "ApprovalRejected",
     "AwsCredentials",
     "Block",
     "CachedResult",

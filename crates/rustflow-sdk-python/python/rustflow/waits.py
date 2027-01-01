@@ -32,6 +32,14 @@ class Wait:
     outcome: dict[str, Any] | None = None
 
 
+class ApprovalRejected(RustflowError):
+    """A reviewer rejected the request. Inspect record.outcome for details."""
+
+    def __init__(self, record: Wait):
+        self.record = record
+        super().__init__("approval was rejected")
+
+
 def _milliseconds(seconds: float) -> int:
     if (type(seconds) not in (int, float) or not 0 <= seconds <= 315_360_000):
         raise ValueError("expected a duration between zero and 3650 days")
@@ -134,3 +142,40 @@ class Waits:
     async def wait_signal_async(self, key: str, *, timeout: float | None = None) -> Any:
         record = await asyncio.to_thread(self.open_signal, key, timeout=timeout)
         return self._signal_value(await self._wait_async(key, record))
+
+    def request_approval(self, key: str, prompt: str, *, timeout: float | None = None) -> Wait:
+        """Persist a review request and return its current status without blocking."""
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf8")) > 4096:
+            raise ValueError("approval requires a prompt of 1 to 4096 UTF-8 bytes")
+        duration = None if timeout is None else _milliseconds(timeout)
+        return self._request("PUT", key, {"kind": "approval", "version": self.version,
+                                          "prompt": prompt, "timeout_ms": duration})
+
+    def decide(self, key: str, *, approve: bool, request_id: str,
+               comment: str | None = None) -> Wait:
+        """The server determines the reviewer from the authenticated principal."""
+        if type(approve) is not bool:
+            raise TypeError("approval requires a boolean")
+        if comment is not None and (not isinstance(comment, str) or len(comment.encode("utf8")) > 4096):
+            raise ValueError("approval comments must fit in 4096 UTF-8 bytes")
+        return self._request("POST", key, {"version": self.version, "approve": approve,
+                                           "request_id": _identifier(request_id),
+                                           "comment": comment}, "/decision")
+
+    @staticmethod
+    def _approved(record: Wait) -> Wait:
+        if record.status == "timed_out":
+            raise WaitTimeout("approval deadline expired")
+        if record.status == "rejected":
+            raise ApprovalRejected(record)
+        if record.status != "approved" or record.outcome is None:
+            raise RustflowError("unexpected approval outcome")
+        return record
+
+    def wait_approval(self, key: str, prompt: str, *, timeout: float | None = None) -> Wait:
+        record = self.request_approval(key, prompt, timeout=timeout)
+        return self._approved(self._wait(key, record))
+
+    async def wait_approval_async(self, key: str, prompt: str, *, timeout: float | None = None) -> Wait:
+        record = await asyncio.to_thread(self.request_approval, key, prompt, timeout=timeout)
+        return self._approved(await self._wait_async(key, record))
