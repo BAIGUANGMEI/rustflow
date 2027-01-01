@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.6.0] - 2027-01-01
+
+### Million-run history
+- Benchmark the real HTTP list API against an isolated PostgreSQL 17 database. Check IDs and order on recent, filtered, empty and deep pages across upgrades.
+- Migration 19 indexes stable run history by time, state and deployment. Back up first and budget maintenance time and disk for index creation.
+
 ## [0.5.6] - 2027-01-01
 
 ### Load and regression verification
