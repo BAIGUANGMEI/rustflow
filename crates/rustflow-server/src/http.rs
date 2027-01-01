@@ -1199,8 +1199,9 @@ async fn trigger_deployment(
         .coordinator
         .storage()
         .flow_runs()
-        .create_flow_run(cmd)
+        .create_flow_run_announced(cmd, Some(false))
         .await
+        .map(FlowRunCreation::into_run)
     {
         Ok(run) => {
             for old_run in plan.superseded {
@@ -1220,20 +1221,7 @@ async fn trigger_deployment(
                 state.work_hub.notify_pool(pool_id);
             }
             state.metrics.inc_flow_runs_created();
-            state
-                .coordinator
-                .emit_domain_event(
-                    format!("rustflow.flow-run.{}", run.state_type.as_str()),
-                    run.id.to_string(),
-                    "flow_run",
-                    json!({
-                        "flow_id": run.flow_id,
-                        "deployment_id": run.deployment_id,
-                        "name": run.name,
-                        "state_type": run.state_type,
-                    }),
-                )
-                .await;
+
             (StatusCode::CREATED, Json(json!({ "flow_run": run }))).into_response()
         }
         Err(err) => error_response(err),
@@ -1327,7 +1315,7 @@ async fn backfill_deployment(
             .coordinator
             .storage()
             .flow_runs()
-            .create_flow_run_with_outcome(cmd)
+            .create_flow_run_announced(cmd, Some(true))
             .await
         {
             Ok(FlowRunCreation::Existing(run)) => created_runs.push(run),
@@ -1339,21 +1327,7 @@ async fn backfill_deployment(
                     state.work_hub.notify_pool(pool_id);
                 }
                 state.metrics.inc_flow_runs_created();
-                state
-                    .coordinator
-                    .emit_domain_event(
-                        format!("rustflow.flow-run.{}", run.state_type.as_str()),
-                        run.id.to_string(),
-                        "flow_run",
-                        json!({
-                            "flow_id": run.flow_id,
-                            "deployment_id": run.deployment_id,
-                            "name": run.name,
-                            "state_type": run.state_type,
-                            "backfill": true,
-                        }),
-                    )
-                    .await;
+
                 created_runs.push(run);
             }
             Err(err) => return error_response(err),

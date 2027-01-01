@@ -553,12 +553,15 @@ impl WorkerService for WorkerGrpcService {
                     match self
                         .storage
                         .flow_runs()
-                        .apply_flow_run_state(ApplyFlowRunState {
-                            flow_run_id,
-                            expected_version: run.version,
-                            state: target_state,
-                            reason: Some(req.message.clone()),
-                        })
+                        .transition_with_origin(
+                            ApplyFlowRunState {
+                                flow_run_id,
+                                expected_version: run.version,
+                                state: target_state,
+                                reason: Some(req.message.clone()),
+                            },
+                            rustflow_storage::TransitionOrigin::Worker(req.worker_id.clone()),
+                        )
                         .await
                     {
                         Ok(_) => {
@@ -583,16 +586,6 @@ impl WorkerService for WorkerGrpcService {
                     if let Some(ref metrics) = self.metrics {
                         metrics.inc_flow_run_state(target_type);
                     }
-                    self.emit_event(
-                        format!("rustflow.flow-run.{}", target_type.as_str()),
-                        flow_run_id.to_string(),
-                        "flow_run",
-                        json!({
-                            "worker_id": req.worker_id,
-                            "message": req.message,
-                        }),
-                    )
-                    .await;
                 }
             }
             "process_started" | "process_exited" => {

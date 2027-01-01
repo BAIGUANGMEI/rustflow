@@ -118,6 +118,14 @@ impl FlowRunRepo for SqliteStorage {
     }
 
     async fn create_flow_run_with_outcome(&self, cmd: CreateFlowRun) -> Result<FlowRunCreation> {
+        self.create_flow_run_announced(cmd, None).await
+    }
+
+    async fn create_flow_run_announced(
+        &self,
+        cmd: CreateFlowRun,
+        backfill: Option<bool>,
+    ) -> Result<FlowRunCreation> {
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
 
         let now = encode_ts(now_utc());
@@ -208,8 +216,17 @@ impl FlowRunRepo for SqliteStorage {
         .await
         .map_err(map_sqlx_err)?;
 
+        let run = row_to_flow_run(&row)?;
+        if let Some(backfill) = backfill {
+            let event = crate::delivery::flow_event(
+                &run,
+                None,
+                crate::TransitionOrigin::Creation { backfill },
+            );
+            super::events::insert_event(&mut tx, &event).await?;
+        }
         tx.commit().await.map_err(map_sqlx_err)?;
-        row_to_flow_run(&row).map(FlowRunCreation::Created)
+        Ok(FlowRunCreation::Created(run))
     }
 
     async fn get_flow_run(&self, id: FlowRunId) -> Result<FlowRun> {
@@ -340,6 +357,15 @@ impl FlowRunRepo for SqliteStorage {
     }
 
     async fn apply_flow_run_state(&self, cmd: ApplyFlowRunState) -> Result<FlowRun> {
+        self.transition_with_origin(cmd, crate::TransitionOrigin::Standard)
+            .await
+    }
+
+    async fn transition_with_origin(
+        &self,
+        cmd: ApplyFlowRunState,
+        origin: crate::TransitionOrigin,
+    ) -> Result<FlowRun> {
         let mut tx = self.write_pool().begin().await.map_err(map_sqlx_err)?;
         let id_str = encode_uuid(cmd.flow_run_id.into_uuid());
 
@@ -461,8 +487,11 @@ impl FlowRunRepo for SqliteStorage {
         .await
         .map_err(map_sqlx_err)?;
 
+        let run = row_to_flow_run(&updated)?;
+        let event = crate::delivery::flow_event(&run, cmd.reason.as_deref(), origin);
+        super::events::insert_event(&mut tx, &event).await?;
         tx.commit().await.map_err(map_sqlx_err)?;
-        row_to_flow_run(&updated)
+        Ok(run)
     }
 
     async fn list_state_transitions(

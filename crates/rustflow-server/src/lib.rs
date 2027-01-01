@@ -300,7 +300,6 @@ fn spawn_background_services(
 ) -> Vec<tokio::task::JoinHandle<()>> {
     let notify_hub = state.work_hub.clone();
     let sched_signals = state.signals.clone();
-    let sched_events = state.events.clone();
     let cancel_cb: Arc<dyn Fn(rustflow_core::FlowRunId, String) + Send + Sync> =
         Arc::new(move |flow_run_id, reason| {
             let signal = rustflow_proto::v1::ControlSignal {
@@ -313,55 +312,18 @@ fn spawn_background_services(
                 )),
             };
             sched_signals.publish(flow_run_id, signal);
-            let events = sched_events.clone();
-            tokio::spawn(async move {
-                let now = rustflow_core::now_utc();
-                let _ = events
-                    .ingest(rustflow_core::Event {
-                        id: rustflow_core::EventId::new(),
-                        name: "rustflow.flow-run.cancelling".to_string(),
-                        resource_id: flow_run_id.to_string(),
-                        resource_kind: "flow_run".to_string(),
-                        payload: serde_json::json!({ "reason": reason }),
-                        occurred_at: now,
-                        received_at: now,
-                    })
-                    .await;
-            });
         });
     let scheduler = SchedulerService::new(state.storage.clone(), state.scheduler_config)
         .with_work_notifier(Arc::new(move |pool_id| notify_hub.notify_pool(pool_id)))
         .with_cancel_notifier(cancel_cb.clone());
     let reaper_notify_hub = state.work_hub.clone();
-    let reaper_events = state.events.clone();
     let reaper_metrics = state.metrics.clone();
     let reaper = LeaseReaperService::new(state.storage.clone(), state.reaper_config)
         .with_work_notifier(Arc::new(move |pool_id| {
             reaper_notify_hub.notify_pool(pool_id)
         }))
-        .with_state_change_hook(Arc::new(move |run, to_state, reason| {
+        .with_state_change_hook(Arc::new(move |_, to_state, _| {
             reaper_metrics.inc_flow_run_state(to_state);
-            let events = reaper_events.clone();
-            tokio::spawn(async move {
-                let now = rustflow_core::now_utc();
-                let _ = events
-                    .ingest(rustflow_core::Event {
-                        id: rustflow_core::EventId::new(),
-                        name: format!("rustflow.flow-run.{}", to_state.as_str()),
-                        resource_id: run.id.to_string(),
-                        resource_kind: "flow_run".to_string(),
-                        payload: serde_json::json!({
-                            "flow_id": run.flow_id,
-                            "deployment_id": run.deployment_id,
-                            "state_type": to_state,
-                            "reason": reason,
-                            "source": "reaper",
-                        }),
-                        occurred_at: now,
-                        received_at: now,
-                    })
-                    .await;
-            });
         }));
 
     let action_work_hub = state.work_hub.clone();

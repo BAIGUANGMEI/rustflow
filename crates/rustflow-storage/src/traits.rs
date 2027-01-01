@@ -265,6 +265,20 @@ pub trait FlowRunRepo: Send + Sync {
             .map(FlowRunCreation::Created)
     }
 
+    /// An API creation emits a state event only for the winning insert.
+    async fn create_flow_run_announced(
+        &self,
+        cmd: CreateFlowRun,
+        backfill: Option<bool>,
+    ) -> Result<FlowRunCreation>;
+
+    /// Attach producer context to the event committed with a state transition.
+    async fn transition_with_origin(
+        &self,
+        cmd: ApplyFlowRunState,
+        origin: crate::TransitionOrigin,
+    ) -> Result<FlowRun>;
+
     /// Retrieves a flow run by its primary identifier.
     async fn get_flow_run(&self, id: FlowRunId) -> Result<FlowRun>;
 

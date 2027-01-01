@@ -111,3 +111,54 @@ macro_rules! delivery {
 
 delivery!(crate::PostgresStorage, pool, "FOR UPDATE SKIP LOCKED");
 delivery!(crate::SqliteStorage, write_pool, "");
+
+#[derive(Debug)]
+pub enum TransitionOrigin {
+    Standard,
+    Worker(String),
+    Reaper,
+    Creation { backfill: bool },
+}
+
+pub(crate) fn flow_event(
+    run: &rustflow_core::FlowRun,
+    reason: Option<&str>,
+    origin: TransitionOrigin,
+) -> rustflow_core::Event {
+    use serde_json::json;
+    let mut payload = json!({
+        "flow_id":run.flow_id, "deployment_id":run.deployment_id, "name":run.name,
+        "state_type":run.state_type,"state_name":run.state_name,"version":run.version,
+        "message":run.state_message,"reason":reason
+    });
+    match origin {
+        TransitionOrigin::Worker(id) => payload["worker_id"] = json!(id),
+        TransitionOrigin::Reaper => payload["source"] = json!("reaper"),
+        TransitionOrigin::Creation { backfill: true } => payload["backfill"] = json!(true),
+        _ => {}
+    }
+    let now = rustflow_core::now_utc();
+    rustflow_core::Event {
+        id: rustflow_core::EventId::new(),
+        name: format!("rustflow.flow-run.{}", run.state_type.as_str()),
+        resource_id: run.id.to_string(),
+        resource_kind: "flow_run".into(),
+        payload,
+        occurred_at: now,
+        received_at: now,
+    }
+}
+
+pub(crate) fn task_event(run: &rustflow_core::TaskRun) -> rustflow_core::Event {
+    let now = rustflow_core::now_utc();
+    rustflow_core::Event {
+        id: rustflow_core::EventId::new(),
+        name: format!("rustflow.task-run.{}", run.state_type.as_str()),
+        resource_id: run.id.to_string(),
+        resource_kind: "task_run".into(),
+        payload: serde_json::json!({"flow_run_id":run.flow_run_id,"task_key":run.task_key,
+            "state_type":run.state_type,"attempt":run.attempt,"version":run.version}),
+        occurred_at: now,
+        received_at: now,
+    }
+}

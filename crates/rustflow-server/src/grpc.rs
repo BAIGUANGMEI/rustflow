@@ -281,19 +281,22 @@ impl OrchestrationService for OrchestrationGrpcService {
             .coordinator
             .storage()
             .flow_runs()
-            .create_flow_run_with_outcome(CreateFlowRun {
-                flow_id,
-                deployment_id,
-                work_pool_id,
-                work_queue_id: None,
-                parent_task_run_id,
-                root_flow_run_id,
-                name: req.name,
-                initial_state,
-                parameters,
-                idempotency_key: req.idempotency_key,
-                skip_late_expiration: false,
-            })
+            .create_flow_run_announced(
+                CreateFlowRun {
+                    flow_id,
+                    deployment_id,
+                    work_pool_id,
+                    work_queue_id: None,
+                    parent_task_run_id,
+                    root_flow_run_id,
+                    name: req.name,
+                    initial_state,
+                    parameters,
+                    idempotency_key: req.idempotency_key,
+                    skip_late_expiration: false,
+                },
+                Some(false),
+            )
             .await
             .map_err(map_err_to_status)?;
         let run = match outcome {
@@ -328,19 +331,6 @@ impl OrchestrationService for OrchestrationGrpcService {
         if let Some(metrics) = self.coordinator.metrics() {
             metrics.inc_flow_runs_created();
         }
-        self.coordinator
-            .emit_domain_event(
-                format!("rustflow.flow-run.{}", run.state_type.as_str()),
-                run.id.to_string(),
-                "flow_run",
-                serde_json::json!({
-                    "flow_id": run.flow_id,
-                    "name": run.name,
-                    "state_type": run.state_type,
-                    "version": run.version,
-                }),
-            )
-            .await;
 
         Ok(Response::new(flow_run_to_proto(run)))
     }

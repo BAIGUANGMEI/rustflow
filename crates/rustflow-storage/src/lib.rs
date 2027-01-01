@@ -7,6 +7,7 @@
 
 mod collision;
 mod delivery;
+pub use delivery::TransitionOrigin;
 pub use delivery::{DeliveryJob, DeliveryRepo, Lane, QueueDepth};
 pub mod factory;
 mod lease_policy;

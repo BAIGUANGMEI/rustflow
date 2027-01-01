@@ -281,8 +281,10 @@ impl TaskRunRepo for SqliteStorage {
         .await
         .map_err(map_sqlx_err)?;
 
+        let run = row_to_task_run(&updated)?;
+        super::events::insert_event(&mut tx, &crate::delivery::task_event(&run)).await?;
         tx.commit().await.map_err(map_sqlx_err)?;
-        row_to_task_run(&updated)
+        Ok(run)
     }
 
     async fn find_completed_task_by_cache_key(&self, cache_key: &str) -> Result<Option<TaskRun>> {

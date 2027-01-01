@@ -150,6 +150,14 @@ impl FlowRunRepo for PostgresStorage {
     }
 
     async fn create_flow_run_with_outcome(&self, cmd: CreateFlowRun) -> Result<FlowRunCreation> {
+        self.create_flow_run_announced(cmd, None).await
+    }
+
+    async fn create_flow_run_announced(
+        &self,
+        cmd: CreateFlowRun,
+        backfill: Option<bool>,
+    ) -> Result<FlowRunCreation> {
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
 
         let now = now_utc();
@@ -237,8 +245,16 @@ impl FlowRunRepo for PostgresStorage {
             }
         };
 
-        tx.commit().await.map_err(map_pg_err)?;
         let run = row_to_flow_run(&row)?;
+        if created && let Some(backfill) = backfill {
+            let event = crate::delivery::flow_event(
+                &run,
+                None,
+                crate::TransitionOrigin::Creation { backfill },
+            );
+            super::events::insert_event(&mut tx, &event).await?;
+        }
+        tx.commit().await.map_err(map_pg_err)?;
         Ok(if created {
             FlowRunCreation::Created(run)
         } else {
@@ -366,6 +382,15 @@ impl FlowRunRepo for PostgresStorage {
     }
 
     async fn apply_flow_run_state(&self, cmd: ApplyFlowRunState) -> Result<FlowRun> {
+        self.transition_with_origin(cmd, crate::TransitionOrigin::Standard)
+            .await
+    }
+
+    async fn transition_with_origin(
+        &self,
+        cmd: ApplyFlowRunState,
+        origin: crate::TransitionOrigin,
+    ) -> Result<FlowRun> {
         let mut tx = self.pool().begin().await.map_err(map_pg_err)?;
         let id = cmd.flow_run_id.into_uuid();
 
@@ -485,8 +510,11 @@ impl FlowRunRepo for PostgresStorage {
         .await
         .map_err(map_pg_err)?;
 
+        let run = row_to_flow_run(&updated)?;
+        let event = crate::delivery::flow_event(&run, cmd.reason.as_deref(), origin);
+        super::events::insert_event(&mut tx, &event).await?;
         tx.commit().await.map_err(map_pg_err)?;
-        row_to_flow_run(&updated)
+        Ok(run)
     }
 
     async fn list_state_transitions(

@@ -234,12 +234,15 @@ impl LeaseReaperService {
             match self
                 .storage
                 .flow_runs()
-                .apply_flow_run_state(ApplyFlowRunState {
-                    flow_run_id: run.id,
-                    expected_version: run.version,
-                    state: target,
-                    reason: Some(reason.clone()),
-                })
+                .transition_with_origin(
+                    ApplyFlowRunState {
+                        flow_run_id: run.id,
+                        expected_version: run.version,
+                        state: target,
+                        reason: Some(reason.clone()),
+                    },
+                    rustflow_storage::TransitionOrigin::Reaper,
+                )
                 .await
             {
                 Ok(updated) => {
@@ -298,12 +301,15 @@ impl LeaseReaperService {
                 match self
                     .storage
                     .flow_runs()
-                    .apply_flow_run_state(ApplyFlowRunState {
-                        flow_run_id: run.id,
-                        expected_version: run.version,
-                        state: target,
-                        reason: Some(reason.clone()),
-                    })
+                    .transition_with_origin(
+                        ApplyFlowRunState {
+                            flow_run_id: run.id,
+                            expected_version: run.version,
+                            state: target,
+                            reason: Some(reason.clone()),
+                        },
+                        rustflow_storage::TransitionOrigin::Reaper,
+                    )
                     .await
                 {
                     Ok(updated) => {
@@ -396,12 +402,15 @@ impl LeaseReaperService {
                 match self
                     .storage
                     .flow_runs()
-                    .apply_flow_run_state(ApplyFlowRunState {
-                        flow_run_id: run.id,
-                        expected_version: run.version,
-                        state: target,
-                        reason: Some(reason.clone()),
-                    })
+                    .transition_with_origin(
+                        ApplyFlowRunState {
+                            flow_run_id: run.id,
+                            expected_version: run.version,
+                            state: target,
+                            reason: Some(reason.clone()),
+                        },
+                        rustflow_storage::TransitionOrigin::Reaper,
+                    )
                     .await
                 {
                     Ok(updated) => {

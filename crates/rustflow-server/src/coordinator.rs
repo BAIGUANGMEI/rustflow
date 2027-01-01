@@ -379,19 +379,6 @@ impl OrchestrationCoordinator {
         if let Some(ref metrics) = self.metrics {
             metrics.inc_flow_run_state(updated.state_type);
         }
-        self.emit_domain_event(
-            format!("rustflow.flow-run.{}", updated.state_type.as_str()),
-            flow_run_id.to_string(),
-            "flow_run",
-            json!({
-                "flow_id": updated.flow_id,
-                "state_type": updated.state_type,
-                "state_name": updated.state_name,
-                "message": updated.state_message,
-                "version": updated.version,
-            }),
-        )
-        .await;
 
         Ok((outcome.decision, updated.version))
     }
@@ -516,19 +503,6 @@ impl OrchestrationCoordinator {
         if let Some(ref metrics) = self.metrics {
             metrics.inc_task_run_state(updated.state_type);
         }
-        self.emit_domain_event(
-            format!("rustflow.task-run.{}", updated.state_type.as_str()),
-            task_run_id.to_string(),
-            "task_run",
-            json!({
-                "flow_run_id": updated.flow_run_id,
-                "task_key": updated.task_key,
-                "state_type": updated.state_type,
-                "attempt": updated.attempt,
-                "version": updated.version,
-            }),
-        )
-        .await;
 
         Ok((outcome.decision, updated.version))
     }
@@ -590,17 +564,7 @@ impl OrchestrationCoordinator {
         } else if let Some(ref metrics) = self.metrics {
             metrics.inc_flow_run_state(updated.state_type);
         }
-        self.emit_domain_event(
-            format!("rustflow.flow-run.{}", updated.state_type.as_str()),
-            flow_run_id.to_string(),
-            "flow_run",
-            json!({
-                "flow_id": updated.flow_id,
-                "reason": reason,
-                "version": updated.version,
-            }),
-        )
-        .await;
+
         Ok(updated)
     }
 }
