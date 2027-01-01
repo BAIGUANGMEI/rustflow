@@ -3,6 +3,32 @@
 See [Endurance and recovery verification](soak.md) for the separate timed
 Webhook-to-Worker workload and failure drills.
 
+## v0.6.6 candidate recheck
+
+The [history samples](performance/0.6.6-history.json) repeat the v0.6.0
+protocol on a second disposable database, now upgrading directly from
+v0.5.6 through migration 21. The endurance run was active on this host.
+The two debug CLIs used the same million rows. Reported times include
+loopback and client overhead and are sensitive to Windows timer resolution.
+
+| Query, 50 per page | v0.5.6 p50 ms | v0.6.6 p50 ms | v0.5.6 p95 ms | v0.6.6 p95 ms |
+|---|---:|---:|---:|
+| Latest | 123.55 | 16.29 | 147.40 | 30.68 |
+| Offset 500,003 | 269.00 | 62.32 | 351.38 | 78.55 |
+| Failed | 45.79 | 15.36 | 47.83 | 30.37 |
+| One deployment | 29.98 | 15.78 | 31.28 | 30.88 |
+| Active (empty) | 15.15 | 15.36 | 27.70 | 27.84 |
+
+The flow_runs relation with indexes grew from 287.5 to 477.4 MiB,
+including the new archive index. Keep this storage and write cost in mind.
+
+One [fleet rerun](performance/0.6.6-fleet.json) verified all 1,000 distinct
+launches. With 4 worker processes and 16 database connections it measured
+814.15 idle commits/s, 2.78 seconds to assign every run and 4.56 seconds
+until every intentional failure had been recorded. Full assignment took
+longer than in the v0.6.1 trials. This sample does not measure the time to
+run 1,000 external jobs or multi-host throughput.
+
 ## v0.6.1 Worker fleet
 
 Four processes run 250 RustflowWorker instances each against one local

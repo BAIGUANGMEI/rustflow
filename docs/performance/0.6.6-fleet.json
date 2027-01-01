@@ -1,0 +1,9 @@
+{
+  "workers": 1000,
+  "processes": 4,
+  "register_s": 1.8439999999973224,
+  "idle_commits_per_s": 814.1496328635553,
+  "claim_s": 2.7810000000026776,
+  "finish_s": 4.563000000001921,
+  "verified_launches": 1000
+}
