@@ -363,45 +363,58 @@ fn spawn_cancel_relay(
     shutdown: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut sub = match broker.subscribe().await {
-            Ok(s) => s,
-            Err(err) => {
-                tracing::warn!(error = %err, "cross-node cancel relay failed to subscribe");
-                return;
-            }
-        };
+        let mut delay = std::time::Duration::from_millis(250);
         loop {
-            tokio::select! {
-                () = shutdown.cancelled() => break,
-                maybe_ev = sub.next() => {
-                    match maybe_ev {
-                        Some(ev) if ev.name == "rustflow.flow-run.cancelling" => {
-                            if let Ok(flow_run_id) = FlowRunId::from_str(&ev.resource_id) {
-                                let reason = ev
-                                    .payload
-                                    .get("reason")
-                                    .and_then(serde_json::Value::as_str)
-                                    .unwrap_or("cancelled remotely")
-                                    .to_string();
-                                signals.publish(
-                                    flow_run_id,
-                                    rustflow_proto::v1::ControlSignal {
-                                        signal_id: ev.id.to_string(),
-                                        flow_run_id: ev.resource_id,
-                                        signal_type: "cancel".to_string(),
-                                        reason,
-                                        emitted_at: Some(rustflow_proto::convert::datetime_to_proto(
-                                            ev.occurred_at,
-                                        )),
-                                    },
-                                );
+            let opened = tokio::select! {
+                ()=shutdown.cancelled()=>return,
+                result=broker.subscribe()=>result,
+            };
+            match opened {
+                Ok(mut sub) => {
+                    delay = std::time::Duration::from_millis(250);
+                    loop {
+                        tokio::select! {
+                            () = shutdown.cancelled() => return,
+                            maybe_ev = sub.next() => {
+                                match maybe_ev {
+                                    Some(ev) if ev.name == "rustflow.flow-run.cancelling" => {
+                                        if let Ok(flow_run_id) = FlowRunId::from_str(&ev.resource_id) {
+                                            let reason = ev
+                                                .payload
+                                                .get("reason")
+                                                .and_then(serde_json::Value::as_str)
+                                                .unwrap_or("cancelled remotely")
+                                                .to_string();
+                                            signals.publish(
+                                                flow_run_id,
+                                                rustflow_proto::v1::ControlSignal {
+                                                    signal_id: ev.id.to_string(),
+                                                    flow_run_id: ev.resource_id,
+                                                    signal_type: "cancel".to_string(),
+                                                    reason,
+                                                    emitted_at: Some(rustflow_proto::convert::datetime_to_proto(
+                                                        ev.occurred_at,
+                                                    )),
+                                                },
+                                            );
+                                        }
+                                    }
+                                    Some(_) => {}
+                                    None => break,
+                                }
                             }
                         }
-                        Some(_) => {}
-                        None => break,
                     }
                 }
+                Err(err) => tracing::warn!(error=%err,"cancel relay will retry its subscription"),
             }
+            tokio::select! {
+                ()=shutdown.cancelled()=>return,
+                ()=tokio::time::sleep(delay)=>{}
+            }
+            delay = delay
+                .saturating_mul(2)
+                .min(std::time::Duration::from_secs(5));
         }
     })
 }
