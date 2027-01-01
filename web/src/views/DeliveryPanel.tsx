@@ -1,13 +1,27 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type DeadLetter } from '../lib/api';
-import { useI18n } from '../i18n';
+import { useI18n, type TranslationKey } from '../i18n';
 import { QueryErrorBanner } from '../components/ui/Primitives';
 
 const stages = ['publish', 'evaluate', 'action'] as const;
 
+const failureLabels = new Map<string, TranslationKey>([
+  ['broker publication failed', 'delivery.publishFailed'],
+  ['evaluation failed', 'delivery.evaluationFailed'],
+  ['invalid action configuration', 'delivery.invalidConfig'],
+  ['invalid action snapshot', 'delivery.invalidSnapshot'],
+  ['action target not found', 'delivery.missingTarget'],
+  ['action storage error', 'delivery.storageError'],
+  ['action execution failed or result unknown', 'delivery.uncertain'],
+]);
+
 export function DeliveryPanel() {
   const { t, lang } = useI18n();
+  const describe = (message: string | null) => {
+    const label = message && failureLabels.get(message);
+    return label ? t(label) : message;
+  };
   const client = useQueryClient();
   const [cursor, setCursor] = useState(0);
   const [review, setReview] = useState<DeadLetter | null>(null);
@@ -34,20 +48,20 @@ export function DeliveryPanel() {
   return (
     <section className="rf-card min-w-0 overflow-hidden text-[13px]" aria-label={t('delivery.title')}>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[420px] text-right tabular-nums">
+        <table className="w-full text-right text-xs tabular-nums sm:text-[13px]">
           <thead className="bg-[var(--surface-2)] text-[var(--text-secondary)]">
             <tr>{(['queue', 'pending', 'age', 'dead'] as const).map((key) => (
-              <th key={key} scope="col" className="px-4 py-3 font-medium first:text-left">{t(`delivery.${key}`)}</th>
+              <th key={key} scope="col" className="px-1.5 sm:px-4 py-3 font-medium first:text-left">{t(`delivery.${key}`)}</th>
             ))}</tr>
           </thead>
           <tbody>{stages.map((stage) => {
             const depth = status.data.queues[stage];
             return (
               <tr key={stage} className="border-b border-[var(--border)]">
-                <th scope="row" className="px-4 py-3 text-left font-medium">{t(`delivery.${stage}`)}</th>
-                <td className="px-4">{depth.pending.toLocaleString(lang)}</td>
-                <td className="px-4">{depth.pending ? Math.ceil(depth.oldest_age_ms / 1000) + ' s' : '—'}</td>
-                <td className={depth.dead ? 'px-4 font-semibold text-[var(--bad)]' : 'px-4'}>{depth.dead}</td>
+                <th scope="row" className="px-1.5 sm:px-4 py-3 text-left font-medium">{t(`delivery.${stage}`)}</th>
+                <td className="px-1.5 sm:px-4">{depth.pending.toLocaleString(lang)}</td>
+                <td className="px-1.5 sm:px-4">{depth.pending ? Math.ceil(depth.oldest_age_ms / 1000) + ' s' : '—'}</td>
+                <td className={depth.dead ? 'px-1.5 sm:px-4 font-semibold text-[var(--bad)]' : 'px-1.5 sm:px-4'}>{depth.dead}</td>
               </tr>
             );
           })}</tbody>
@@ -63,7 +77,7 @@ export function DeliveryPanel() {
         <article key={job.kind + job.job_id} className="border-t border-[var(--border)] p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1 basis-56">
-              <div className="font-medium">{t(`delivery.${job.kind}`)} · {job.last_error}</div>
+              <div className="font-medium">{t(`delivery.${job.kind}`)} · {describe(job.last_error)}</div>
               <div className="mt-1 break-all font-mono-code text-xs text-[var(--text-secondary)]">{job.job_id}</div>
               <div className="mt-1 text-xs text-[var(--text-secondary)]">
                 {new Date(job.created_ms).toLocaleString(lang)} · {t('delivery.attempts')} {job.attempts}

@@ -5,7 +5,7 @@ chunk-AutomationsView-TFeIpHpCxxNM.js
 chunk-BlocksView-B-klgemrDkDO.js
 chunk-ConcurrencyView-BPwh-ezm3VFi.js
 chunk-DeploymentsView-BN7TXwYIlGiq.js
-chunk-EventsView-Bv6QSu5ZWAjw.js
+chunk-EventsView-Cu4iVyWNIIlr.js
 chunk-FlowRunsView-B7MxquHb8QI7.js
 chunk-GlobalLogsView-BYg-rdPdtINN.js
 chunk-LogConsole-DnY8L1Xt3I0d.js
