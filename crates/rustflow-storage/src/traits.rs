@@ -20,11 +20,25 @@ use uuid::Uuid;
 
 use crate::collision::{ScheduledTrigger, SupersededRun, select_superseded};
 
+/// Instantaneous primary connection budget. SQLite reports the single
+/// writer pool, including in-memory databases with one shared connection.
+#[derive(Clone, Copy, Debug)]
+pub struct PrimaryPoolUsage {
+    pub size: u32,
+    pub idle: usize,
+    pub maximum: u32,
+}
+
 /// Unified storage backend facade held by orchestration services (`Arc<dyn StorageBackend>`).
 #[async_trait]
 pub trait StorageBackend: Send + Sync + std::fmt::Debug {
     /// Returns the short backend identifier (`"sqlite"` or `"postgres"`).
     fn backend_name(&self) -> &'static str;
+
+    /// No connection is acquired to sample these counters.
+    fn primary_pool_usage(&self) -> Option<PrimaryPoolUsage> {
+        None
+    }
 
     /// Verifies database connectivity with a lightweight probe.
     async fn health_check(&self) -> Result<()>;

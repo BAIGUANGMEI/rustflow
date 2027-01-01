@@ -708,6 +708,19 @@ async fn m3_single_port_grpc_event_service_sse_metrics_and_web_ui() {
 
     // 2. Prometheus metrics endpoint on GET /metrics
     let (m_status, m_ct, m_body) = srv.http_raw(Method::GET, "/metrics", None).await;
+    for metric in [
+        "rustflow_db_pool_size",
+        "rustflow_db_pool_idle",
+        "rustflow_db_pool_max",
+    ] {
+        assert!(m_body.lines().any(|line| {
+            line.starts_with(metric)
+                && line
+                    .split_whitespace()
+                    .nth(1)
+                    .is_some_and(|n| n.parse::<usize>().is_ok())
+        }));
+    }
     assert_eq!(m_status, StatusCode::OK);
     assert!(
         m_ct.contains("text/plain"),

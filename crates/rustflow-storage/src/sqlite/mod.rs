@@ -151,6 +151,15 @@ impl SqliteStorage {
 
 #[async_trait]
 impl StorageBackend for SqliteStorage {
+    fn primary_pool_usage(&self) -> Option<crate::traits::PrimaryPoolUsage> {
+        let pool = &self.write_pool;
+        Some(crate::traits::PrimaryPoolUsage {
+            size: pool.size(),
+            idle: pool.num_idle(),
+            maximum: pool.options().get_max_connections(),
+        })
+    }
+
     fn backend_name(&self) -> &'static str {
         "sqlite"
     }

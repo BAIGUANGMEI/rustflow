@@ -481,6 +481,16 @@ async fn replay_delivery(
 async fn prometheus_metrics(State(state): State<HttpState>) -> impl IntoResponse {
     use std::fmt::Write;
     let mut out = state.metrics.render_prometheus();
+    if let Some(usage) = state.coordinator.storage().primary_pool_usage() {
+        for (label, value) in [
+            ("size", usage.size as usize),
+            ("idle", usage.idle),
+            ("max", usage.maximum as usize),
+        ] {
+            let _ = writeln!(out, "# TYPE rustflow_db_pool_{label} gauge");
+            let _ = writeln!(out, "rustflow_db_pool_{label} {value}");
+        }
+    }
     if let Ok(queues) = depths(&state).await {
         out.push_str("# TYPE rustflow_delivery_pending gauge\n# TYPE rustflow_delivery_oldest_age_seconds gauge\n# TYPE rustflow_dead_letters gauge\n");
         for (lane, depth) in queues {
