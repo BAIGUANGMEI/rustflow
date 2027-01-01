@@ -119,6 +119,9 @@ enum BeforeLaunch {
     Reassigned,
     NewClaimCancelling,
     StartRejected,
+    StartUnavailable,
+    RetryCancellation,
+    RetryTemplateFailure,
     CompletedBeforeStart,
     ReassignedBeforeStart,
     CancelledBeforeStart,
@@ -145,7 +148,9 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
 
     let storage = Arc::new(SqliteStorage::connect_in_memory(5000, true).await.unwrap());
     let directory = tempfile::tempdir().unwrap();
-    let command = if cfg!(windows) {
+    let command = if scenario == BeforeLaunch::RetryTemplateFailure {
+        vec![""]
+    } else if cfg!(windows) {
         vec!["cmd", "/D", "/C", "echo launched>>marker.txt"]
     } else {
         vec!["sh", "-c", "echo launched >> marker.txt"]
@@ -212,7 +217,9 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
                     let next_state = match scenario {
                         BeforeLaunch::Completed => Some(RunState::completed()),
                         BeforeLaunch::Running => Some(RunState::running()),
-                        BeforeLaunch::Cancelling => Some(RunState::cancelling()),
+                        BeforeLaunch::Cancelling | BeforeLaunch::RetryCancellation => {
+                            Some(RunState::cancelling())
+                        }
                         BeforeLaunch::Cancelled => Some(RunState::cancelled()),
                         BeforeLaunch::Reassigned => Some(RunState::pending()),
                         BeforeLaunch::NewClaimCancelling => {
@@ -228,6 +235,16 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
                 }
                 if path.ends_with("/ReportInfraEvent") {
                     let first = calls.reports.fetch_add(1, Ordering::SeqCst) == 0;
+                    if scenario == BeforeLaunch::StartUnavailable
+                        || (first
+                            && matches!(
+                                scenario,
+                                BeforeLaunch::RetryTemplateFailure
+                                    | BeforeLaunch::RetryCancellation
+                            ))
+                    {
+                        return tonic::Status::unavailable("report unavailable").into_http();
+                    }
                     if scenario == BeforeLaunch::StartRejected {
                         return tonic::Status::failed_precondition("claim lost").into_http();
                     }
@@ -309,7 +326,9 @@ async fn check_launch(scenario: BeforeLaunch, expected_state: StateType) {
     let expected_reports = match scenario {
         _ if launched => 2,
         BeforeLaunch::CancelledBeforeStart | BeforeLaunch::CancelledWhileAcknowledging => 2,
+        BeforeLaunch::RetryCancellation | BeforeLaunch::RetryTemplateFailure => 2,
         BeforeLaunch::StartRejected
+        | BeforeLaunch::StartUnavailable
         | BeforeLaunch::Cancelling
         | BeforeLaunch::CompletedBeforeStart
         | BeforeLaunch::ReassignedBeforeStart
@@ -389,4 +408,11 @@ async fn launch_handles_a_cancel_signal_even_if_the_start_response_stalls() {
         StateType::Cancelled,
     )
     .await;
+}
+
+#[tokio::test]
+async fn transient_report_errors_retry_only_guarded_state_changes() {
+    check_launch(BeforeLaunch::StartUnavailable, StateType::Pending).await;
+    check_launch(BeforeLaunch::RetryCancellation, StateType::Cancelled).await;
+    check_launch(BeforeLaunch::RetryTemplateFailure, StateType::Crashed).await;
 }

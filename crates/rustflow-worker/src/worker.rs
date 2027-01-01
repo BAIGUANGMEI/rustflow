@@ -154,10 +154,10 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Only for idempotent RPCs. All three attempts share one deadline, so a
 /// stalled service cannot multiply the time to release an assignment.
-async fn retry_read<T, F: Future<Output = std::result::Result<T, tonic::Status>>>(
+async fn retry_idempotent_rpc<T, F: Future<Output = std::result::Result<T, tonic::Status>>>(
     mut rpc: impl FnMut() -> F,
 ) -> std::result::Result<T, tonic::Status> {
-    tokio::time::timeout(RPC_TIMEOUT, async {
+    rpc_with_timeout(async {
         for delay in [50, 150] {
             match rpc().await {
                 Err(err)
@@ -174,16 +174,15 @@ async fn retry_read<T, F: Future<Output = std::result::Result<T, tonic::Status>>
         rpc().await
     })
     .await
-    .map_err(|_| tonic::Status::deadline_exceeded("timed out checking worker assignment"))?
 }
 
-// Bound only the handshake. A healthy stream can be idle indefinitely.
-async fn open_stream<T>(
+// For streaming responses, bound only the handshake. Healthy streams can be idle indefinitely.
+async fn rpc_with_timeout<T>(
     rpc: impl Future<Output = std::result::Result<T, tonic::Status>>,
 ) -> std::result::Result<T, tonic::Status> {
     tokio::time::timeout(RPC_TIMEOUT, rpc)
         .await
-        .map_err(|_| tonic::Status::deadline_exceeded("timed out opening worker stream"))?
+        .map_err(|_| tonic::Status::deadline_exceeded("worker RPC timed out"))?
 }
 
 /// Long-running worker agent consuming assignments from a `rustflow` server work pool.
@@ -358,7 +357,7 @@ impl RustflowWorker {
                 biased;
                 () = shutdown.cancelled() => break,
                 () = superseded.cancelled() => break,
-                result = open_stream(stream_client.stream_work(request)) => result,
+                result = rpc_with_timeout(stream_client.stream_work(request)) => result,
             };
 
             let mut stream = match stream_res {
@@ -561,7 +560,7 @@ async fn execute_assignment(
     let cancelled_by_signal = Arc::new(AtomicBool::new(false));
     let orch_unary_client = OrchestrationServiceClient::new(unary_channel.clone());
     let orch_client = OrchestrationServiceClient::new(stream_channel);
-    let subscribe = retry_read(|| {
+    let subscribe = retry_idempotent_rpc(|| {
         let mut client = orch_client.clone();
         let request = auth_req(
             v1::SubscribeSignalsRequest {
@@ -677,7 +676,7 @@ async fn execute_assignment(
                     },
                     &signal_headers,
                 );
-                current_stream = open_stream(signal_orch.subscribe_signals(req))
+                current_stream = rpc_with_timeout(signal_orch.subscribe_signals(req))
                     .await
                     .ok()
                     .map(tonic::Response::into_inner);
@@ -854,11 +853,21 @@ impl AssignmentReporter<'_> {
             session_id: self.session_id.clone(),
             expected_version,
         };
-        match self
-            .client
-            .report_infra_event(auth_req(req, self.headers))
-            .await
+        // A versioned state transition can succeed at most once. A launch
+        // event, by contrast, has no state change that would prevent replay.
+        let response = if expected_version.is_some()
+            && matches!(event_kind, "process_failed" | "process_cancelled")
         {
+            retry_idempotent_rpc(|| {
+                let mut client = self.client.clone();
+                let request = auth_req(req.clone(), self.headers);
+                async move { client.report_infra_event(request).await }
+            })
+            .await
+        } else {
+            rpc_with_timeout(self.client.report_infra_event(auth_req(req, self.headers))).await
+        };
+        match response {
             Ok(response) if response.get_ref().acknowledged => true,
             Ok(_) => {
                 tracing::warn!(%flow_run_id, %event_kind, "server declined infra event");
@@ -875,7 +884,7 @@ impl AssignmentReporter<'_> {
     /// unstarted assignment. The same session can claim a later retry of this run.
     async fn is_pending(&mut self, client: &OrchestrationServiceClient<Channel>) -> bool {
         let flow_run_id = self.flow_run_id;
-        let lookup = retry_read(|| {
+        let lookup = retry_idempotent_rpc(|| {
             let mut client = client.clone();
             let request = auth_req(
                 v1::GetFlowRunRequest {
@@ -959,12 +968,32 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn opening_a_stream_times_out_without_limiting_its_lifetime() {
-        let stalled = open_stream::<()>(std::future::pending()).await.unwrap_err();
+        let stalled = rpc_with_timeout::<()>(std::future::pending())
+            .await
+            .unwrap_err();
         assert_eq!(stalled.code(), tonic::Code::DeadlineExceeded);
-        let idle = open_stream(async { Ok(tokio::time::sleep(RPC_TIMEOUT * 2)) })
+        let idle = rpc_with_timeout(async { Ok(tokio::time::sleep(RPC_TIMEOUT * 2)) })
             .await
             .unwrap();
         idle.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_attempts_share_one_rpc_deadline() {
+        let start = tokio::time::Instant::now();
+        let mut attempts = 0;
+        let err = retry_idempotent_rpc(|| {
+            attempts += 1;
+            async {
+                tokio::time::sleep(RPC_TIMEOUT / 2).await;
+                Err::<(), _>(tonic::Status::unavailable("temporary"))
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(attempts, 2);
+        assert!(start.elapsed() < RPC_TIMEOUT + Duration::from_millis(20));
     }
 
     #[tokio::test(start_paused = true)]
