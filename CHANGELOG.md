@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.7.4] - 2027-01-01
+
+### Checkpoint inspection
+- Page through checkpoint metadata without loading results. Use rustflow checkpoint list and checkpoint get for explicit recovery inspection. Both commands use existing API credentials.
+
 ## [0.7.3] - 2027-01-01
 
 ### Asynchronous recovery
