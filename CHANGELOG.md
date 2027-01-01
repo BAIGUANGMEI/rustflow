@@ -2,6 +2,12 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.5.5] - 2027-01-01
+
+### Delivery catch-up
+- Load event bodies and acknowledge successes by claim page. Individual failures retain their retry budgets. Lease checks protect reassigned jobs.
+- Run --suite backlog to preload publication and evaluation work, check delivered IDs and measure time to empty the queues.
+
 ## [0.5.4] - 2027-01-01
 
 ### Work claiming and database capacity
