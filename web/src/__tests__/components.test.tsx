@@ -190,6 +190,27 @@ describe('WebUI interactive components', () => {
     expect(logs).toHaveBeenCalledWith('0');
   });
 
+  it.each(['viewer', 'operator', 'admin'])('limits dashboard operational queries for %s', async (role) => {
+    const fetchSpy = mockJsonFetch({
+      '/auth/whoami': { principal: { role, workspace: '*' } },
+      '/waits/summary': { approvals: 3, signals: 2, timers: 1, blocked_runs: 4 },
+      '/deliveries?limit=0': { queues: {
+        publish: { pending: 4, dead: 1 }, evaluate: { pending: 3, dead: 2 }, action: { pending: 0, dead: 5 },
+      } },
+    });
+    try {
+      withProviders(<OverviewView />);
+      await waitFor(() => expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('/auth/whoami'))).toBe(true));
+      if (role !== 'viewer') expect(await screen.findByRole('link', { name: /Blocked runs 4/ })).toHaveAttribute('href', '#waits');
+      if (role === 'admin') expect(await screen.findByRole('link', { name: /Dead letters 8/ })).toHaveAttribute('href', '#events?view=delivery');
+      const requests = fetchSpy.mock.calls.map(([u]) => String(u));
+      expect(requests.some((url) => url.includes('/waits/summary'))).toBe(role !== 'viewer');
+      expect(requests.some((url) => url.includes('/deliveries'))).toBe(role === 'admin');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('OverviewView uses global totals without requesting every worker, job template or rule', async () => {
     const fetchSpy = mockJsonFetch({
       '/api/v1/overview': {

@@ -8,6 +8,7 @@ export const stateNames: Record<StateType, string> = {
 };
 
 export const zh: Record<TranslationKey, string> = {
+  'ops.unavailable': '状态暂不可用',
   'ops.workerSearch': '按名称或 ID 查找 Worker',
   'ops.empty': '没有匹配的 Worker。',
   'ops.queueRuns': '查看队列 {queue} 的运行',

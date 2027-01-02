@@ -25,7 +25,9 @@ export function EventsView() {
 
   const { data: session } = useQuery({ queryKey: ['whoami'], queryFn: api.whoami });
   const canReview = session?.principal?.role === 'admin' && session.principal.workspace === '*';
-  const [chosen, setMode] = useState<'live' | 'history' | 'delivery'>('live');
+  const [chosen, setMode] = useState<'live' | 'history' | 'delivery'>(() =>
+    window.location.hash === '#events?view=delivery' ? 'delivery' : 'live'
+  );
   const mode = chosen === 'delivery' && !canReview ? 'live' : chosen;
   const [prefix, setPrefix] = useState('');
   const [kind, setKind] = useState('');

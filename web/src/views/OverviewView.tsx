@@ -18,6 +18,7 @@ import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { ThroughputChart, type TimeWindow } from '../components/charts/ThroughputChart';
 import { DurationChart } from '../components/charts/DurationChart';
+import { OperationsSummary } from '../components/OperationsSummary';
 import { StateDonut } from '../components/charts/StateDonut';
 import { IdChip, QueryErrorBanner, RunTimingCell, SegmentedControl, StateBadge } from '../components/ui/Primitives';
 
@@ -234,6 +235,8 @@ export function OverviewView() {
           </div>
         </div>
       </div>
+
+      <OperationsSummary />
 
       {/* Throughput + Donut */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -470,7 +473,8 @@ export function OverviewView() {
                       ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
                       : 'bg-[var(--neutral-soft)] text-[var(--text-muted)]';
                   return (
-                    <div key={p.id} className="flex items-center justify-between px-4 py-2.5">
+                    <button key={p.id} type="button" className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left hover:bg-[var(--surface-hover)]"
+                      onClick={() => navigate('pools', { poolName: p.name })}>
                       <div className="min-w-0">
                         <div className="truncate font-medium text-[var(--text)]">{p.name}</div>
                         <div className="font-mono-code text-xs text-[var(--text-muted)]">
@@ -497,7 +501,7 @@ export function OverviewView() {
                           </>
                         )}
                       </div>
-                    </div>
+                    </button>
                   );
                 })
               )}

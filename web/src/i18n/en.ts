@@ -1,4 +1,5 @@
 export const en = {
+  'ops.unavailable': 'Status unavailable',
   'ops.workerSearch': 'Find worker by name or ID',
   'ops.empty': 'No matching workers.',
   'ops.queueRuns': 'Runs for queue {queue}',
