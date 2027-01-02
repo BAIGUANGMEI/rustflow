@@ -44,10 +44,16 @@ pub fn validate_inventory(devices: &[GpuDevice]) -> Result<()> {
 }
 
 /// An all-or-nothing request for whole devices on a single worker.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GpuRequest {
     pub count: u32,
+    #[serde(default)]
+    pub min_memory_mib: u64,
+    #[serde(default)]
+    pub min_free_mib: u64,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 impl GpuRequest {
@@ -57,12 +63,23 @@ impl GpuRequest {
         };
         let request: Self = serde_json::from_value(value.clone())
             .map_err(|err| RustflowError::InvalidInput(format!("invalid GPU request: {err}")))?;
-        if !(1..=128).contains(&request.count) {
+        request.validate()?;
+        Ok(Some(request))
+    }
+    pub fn validate(&self) -> Result<()> {
+        if self.model.as_ref().is_some_and(|m| {
+            m.trim().is_empty() || m != m.trim() || m.len() > 128 || m.chars().any(char::is_control)
+        }) {
+            return Err(RustflowError::InvalidInput(
+                "gpu.model must be a nonempty device name without surrounding whitespace".into(),
+            ));
+        }
+        if !(1..=128).contains(&self.count) {
             return Err(RustflowError::InvalidInput(
                 "gpu.count must be between 1 and 128".into(),
             ));
         }
-        Ok(Some(request))
+        Ok(())
     }
 }
 

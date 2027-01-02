@@ -841,7 +841,7 @@ impl FlowRunRepo for PostgresStorage {
                             "worker session superseded".to_string(),
                         ));
                     }
-                    if let Some(request) = gpu {
+                    if let Some(request) = &gpu {
                         let metadata: serde_json::Value = r.get("metadata");
                         devices = crate::gpu::available(&metadata, now)?;
                         if devices.len() < request.count as usize {
@@ -1002,7 +1002,7 @@ impl FlowRunRepo for PostgresStorage {
                 LEFT JOIN work_queues q ON q.id = fr.work_queue_id
                 LEFT JOIN deployments d ON d.id = fr.deployment_id
                 WHERE fr.work_pool_id = $1
-                  AND EXISTS (SELECT 1 FROM work_pools WHERE id = $1 AND NOT paused)
+                  AND EXISTS (SELECT 1 FROM work_pools WHERE id = $1 AND NOT paused AND (base_job_template ? 'gpu') = $9)
                   AND fr.state_type = 'scheduled'
                   AND (fr.scheduled_start_time IS NULL OR fr.scheduled_start_time <= $2)
                   AND (q.id IS NULL OR q.paused = FALSE)
@@ -1023,6 +1023,7 @@ impl FlowRunRepo for PostgresStorage {
             .bind(deployment_filter)
             .bind(RunState::AWAITING_DEPLOYMENT)
             .bind(retry_before)
+            .bind(gpu.is_some())
             .fetch_all(&mut *tx)
             .await
             .map_err(map_pg_err)?;
@@ -1130,7 +1131,9 @@ impl FlowRunRepo for PostgresStorage {
             }
         }
 
-        if let Some(run) = claimed.first() {
+        if let (Some(run), Some(request), Some(worker_id), Some(session_id)) =
+            (claimed.first(), gpu, worker_id, session_id)
+        {
             let raw: serde_json::Value = sqlx::query_scalar(
                 "SELECT base_job_template FROM work_pools WHERE id = $1 FOR SHARE",
             )
@@ -1140,22 +1143,20 @@ impl FlowRunRepo for PostgresStorage {
             .map_err(map_pg_err)?;
             let template = raw;
             // Guard all legacy pollers and races with concurrent template edits.
-            if rustflow_core::gpu::GpuRequest::from_template(&template)? != gpu {
+            if rustflow_core::gpu::GpuRequest::from_template(&template)?.as_ref() != Some(&request)
+            {
                 tx.rollback().await.map_err(map_pg_err)?;
                 return Ok(Vec::new());
             }
-            if let (Some(request), Some(worker_id), Some(session_id)) = (gpu, worker_id, session_id)
-            {
-                let owner = crate::GpuOwner {
-                    run_id: run.id,
-                    worker_id,
-                    session_id,
-                    claim_version: run.version,
-                };
-                if !Self::reserve_gpus(&mut tx, owner, request, devices, now).await? {
-                    tx.rollback().await.map_err(map_pg_err)?;
-                    return Ok(Vec::new());
-                }
+            let owner = crate::GpuOwner {
+                run_id: run.id,
+                worker_id,
+                session_id,
+                claim_version: run.version,
+            };
+            if !Self::reserve_gpus(&mut tx, owner, request, devices, now).await? {
+                tx.rollback().await.map_err(map_pg_err)?;
+                return Ok(Vec::new());
             }
         }
         tx.commit().await.map_err(map_pg_err)?;

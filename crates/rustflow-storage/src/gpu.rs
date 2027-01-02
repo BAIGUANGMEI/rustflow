@@ -3,12 +3,12 @@
 //! cleaned by a trigger. An active lease survives heartbeats, requeue and archival.
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use rustflow_core::gpu::GpuDevice;
 use rustflow_core::{
     FlowRunId, Result, RustflowError, WorkerId,
     gpu::{GpuRequest, GpuSnapshot, validate_inventory},
 };
 use serde::Serialize;
-use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy)]
@@ -38,7 +38,10 @@ pub trait GpuRepo: Send + Sync {
     async fn release_gpus(&self, owner: GpuOwner) -> Result<u64>;
 }
 
-pub(crate) fn available(metadata: &serde_json::Value, now: DateTime<Utc>) -> Result<Vec<String>> {
+pub(crate) fn available(
+    metadata: &serde_json::Value,
+    now: DateTime<Utc>,
+) -> Result<Vec<GpuDevice>> {
     let Some(raw) = metadata.get("gpu_inventory") else {
         return Ok(Vec::new());
     };
@@ -48,23 +51,7 @@ pub(crate) fn available(metadata: &serde_json::Value, now: DateTime<Utc>) -> Res
     if (now - snapshot.sampled_at).num_seconds().abs() >= 15 {
         return Ok(Vec::new());
     }
-    let mut ids = snapshot
-        .devices
-        .into_iter()
-        .map(|d| d.uuid)
-        .collect::<Vec<_>>();
-    ids.sort_unstable();
-    Ok(ids)
-}
-
-fn select(ids: Vec<String>, held: &HashSet<String>, request: GpuRequest) -> Option<Vec<String>> {
-    let count = request.count as usize;
-    let selected = ids
-        .into_iter()
-        .filter(|id| !held.contains(id))
-        .take(count)
-        .collect::<Vec<_>>();
-    (selected.len() == count && count != 0).then_some(selected)
+    Ok(snapshot.devices)
 }
 
 // Identical text keys, integer timestamps and parameter order on both backends.
@@ -94,9 +81,10 @@ macro_rules! gpu_repo {
                 tx: &mut sqlx::Transaction<'_, $db>,
                 owner: GpuOwner,
                 request: GpuRequest,
-                ids: Vec<String>,
+                devices: Vec<GpuDevice>,
                 now: DateTime<Utc>,
             ) -> Result<bool> {
+                let ids:Vec<_>=devices.iter().map(|d|d.uuid.clone()).collect();
                 if ids.len() < request.count as usize {
                     return Ok(false);
                 }
@@ -105,9 +93,14 @@ macro_rules! gpu_repo {
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(db_error)?;
-                let Some(selected) = select(ids, &held.into_iter().collect(), request) else {
+                let mut selected = rustflow_gpu_scheduler::plan(
+                    &devices, &held.into_iter().collect(), &request,
+                )?.selected;
+                if selected.is_empty() {
                     return Ok(false);
-                };
+                }
+                // Global insertion order avoids deadlocks even if probes disagree on rankings.
+                selected.sort_unstable();
                 let prior: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM gpu_leases WHERE run_id=$1)",
                 )

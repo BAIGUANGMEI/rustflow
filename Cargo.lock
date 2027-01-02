@@ -2895,6 +2895,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustflow-gpu-scheduler"
+version = "0.12.2"
+dependencies = [
+ "rustflow-core",
+ "serde",
+]
+
+[[package]]
 name = "rustflow-messaging"
 version = "0.12.2"
 dependencies = [
@@ -3043,6 +3051,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "rustflow-core",
+ "rustflow-gpu-scheduler",
  "rustflow-schedule",
  "sea-query",
  "sea-query-sqlx",

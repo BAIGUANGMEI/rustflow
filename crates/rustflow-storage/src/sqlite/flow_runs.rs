@@ -828,7 +828,7 @@ impl FlowRunRepo for SqliteStorage {
                             ));
                         }
                     }
-                    if let Some(request) = gpu {
+                    if let Some(request) = &gpu {
                         let metadata: serde_json::Value =
                             decode_json(r.get("metadata_json"), "workers.metadata_json")?;
                         devices = crate::gpu::available(&metadata, now)?;
@@ -967,16 +967,16 @@ impl FlowRunRepo for SqliteStorage {
                 FROM flow_runs fr
                 LEFT JOIN work_queues q ON q.id = fr.work_queue_id
                 WHERE fr.work_pool_id = ?1
-                  AND EXISTS (SELECT 1 FROM work_pools WHERE id = ?1 AND paused = 0)
+                  AND EXISTS (SELECT 1 FROM work_pools WHERE id = ?1 AND paused = 0 AND (json_type(base_job_template_json, '$.gpu') IS NOT NULL) = ?7)
                   AND fr.state_type = 'scheduled'
                   AND (fr.scheduled_start_time IS NULL OR fr.scheduled_start_time <= ?2)
                   AND (fr.state_name <> ?5 OR fr.updated_at <= ?6)
                   AND (q.id IS NULL OR q.paused = 0)
                 "#,
             );
-            let mut next_idx = 7usize;
+            let mut next_idx = 8usize;
             if deployment_filter.is_some() {
-                sql.push_str(" AND fr.deployment_id = ?7");
+                sql.push_str(" AND fr.deployment_id = ?8");
                 next_idx += 1;
             }
             if !saturated_queues.is_empty() {
@@ -1012,7 +1012,8 @@ impl FlowRunRepo for SqliteStorage {
                 .bind(fetch_limit)
                 .bind(offset)
                 .bind(RunState::AWAITING_DEPLOYMENT)
-                .bind(encode_ts(retry_before));
+                .bind(encode_ts(retry_before))
+                .bind(gpu.is_some());
             if let Some(deployment) = &deployment_filter {
                 query = query.bind(deployment.as_str());
             }
@@ -1108,7 +1109,9 @@ impl FlowRunRepo for SqliteStorage {
             offset += skipped_in_page;
         }
 
-        if let Some(run) = claimed.first() {
+        if let (Some(run), Some(request), Some(worker_id), Some(session_id)) =
+            (claimed.first(), gpu, worker_id, session_id)
+        {
             let raw: String =
                 sqlx::query_scalar("SELECT base_job_template_json FROM work_pools WHERE id = ?1")
                     .bind(&pool_id_str)
@@ -1117,22 +1120,20 @@ impl FlowRunRepo for SqliteStorage {
                     .map_err(map_sqlx_err)?;
             let template = decode_json(&raw, "work_pools.base_job_template_json")?;
             // Guard all legacy pollers and races with concurrent template edits.
-            if rustflow_core::gpu::GpuRequest::from_template(&template)? != gpu {
+            if rustflow_core::gpu::GpuRequest::from_template(&template)?.as_ref() != Some(&request)
+            {
                 tx.rollback().await.map_err(map_sqlx_err)?;
                 return Ok(Vec::new());
             }
-            if let (Some(request), Some(worker_id), Some(session_id)) = (gpu, worker_id, session_id)
-            {
-                let owner = crate::GpuOwner {
-                    run_id: run.id,
-                    worker_id,
-                    session_id,
-                    claim_version: run.version,
-                };
-                if !Self::reserve_gpus(&mut tx, owner, request, devices, now).await? {
-                    tx.rollback().await.map_err(map_sqlx_err)?;
-                    return Ok(Vec::new());
-                }
+            let owner = crate::GpuOwner {
+                run_id: run.id,
+                worker_id,
+                session_id,
+                claim_version: run.version,
+            };
+            if !Self::reserve_gpus(&mut tx, owner, request, devices, now).await? {
+                tx.rollback().await.map_err(map_sqlx_err)?;
+                return Ok(Vec::new());
             }
         }
         tx.commit().await.map_err(map_sqlx_err)?;

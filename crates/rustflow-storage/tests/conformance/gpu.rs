@@ -59,14 +59,14 @@ pub(super) async fn leases(backend: Arc<dyn StorageBackend>) {
     }
     assert!(runs.claim_work(claims[0], now).await.unwrap().is_empty());
     assert!(
-        runs.claim_native_work(claims[0], now + Duration::seconds(16), profile)
+        runs.claim_native_work(claims[0], now + Duration::seconds(16), profile.clone())
             .await
             .unwrap()
             .is_empty()
     );
     let (a, b) = tokio::join!(
-        runs.claim_native_work(claims[0], now, profile),
-        runs.claim_native_work(claims[1], now, profile)
+        runs.claim_native_work(claims[0], now, profile.clone()),
+        runs.claim_native_work(claims[1], now, profile.clone())
     );
     let mut won = a.unwrap();
     won.extend(b.unwrap());
@@ -96,7 +96,7 @@ pub(super) async fn leases(backend: Arc<dyn StorageBackend>) {
     .unwrap();
     assert_eq!(workers.release_gpus(stale).await.unwrap(), 0);
     assert!(
-        runs.claim_native_work(claims[0], now, profile)
+        runs.claim_native_work(claims[0], now, profile.clone())
             .await
             .unwrap()
             .is_empty()
@@ -104,7 +104,7 @@ pub(super) async fn leases(backend: Arc<dyn StorageBackend>) {
     assert_eq!(workers.release_gpus(owner).await.unwrap(), 2);
     assert_eq!(workers.release_gpus(owner).await.unwrap(), 0);
     let next = runs
-        .claim_native_work(claims[0], now, profile)
+        .claim_native_work(claims[0], now, profile.clone())
         .await
         .unwrap()
         .pop()
