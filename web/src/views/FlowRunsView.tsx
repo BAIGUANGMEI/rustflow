@@ -295,7 +295,7 @@ export function FlowRunsView() {
           <label className="flex size-[var(--control-md)] cursor-pointer items-center justify-center">
             <input
               type="checkbox"
-              aria-label={`Select run ${r.name}`}
+              aria-label={t('runs.selectRun', { name: r.name })}
               checked={selectedIds.has(r.id)}
               onChange={() => toggleSelect(r.id)}
               className="size-4 cursor-pointer accent-[var(--accent)]"
@@ -309,7 +309,7 @@ export function FlowRunsView() {
               e.stopPropagation();
               openRunDrawer(r.id);
             }}
-            className="min-h-6 cursor-pointer text-left font-medium text-[var(--text)] hover:text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline max-sm:max-w-32 max-sm:wrap-anywhere"
+            className="min-h-8 max-sm:min-h-11 cursor-pointer text-left font-medium text-[var(--text)] hover:text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline max-sm:max-w-32 max-sm:wrap-anywhere"
           >
             {r.name}
           </button>
@@ -321,22 +321,23 @@ export function FlowRunsView() {
           <StateBadge state={r.state_type} />
         </td>
         <td
+          data-label={t('col.duration')}
           className={`font-mono-code tnum whitespace-nowrap ${
             phase === 'active' ? 'font-medium text-[var(--accent)]' : 'text-[var(--text-secondary)]'
           }`}
         >
           {durationVal}
         </td>
-        <td className="font-mono-code text-caption text-[var(--text-secondary)]">
+        <td data-label={t('col.flow')} className="font-mono-code text-caption text-[var(--text-secondary)]">
           {flowMap.get(r.flow_id) ?? r.flow_id.slice(0, 8)}
         </td>
-        <td className="text-caption text-[var(--text-secondary)]">
+        <td data-label={t('col.deployment')} className="text-caption text-[var(--text-secondary)]">
           {r.deployment_id ? (depMap.get(r.deployment_id) ?? r.deployment_id.slice(0, 8)) : '—'}
         </td>
-        <td className="font-mono-code text-caption text-[var(--text-muted)]">
+        <td data-label={t('col.pool')} className="font-mono-code text-caption text-[var(--text-muted)]">
           {r.work_pool_id ? (poolMap.get(r.work_pool_id) ?? r.work_pool_id.slice(0, 8)) : '—'}
         </td>
-        <td>
+        <td data-label={t('col.timeline')}>
           <RunTimingCell run={r} nowMs={nowTick} />
         </td>
       </tr>
@@ -608,21 +609,21 @@ export function FlowRunsView() {
       {/* Table */}
       <div className="rf-card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="rf-table">
+          <table className="rf-table rf-run-list">
             <thead>
               <tr>
                 <th className="w-10 px-1 py-0">
                   <label className="flex size-[var(--control-md)] cursor-pointer items-center justify-center">
                     <input
                       type="checkbox"
-                      aria-label="Select all runs"
+                      aria-label={t('runs.selectAll')}
                       checked={allChecked}
                       onChange={toggleAll}
                       className="size-4 cursor-pointer accent-[var(--accent)]"
                     />
                   </label>
                 </th>
-                <th>{t('col.run')}</th>
+                <th><span className="sm:hidden">{t('runs.selectAll')}</span><span className="hidden sm:inline">{t('col.run')}</span></th>
                 <th>{t('col.state')}</th>
                 <th>{t('col.duration')}</th>
                 <th>{t('col.flow')}</th>

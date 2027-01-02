@@ -8,6 +8,8 @@ export const stateNames: Record<StateType, string> = {
 };
 
 export const zh: Record<TranslationKey, string> = {
+  'runs.selectRun': '选择运行 {name}',
+  'runs.selectAll': '选择本页全部运行',
   'ops.unavailable': '状态暂不可用',
   'ops.workerSearch': '按名称或 ID 查找 Worker',
   'ops.empty': '没有匹配的 Worker。',
@@ -325,8 +327,8 @@ export const zh: Record<TranslationKey, string> = {
 
   // Columns
   'col.run': '运行实例',
-  'col.flow': 'Flow',
-  'col.deployment': 'Deployment',
+  'col.flow': '流程',
+  'col.deployment': '部署',
   'col.state': '状态',
   'col.duration': '耗时',
   'col.when': '开始 / 创建时间',

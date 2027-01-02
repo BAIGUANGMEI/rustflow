@@ -352,7 +352,7 @@ export function OverviewView() {
                               e.stopPropagation();
                               openRunDrawer(r.id);
                             }}
-                            className="cursor-pointer text-left font-medium text-[var(--text)] hover:text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline"
+                            className="min-h-8 max-sm:min-h-11 cursor-pointer text-left font-medium text-[var(--text)] hover:text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline"
                           >
                             {r.name}
                           </button>

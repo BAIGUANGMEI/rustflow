@@ -1,4 +1,6 @@
 export const en = {
+  'runs.selectRun': 'Select run {name}',
+  'runs.selectAll': 'Select all runs',
   'ops.unavailable': 'Status unavailable',
   'ops.workerSearch': 'Find worker by name or ID',
   'ops.empty': 'No matching workers.',
