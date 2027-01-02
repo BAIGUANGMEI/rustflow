@@ -18,6 +18,7 @@ import { DeliveryPanel } from '../views/DeliveryPanel';
 import { OverviewView } from '../views/OverviewView';
 import { FlowRunsView } from '../views/FlowRunsView';
 import { DeploymentsView } from '../views/DeploymentsView';
+import { GpuFields } from '../components/WorkerDevices';
 import { WorkPoolsView } from '../views/WorkPoolsView';
 import { AutomationsView } from '../views/AutomationsView';
 import { VariablesView } from '../views/VariablesView';
@@ -1664,6 +1665,46 @@ describe('WebUI interactive components', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('edits GPU requests without discarding template fields', () => {
+    function Editor() {
+      const [template, setTemplate] = React.useState('{"command":["run"],"env":{"CUSTOM":"1"}}');
+      return <><GpuFields template={template} setTemplate={setTemplate} /><output>{template}</output></>;
+    }
+    withProviders(<Editor />);
+    const value = () => JSON.parse(screen.getByRole('status').textContent ?? '{}');
+    fireEvent.click(screen.getByRole('button', { name: 'Add GPU requirement' }));
+    expect(value().gpu).toEqual({ count: 1 });
+    fireEvent.change(screen.getByLabelText('Free per GPU (MiB)'), { target: { value: '2048' } });
+    expect(value().gpu.min_free_mib).toBe(2048);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove GPU requirement' }));
+    expect(value()).toEqual({ command: ['run'], env: { CUSTOM: '1' } });
+  });
+
+  it('shows GPU leases independently of utilization and retains unknown devices', async () => {
+    const now = new Date().toISOString();
+    const spy = mockJsonFetch({
+      '/api/v1/work-pools/1/queues': { work_queues: [] },
+      '/api/v1/work-pools/1/workers': {
+        workers: [{ id: 'w', name: 'probe', status: 'online', last_heartbeat_at: now,
+          metadata: { gpu_inventory: { sampled_at: now, devices: [{ uuid: 'GPU-0', name: 'Board X',
+            total_bytes: 8388608, free_bytes: 3145728, utilization_pct: 0 }] } } }],
+        gpu: { request: { count: 1 }, workers: { w: { reason: 'waiting', placement: { eligible: 0, leased: 1 } } },
+          leases: [{ device_uuid: 'GPU-0', worker_id: 'w', run_id: 'run1', active: true },
+                   { device_uuid: 'GPU-1', worker_id: 'w', run_id: 'run2', active: false }] },
+      },
+      '/api/v1/work-pools': { work_pools: [{ id: '1', name: 'gpu-pool', pool_type: 'process' }] },
+    });
+    try {
+      withProviders(<WorkPoolsView />);
+      await screen.findByText('Board X');
+      expect(screen.getByRole('meter')).toHaveAttribute('aria-valuetext', '5 MiB');
+      expect(screen.getByText('GPU load 0%')).toBeInTheDocument();
+      expect(screen.getByText(/1 leased/)).toBeInTheDocument();
+      expect(screen.getByText('Device not reporting, lease retained')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Active lease.*run1/ })).toBeInTheDocument();
+    } finally { spy.mockRestore(); }
   });
 
   it('WorkPoolsView does not report a failed worker request as an empty pool', async () => {

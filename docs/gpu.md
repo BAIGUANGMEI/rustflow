@@ -40,3 +40,9 @@ The server requires the matching native driver and a fresh sample. The worker ac
 A confirmed exit, including a failed foreground process, releases the original claim. An uncertain exit or lost activation reply retains the reservation. Check the host before clearing a held lease. An offline worker or completed flow alone is insufficient evidence that the process stopped.
 
 With the Python SDK installed, run `python scripts/test_gpu.py target/debug/rustflow` to start a disposable Process worker and validate a small CUDA kernel (compute capability 8.0 or newer). For a local Docker daemon with `python:3.12-slim` already pulled, run `cargo test -p rustflow-worker --all-features --lib nvidia_device_request_runs_cuda_kernel -- --ignored`. Both checks compare the physical CUDA UUID with the assigned UUID.
+
+## Workbench
+
+In Work Pools, edit a Process or Docker template and choose **Add GPU requirement**. Set the per-run count and optional per-device thresholds. Expand a device UUID to copy it. The worker roster shows measured load and memory separately from lease ownership. Select a lease to inspect the corresponding run. The placement explanation covers hardware admission only. Pool, queue and deployment concurrency limits still apply.
+
+`GET /api/v1/work-pools/{id}/workers` returns a nullable `gpu` section with the pool request, a worker-ID map of eligibility and a lease list. Cross-pool holds on visible boards are included. Worker registration session credentials are omitted from this endpoint. A worker sample expires after 15 seconds. Treat previously rendered values as a snapshot if polling is disabled or a refresh fails.

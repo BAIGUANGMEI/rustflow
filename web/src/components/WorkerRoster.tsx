@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import type { Worker } from '../types/api';
+import type { GpuReport, Worker } from '../types/api';
+import { WorkerDevices } from './WorkerDevices';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { formatIsoWithOffset, formatRelTime } from '../lib/format';
@@ -10,7 +11,7 @@ const states = ['all', 'online', 'draining', 'offline'] as const;
 const status = (worker: Worker) =>
   worker.status === 'online' || worker.status === 'draining' ? worker.status : 'offline';
 
-export function WorkerRoster({ workers }: { workers: Worker[] }) {
+export function WorkerRoster({ workers, gpu }: { workers: Worker[]; gpu?: GpuReport | null }) {
   const { t, lang } = useI18n();
   const { resolvedTimeZone } = useWorkbench();
   const [filter, setFilter] = useState<typeof states[number]>('all');
@@ -52,6 +53,7 @@ export function WorkerRoster({ workers }: { workers: Worker[] }) {
               title={formatIsoWithOffset(worker.last_heartbeat_at, resolvedTimeZone)}>
               {formatRelTime(worker.last_heartbeat_at, lang)}
             </time>
+            {gpu && <WorkerDevices worker={worker} gpu={gpu} />}
           </div>
         );
       })}

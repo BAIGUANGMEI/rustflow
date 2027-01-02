@@ -141,6 +141,7 @@ running `rustflow run resume`. The original run remains available for inspection
 - **Distribute work** across workers that launch processes, Docker containers
   or Kubernetes Jobs. Use PostgreSQL and a shared broker for
   multiple server replicas. [Deployment guide](docs/deployment.md) · [Helm chart](deploy/helm/rustflow/)
+- **Schedule native GPU runs** on Process and local Docker workers. Inspect devices with `rustflow gpu list`, preview placement with `rustflow gpu plan` and follow exclusive leases in the [GPU workbench](docs/gpu.md).
 
 Workspaces share operational data. Use separate instances for teams that require data isolation.
 

@@ -32,6 +32,7 @@ import type {
   WorkPool,
   WorkQueue,
   Worker,
+  GpuReport,
   Workspace,
 } from '../types/api';
 
@@ -377,7 +378,7 @@ export const api = {
     paused: boolean;
   }) => apiRequest<{ work_pool: WorkPool }>('/api/v1/work-pools', { method: 'POST', body: payload }),
   listWorkers: (poolId: string, signal?: AbortSignal) =>
-    apiRequest<{ workers: Worker[] }>(`/api/v1/work-pools/${encodeURIComponent(poolId)}/workers`, { signal }),
+    apiRequest<{ workers: Worker[]; gpu?: GpuReport | null }>(`/api/v1/work-pools/${encodeURIComponent(poolId)}/workers`, { signal }),
   listWorkQueues: (poolId: string, signal?: AbortSignal) =>
     apiRequest<{ work_queues: WorkQueue[] }>(`/api/v1/work-pools/${encodeURIComponent(poolId)}/queues`, { signal }),
   upsertWorkQueue: (

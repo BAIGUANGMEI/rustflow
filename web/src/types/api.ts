@@ -123,6 +123,34 @@ export interface WorkQueue {
   updated_at: string;
 }
 
+export interface GpuDevice {
+  uuid: string;
+  name: string;
+  total_bytes: number;
+  free_bytes: number;
+  utilization_pct: number | null;
+  temperature_c: number | null;
+  power_mw: number | null;
+}
+
+export interface GpuLease {
+  device_uuid: string;
+  run_id: string;
+  worker_id: string;
+  claim_version: number;
+  reserved_at_us: number;
+  active: boolean;
+}
+
+export interface GpuReport {
+  request: { count: number } | null;
+  leases: GpuLease[];
+  workers: Record<string, {
+    reason: 'offline' | 'stale' | 'paused' | 'fits' | 'monitor' | 'waiting' | 'unavailable' | 'driver';
+    placement: Record<'eligible' | 'leased' | 'insufficient_capacity' | 'insufficient_free' | 'model_mismatch', number> | null;
+  }>;
+}
+
 export interface Worker {
   id: string;
   work_pool_id: string;

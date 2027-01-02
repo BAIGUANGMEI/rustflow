@@ -117,6 +117,7 @@ print(daily_revenue())
 - 用 Cron、固定间隔或 RRULE **安排定时运行**。可以设置并发上限，指定服务恢复后补跑哪些任务。
 - 用 **Webhook 触发工作流**。服务端在同一事务中保存事件、发件箱记录和自动化收件箱记录，提交后才返回 `202`。消息代理中断时，服务端仍能从数据库读取事件并执行规则。[事件投递与恢复](docs/event-recovery.md)
 - 将工作流**分配给 Worker**。Worker 通过 gRPC 接收任务，以本地进程、Docker 容器或 Kubernetes Job 执行。部署多个服务端副本时，使用 PostgreSQL 和共享消息代理。[部署指南](docs/deployment.md) · [Helm 部署](deploy/helm/rustflow/)
+- **调度原生 GPU 作业**。Process 和本机 Docker Worker 支持按型号和显存独占分配设备。使用 `rustflow gpu list` 检查硬件，使用 `rustflow gpu plan` 预览选卡，并在[管理界面](docs/gpu.md)查看租约和等待原因。
 
 同一实例的工作区共享业务数据。需要数据隔离的团队应使用独立实例。
 

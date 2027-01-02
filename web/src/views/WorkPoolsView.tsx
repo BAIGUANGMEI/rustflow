@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Server, Trash2 } from 'lucide-react';
 import { api, shouldPausePoll } from '../lib/api';
+import { GpuFields } from '../components/WorkerDevices';
 import { WorkerRoster } from '../components/WorkerRoster';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -401,7 +402,7 @@ export function WorkPoolsView() {
                       {t('pools.noWorkers')}
                     </div>
                   ) : (
-                    <WorkerRoster workers={workers} />
+                    <WorkerRoster workers={workers} gpu={workerQueries[idx]?.data?.gpu} />
                   )}
                 </div>
 
@@ -468,6 +469,7 @@ export function WorkPoolsView() {
             />
           </div>
           <div className="sm:col-span-2">
+            {(pType === 'process' || pType === 'docker') && <GpuFields template={pTemplate} setTemplate={setPTemplate} />}
             <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('pools.template')} (JSON)</label>
             <textarea
               rows={8}
