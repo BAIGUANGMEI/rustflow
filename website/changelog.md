@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.12.0] — 2027-01-02
+
+### Native NVIDIA inventory
+- Inspect physical GPUs with `rustflow gpu list`. Read stable UUIDs, memory and optional telemetry directly from NVML on demand. CPU-only hosts need no driver.
+
 ## [0.11.6] — 2027-01-02
 
 ### Mobile run history and keyboard navigation
