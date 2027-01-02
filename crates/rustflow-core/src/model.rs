@@ -84,6 +84,13 @@ impl UpsertWorkPool {
                 "base_job_template must be a JSON object".to_string(),
             ));
         }
+        if crate::gpu::GpuRequest::from_template(&self.base_job_template)?.is_some()
+            && !matches!(self.pool_type.as_str(), "process" | "docker")
+        {
+            return Err(RustflowError::InvalidInput(
+                "native GPU pools require process or docker".into(),
+            ));
+        }
         Ok(())
     }
 

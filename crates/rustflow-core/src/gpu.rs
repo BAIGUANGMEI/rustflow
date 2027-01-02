@@ -43,6 +43,36 @@ pub fn validate_inventory(devices: &[GpuDevice]) -> Result<()> {
     Ok(())
 }
 
+/// An all-or-nothing request for whole devices on a single worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GpuRequest {
+    pub count: u32,
+}
+
+impl GpuRequest {
+    pub fn from_template(template: &serde_json::Value) -> Result<Option<Self>> {
+        let Some(value) = template.get("gpu") else {
+            return Ok(None);
+        };
+        let request: Self = serde_json::from_value(value.clone())
+            .map_err(|err| RustflowError::InvalidInput(format!("invalid GPU request: {err}")))?;
+        if !(1..=128).contains(&request.count) {
+            return Err(RustflowError::InvalidInput(
+                "gpu.count must be between 1 and 128".into(),
+            ));
+        }
+        Ok(Some(request))
+    }
+}
+
+/// Stamped by the control plane on receipt of a session-bound report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GpuSnapshot {
+    pub sampled_at: chrono::DateTime<chrono::Utc>,
+    pub devices: Vec<GpuDevice>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
