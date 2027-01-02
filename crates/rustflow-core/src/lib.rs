@@ -5,6 +5,7 @@ pub mod blocks;
 pub mod config;
 pub mod dag;
 pub mod error;
+pub mod gpu;
 pub mod id;
 pub mod model;
 pub mod schema;

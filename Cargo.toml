@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/rustflow-core",
+    "crates/rustflow-gpu",
     "crates/rustflow-proto",
     "crates/rustflow-schedule",
     "crates/rustflow-storage",
@@ -29,6 +30,7 @@ repository = "https://github.com/BAIGUANGMEI/rustflow"
 [workspace.dependencies]
 # Internal crates
 rustflow-core = { path = "crates/rustflow-core" }
+rustflow-gpu = { path = "crates/rustflow-gpu" }
 rustflow-proto = { path = "crates/rustflow-proto" }
 rustflow-schedule = { path = "crates/rustflow-schedule" }
 rustflow-storage = { path = "crates/rustflow-storage" }
