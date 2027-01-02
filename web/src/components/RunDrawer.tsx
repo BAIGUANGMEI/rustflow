@@ -418,10 +418,11 @@ export function RunDrawer() {
                 <EmptyState message={t('drawer.noTasks')} />
               ) : tasksMode === 'dag' ? (
                 <Deferred>
-                  <TaskDagCanvas taskRuns={taskRuns} onOpenTaskLogs={handleOpenTaskLogs} />
+                  <TaskDagCanvas key={drawerRunId} taskRuns={taskRuns} onOpenTaskLogs={handleOpenTaskLogs} />
                 </Deferred>
               ) : tasksMode === 'gantt' ? (
                 <TaskGanttChart
+                  key={drawerRunId}
                   flowRun={flowRun}
                   taskRuns={taskRuns}
                   onOpenTaskLogs={handleOpenTaskLogs}

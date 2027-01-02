@@ -1,4 +1,7 @@
 export const en = {
+  'graph.search': 'Search tasks by name, key or ID',
+  'graph.slow': 'Longest first',
+  'graph.empty': 'No matching tasks.',
   'graph.members': '{n} tasks',
   'graph.expand': 'Expand parallel tasks',
   'graph.groupHint': 'Groups of four or more completed tasks with the same key and upstream tasks',

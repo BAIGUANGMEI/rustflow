@@ -24,6 +24,7 @@ import { VariablesView } from '../views/VariablesView';
 import { BlocksView } from '../views/BlocksView';
 import { AccessView } from '../views/AccessView';
 import { SchemaParamForm } from '../components/forms/SchemaParamForm';
+import { TaskGanttChart } from '../components/dag/TaskGanttChart';
 import { RunDiagnostics } from '../components/RunDiagnostics';
 import type { ActionSpec, Artifact, FlowRun, TaskRun, PullStep, TriggerSpec } from '../types/api';
 
@@ -172,6 +173,21 @@ describe('WebUI interactive components', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('searches all timeline pages, sorts by measured duration and opens the chosen task logs', () => {
+    const tasks = Array.from({ length: 65 }, (_, i) => ({
+      id: String(i), task_key: 'map', name: 'task-' + i, attempt: 1, state_type: 'completed',
+      start_time: new Date(0).toISOString(), end_time: new Date((i + 1) * 100).toISOString(),
+    } as TaskRun));
+    const logs = vi.fn();
+    withProviders(<TaskGanttChart flowRun={null} taskRuns={tasks} onOpenTaskLogs={logs} />);
+    expect(screen.queryByText('task-64')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Longest first'));
+    expect(screen.getAllByText(/^task-/)[0]).toHaveTextContent('task-64');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'task-0' } });
+    fireEvent.click(screen.getByText('task-0'));
+    expect(logs).toHaveBeenCalledWith('0');
   });
 
   it('OverviewView uses global totals without requesting every worker, job template or rule', async () => {

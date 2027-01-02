@@ -8,6 +8,9 @@ export const stateNames: Record<StateType, string> = {
 };
 
 export const zh: Record<TranslationKey, string> = {
+  'graph.search': '按任务名、任务键或 ID 搜索',
+  'graph.slow': '耗时最长优先',
+  'graph.empty': '没有匹配的任务。',
   'graph.members': '{n} 个任务',
   'graph.expand': '展开并行任务',
   'graph.groupHint': '合并具有相同任务键和上游依赖的 4 个及以上已完成任务',
