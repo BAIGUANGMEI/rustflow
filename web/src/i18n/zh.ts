@@ -8,6 +8,9 @@ export const stateNames: Record<StateType, string> = {
 };
 
 export const zh: Record<TranslationKey, string> = {
+  'ops.workerSearch': '按名称或 ID 查找 Worker',
+  'ops.empty': '没有匹配的 Worker。',
+  'ops.queueRuns': '查看队列 {queue} 的运行',
   'graph.search': '按任务名、任务键或 ID 搜索',
   'graph.slow': '耗时最长优先',
   'graph.empty': '没有匹配的任务。',

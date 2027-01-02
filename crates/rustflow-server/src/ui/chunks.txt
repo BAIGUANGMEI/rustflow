@@ -16,7 +16,7 @@ chunk-TaskDagCanvas-CDdbd9m-3QJM.js
 chunk-VariablesView-DTqUbTTZP-CZ.js
 chunk-WaitDetail-Cp5jtVpbpD9o.js
 chunk-WaitsView-B2uo2ZsKY21D.js
-chunk-WorkPoolsView-DHmN-oinCAbh.js
+chunk-WorkPoolsView-CuRnNK6nXCHw.js
 chunk-icons-CdoimVoL3fpb.js
 chunk-runtime-qTNbrAc5bHCg.js
 chunk-schemaForm-RJd6m8oAgz1X.js

@@ -1,4 +1,7 @@
 export const en = {
+  'ops.workerSearch': 'Find worker by name or ID',
+  'ops.empty': 'No matching workers.',
+  'ops.queueRuns': 'Runs for queue {queue}',
   'graph.search': 'Search tasks by name, key or ID',
   'graph.slow': 'Longest first',
   'graph.empty': 'No matching tasks.',

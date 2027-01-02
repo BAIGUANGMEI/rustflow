@@ -1724,6 +1724,11 @@ describe('WebUI interactive components', () => {
     expect(screen.getByText('worker-offline')).toBeInTheDocument();
     expect(screen.getByText('draining')).toBeInTheDocument();
     expect(screen.getByText('offline')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /offline · 1/ }));
+    expect(screen.queryByText('worker-online')).not.toBeInTheDocument();
+    expect(screen.getByText('worker-offline')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'no match' } });
+    expect(screen.getByText('No matching workers.')).toBeInTheDocument();
     fetchSpy.mockRestore();
   });
 

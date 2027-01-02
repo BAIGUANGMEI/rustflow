@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Server, Trash2 } from 'lucide-react';
 import { api, shouldPausePoll } from '../lib/api';
-import { formatRelTime } from '../lib/format';
+import { WorkerRoster } from '../components/WorkerRoster';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { WorkPool, WorkQueue } from '../types/api';
@@ -37,7 +37,7 @@ const POOL_PRESETS: Record<string, Record<string, unknown>> = {
 };
 
 export function WorkPoolsView() {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const queryClient = useQueryClient();
   const { refreshMs, authModalOpen, navigate, selectedPoolName, toast } = useWorkbench();
   const [pageStart, setPageStart] = useState(0);
@@ -304,7 +304,7 @@ export function WorkPoolsView() {
 
               <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-12">
                 {/* Queues */}
-                <div className="flex flex-col gap-2 lg:col-span-5">
+                <div className="flex min-w-0 flex-col gap-2 lg:col-span-6">
                   <div className="text-caption font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                     {t('pools.queues')} ({queueQueries[idx]?.data ? queues.length : '—'})
                   </div>
@@ -326,7 +326,7 @@ export function WorkPoolsView() {
                         >
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono-code text-caption font-semibold text-[var(--text)]">
+                              <span className="break-all font-mono-code text-caption font-semibold text-[var(--text)]">
                                 {q.name}
                               </span>
                               <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-xs text-[var(--text-secondary)]">
@@ -339,7 +339,12 @@ export function WorkPoolsView() {
                               )}
                             </div>
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button type="button" className="rf-btn rf-btn-ghost rf-btn-xs"
+                              aria-label={t('ops.queueRuns', { queue: q.name })}
+                              onClick={() => navigate('runs', { runsPreset: {
+                                work_pool_id: pool.id, work_queue_id: q.id,
+                              } })}>{t('nav.runs')} →</button>
                             <SwitchToggle
                               checked={!q.paused}
                               tone="ok"
@@ -382,7 +387,7 @@ export function WorkPoolsView() {
                 </div>
 
                 {/* Workers */}
-                <div className="flex flex-col gap-2 lg:col-span-4">
+                <div className="flex min-w-0 flex-col gap-2 lg:col-span-6">
                   <div className="text-caption font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                     {t('pools.workers')} ({workerQueries[idx]?.data ? workers.length : '—'})
                   </div>
@@ -396,56 +401,17 @@ export function WorkPoolsView() {
                       {t('pools.noWorkers')}
                     </div>
                   ) : (
-                    <div className="flex flex-col gap-1.5">
-                      {workers.map((w) => {
-                        const isOnline = w.status === 'online';
-                        const isDraining = w.status === 'draining';
-                        const isOffline = !isOnline && !isDraining;
-                        const dotClass = isOffline
-                          ? 'bg-[var(--text-muted)]'
-                          : isDraining
-                            ? 'bg-[var(--warn)] rf-pulse'
-                            : 'bg-[var(--ok)] rf-pulse';
-                        return (
-                          <div
-                            key={w.id}
-                            className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2"
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
-                              <span className="truncate font-mono-code text-caption text-[var(--text)]">
-                                {w.name}
-                              </span>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              {isDraining && (
-                                <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--warn)]">
-                                  {t('label.draining')}
-                                </span>
-                              )}
-                              {isOffline && (
-                                <span className="rounded-full bg-[var(--neutral-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--text-muted)]">
-                                  {t('label.offline')}
-                                </span>
-                              )}
-                              <span className="font-mono-code text-xs text-[var(--text-muted)]">
-                                {formatRelTime(w.last_heartbeat_at, lang)}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <WorkerRoster workers={workers} />
                   )}
                 </div>
 
                 {/* Template */}
-                <div className="flex flex-col gap-2 lg:col-span-3">
-                  <div className="text-caption font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <details className="min-w-0 lg:col-span-12">
+                  <summary className="cursor-pointer py-2 text-caption font-medium text-[var(--text-secondary)]">
                     {t('pools.template')}
-                  </div>
-                  <CodeBlock value={pool.base_job_template ?? {}} maxHeight="140px" />
-                </div>
+                  </summary>
+                  <CodeBlock value={pool.base_job_template ?? {}} maxHeight="200px" />
+                </details>
               </div>
             </div>
           );
