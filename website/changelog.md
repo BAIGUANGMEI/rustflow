@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.12.1] — 2027-01-02
+
+### GPU worker telemetry
+- Start Process or local Docker workers with `--gpu` to sample NVML on each heartbeat. Both databases fence inventory by session. Failed probes clear stale readings.
+
 ## [0.12.0] — 2027-01-02
 
 ### Native NVIDIA inventory

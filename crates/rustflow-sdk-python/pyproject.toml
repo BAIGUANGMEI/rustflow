@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "rustflow"
-version = "0.12.0"
+version = "0.12.1"
 description = "Python SDK for the rustflow dynamic workflow orchestration engine"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0 OR MIT" }
