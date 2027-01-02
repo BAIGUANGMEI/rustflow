@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.11.4] — 2027-01-02
+
+### Parallel DAGs and task timelines
+- Collapse groups of at least four completed tasks with the same task key and upstream dependencies. Search the responsive Gantt view, put long-running tasks first and open their logs by keyboard. Queued tasks no longer get a fabricated duration bar.
+
 ## [0.11.3] — 2027-01-02
 
 ### Failure diagnosis and recovery

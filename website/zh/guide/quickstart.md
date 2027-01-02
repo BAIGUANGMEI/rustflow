@@ -2,12 +2,12 @@
 
 ## 1. 安装 rustflow
 
-选择你的系统。以下命令从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.11.3) 下载 v0.11.3 并校验文件，无需安装 Rust 或外部数据库。
+选择你的系统。以下命令从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.11.4) 下载 v0.11.4 并校验文件，无需安装 Rust 或外部数据库。
 
 ::: code-group
 
 ```bash [Linux x64]
-VERSION=v0.11.3
+VERSION=v0.11.4
 TARGET=x86_64-unknown-linux-gnu
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -17,7 +17,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 ```
 
 ```bash [macOS arm64]
-VERSION=v0.11.3
+VERSION=v0.11.4
 TARGET=aarch64-apple-darwin
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -27,7 +27,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 ```
 
 ```powershell [Windows x64]
-$Version = "v0.11.3"
+$Version = "v0.11.4"
 $Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip.sha256" -OutFile "$Zip.sha256"
@@ -75,19 +75,19 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 
 ## 2. 运行 Python 工作流
 
-使用 Python 3.11 或更新版本。从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.11.3) 下载对应系统的 `.whl` 文件，在下载目录中执行以下命令。
+使用 Python 3.11 或更新版本。从 [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.11.4) 下载对应系统的 `.whl` 文件，在下载目录中执行以下命令。
 
 ::: code-group
 
 ```bash [Linux / macOS]
 python -m venv .venv
 source .venv/bin/activate
-pip install ./rustflow-0.11.3-cp311-abi3-*.whl
+pip install ./rustflow-0.11.4-cp311-abi3-*.whl
 ```
 
 ```powershell [Windows]
 python -m venv .venv
-$Wheel = Get-Item .\rustflow-0.11.3-cp311-abi3-win_amd64.whl
+$Wheel = Get-Item .\rustflow-0.11.4-cp311-abi3-win_amd64.whl
 .\.venv\Scripts\python.exe -m pip install $Wheel.FullName
 .\.venv\Scripts\Activate.ps1
 ```
