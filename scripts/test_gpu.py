@@ -14,6 +14,9 @@ from urllib.error import URLError
 from urllib.request import build_opener, ProxyHandler, Request
 from uuid import UUID
 
+if not __debug__:
+    raise RuntimeError("Run GPU checks with Python assertions enabled (remove -O or PYTHONOPTIMIZE)")
+
 PTX = b"""
 .version 7.0
 .target sm_80
@@ -78,7 +81,16 @@ def workload():
     @flow(name="hardware", namespace="gpu-test")
     def hardware():
         checksum = compute()
-        print(f"CUDA output validated: {checksum}", flush=True)
+        mode = json.loads(os.environ["RUSTFLOW_FLOW_RUN_PARAMETERS"]).get("mode")
+        run_id = os.environ["RUSTFLOW_FLOW_RUN_ID"]
+        marker = Path(run_id + ".cuda")
+        marker.with_suffix(".tmp").write_text(str(os.getpid()), encoding="ascii")
+        marker.with_suffix(".tmp").replace(marker)
+        if mode == "hold":
+            eventually(lambda: Path(run_id + ".go").exists(), 45)
+        if mode == "fail":
+            os._exit(23)  # Only this disposable workload exits.
+
         return checksum
 
     assert hardware() == 25280
@@ -97,7 +109,27 @@ def eventually(get, seconds=30):
     raise TimeoutError("GPU smoke check timed out")
 
 
-def smoke(binary):
+def gone(pid):
+    if os.name != "nt":
+        entry = Path("/proc") / str(pid) / "stat"
+        try:
+            return ") Z " in entry.read_text()
+        except FileNotFoundError:
+            return True
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = c.c_void_p
+    handle = kernel.OpenProcess(0x00100000, 0, pid)
+    if not handle:
+        if c.get_last_error() != 87:
+            raise c.WinError(c.get_last_error())
+        return True
+    try:
+        return kernel.WaitForSingleObject(c.c_void_p(handle), 0) == 0
+    finally:
+        kernel.CloseHandle(c.c_void_p(handle))
+
+
+def smoke(binary, drill=False, postgres=False):
     binary = Path(binary).resolve(strict=True)
     inventory = json.loads(subprocess.check_output([binary, "gpu", "list"]))["devices"]
     assert inventory
@@ -116,6 +148,9 @@ def smoke(binary):
 
     with ExitStack() as stack:
         folder = stack.enter_context(tempfile.TemporaryDirectory())
+        if postgres:
+            from isolated_server import Sandbox
+            env.update(Sandbox(stack).env)
 
         def start(*args):
             process = subprocess.Popen([binary, *args], env=env, cwd=folder, stdout=subprocess.DEVNULL,
@@ -138,25 +173,108 @@ def smoke(binary):
                                   "base_job_template": template})["work_pool"]
         dep = api("deployments", {"name": "hardware", "flow_id": flow["id"],
                                   "work_pool_id": pool["id"], "paused": False})["deployment"]
-        start("worker", "start", "--api-url", host, "--pool", "native", "--gpu", "--name", "local")
         roster = "work-pools/" + pool["id"] + "/workers"
+
+        def agent(name):
+            return start("worker", "start", "--api-url", host, "--pool", "native", "--gpu", "--name", name)
+
+        def submit(mode):
+            return api("deployments/" + dep["id"] + "/run", {"parameters": {"mode": mode}})["flow_run"]["id"]
+
+        def state(run):
+            return api("flow-runs/" + run)["flow_run"]["state_type"]
+
+        def leases():
+            return api(roster)["gpu"]["leases"]
+
+        def done(run, expected="completed"):
+            def terminal():
+                result = state(run)
+                if result in ("failed", "crashed", "cancelled", "completed") and result != expected:
+                    raise RuntimeError((result, api("flow-runs/" + run + "/logs")))
+                return result == expected
+            eventually(terminal)
+
+        def pid_of(run):
+            marker = Path(folder) / (run + ".cuda")
+            eventually(marker.exists)
+            return int(marker.read_text("ascii"))
+
+        agents = {"local": agent("local")}
         eventually(lambda: api(roster)["workers"][0]["metadata"]["gpu_inventory"]["devices"])
-        run = api("deployments/" + dep["id"] + "/run", {"parameters": {}})["flow_run"]
-        path = "flow-runs/" + run["id"]
+        initial = submit("normal")
+        done(initial)
+        pid_of(initial)
+        eventually(lambda: not leases())
+        print("CUDA kernel passed via Process Worker, 128 verified outputs", flush=True)
+        if not drill:
+            return
+        assert len(inventory) == 1, "the contention drill requires a single full device"
+        agents["peer"] = agent("peer")
+        eventually(lambda: len(api(roster)["workers"]) == 2 and
+                   all(w["metadata"].get("gpu_inventory") for w in api(roster)["workers"]))
 
-        def completed():
-            item = api(path)["flow_run"]
-            if item["state_type"] in ("failed", "crashed", "cancelled"):
-                raise RuntimeError((item, api(path + "/logs")))
-            return item["state_type"] == "completed"
+        # Both agents advertise the same board. Only one may launch.
+        first = submit("hold")
+        pid = pid_of(first)
+        second = submit("normal")
+        time.sleep(1)
+        assert state(second) == "scheduled" and len(leases()) == 1
+        lease, = leases()
+        assert lease["run_id"] == first and lease["active"]
+        assert lease["device_uuid"] == inventory[0]["uuid"]
+        placements = api(roster)["gpu"]["workers"]
+        assert len(placements) == 2 and all(r["placement"]["leased"] == 1 for r in placements.values())
+        api("flow-runs/" + first + "/cancel", {"reason": "hardware cancellation test"})
+        done(first, "cancelled")
+        eventually(lambda: gone(pid))
+        done(second)
+        pid_of(second)
+        eventually(lambda: not leases())
+        print("Single-device exclusion, cancellation and queued launch passed", flush=True)
 
-        eventually(completed)
-        print("CUDA kernel passed on", inventory[0]["name"], "via Process Worker, 128 verified outputs")
+        failed = submit("fail")
+        done(failed, "crashed")
+        pid_of(failed)
+        eventually(lambda: not leases())
+        print("Nonzero process exit reclaimed", flush=True)
+
+        lost = submit("hold")
+        pid = pid_of(lost)
+        roster_data = api(roster)
+        lease, = roster_data["gpu"]["leases"]
+        owner = next(w["name"] for w in roster_data["workers"] if w["id"] == lease["worker_id"])
+        agents[owner].terminate()
+        agents[owner].wait(timeout=10)
+        agents[owner] = agent(owner)
+        waiting = submit("normal")
+        time.sleep(1)
+        assert leases() == [lease] and state(waiting) == "scheduled"
+        (Path(folder) / (lost + ".go")).touch()
+        done(lost)
+        eventually(lambda: gone(pid))
+        assert leases() == [lease]
+        # Only reconcile once the OS confirms exit of the exact test process.
+        inspect = [binary, "db", "reconcile-gpu", "--run-id", lost]
+        kwargs = dict(cwd=folder, env=env, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        preview = json.loads(subprocess.check_output(inspect, **kwargs))
+        assert preview["dry_run"] and preview["leases"] == [lease]
+        confirm = inspect + ["--confirm-stopped", "--reason", "observed foreground exit", "--claim-version"]
+        stale = subprocess.run([*confirm, str(lease["claim_version"] - 1)], capture_output=True, **kwargs)
+        assert stale.returncode != 0 and leases() == [lease]
+        released = json.loads(subprocess.check_output([*confirm, str(lease["claim_version"])], **kwargs))
+        assert released["released"] == 1
+        done(waiting)
+        pid_of(waiting)
+        eventually(lambda: not leases())
+        print("Worker loss, retained lease, stale repair refusal and safe restart passed", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?")
+    parser.add_argument("--drill", action="store_true", help="single GPU contention and worker loss")
+    parser.add_argument("--postgres", action="store_true", help="use a disposable PostgreSQL 17 container")
     parser.add_argument("--workload", action="store_true")
     parser.add_argument("--kernel-only", action="store_true")
     options = parser.parse_args()
@@ -165,6 +283,6 @@ if __name__ == "__main__":
     elif options.workload:
         workload()
     elif options.binary:
-        smoke(options.binary)
+        smoke(options.binary, options.drill, options.postgres)
     else:
         parser.error("specify a rustflow binary")

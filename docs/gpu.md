@@ -46,3 +46,44 @@ With the Python SDK installed, run `python scripts/test_gpu.py target/debug/rust
 In Work Pools, edit a Process or Docker template and choose **Add GPU requirement**. Set the per-run count and optional per-device thresholds. Expand a device UUID to copy it. The worker roster shows measured load and memory separately from lease ownership. Select a lease to inspect the corresponding run. The placement explanation covers hardware admission only. Pool, queue and deployment concurrency limits still apply.
 
 `GET /api/v1/work-pools/{id}/workers` returns a nullable `gpu` section with the pool request, a worker-ID map of eligibility and a lease list. Cross-pool holds on visible boards are included. Worker registration session credentials are omitted from this endpoint. A worker sample expires after 15 seconds. Treat previously rendered values as a snapshot if polling is disabled or a refresh fails.
+
+## Recover a held device after worker loss
+
+A worker can disappear while its process or container keeps running. Rustflow keeps active leases through a restart, even when the flow has finished. The following operator command uses a direct database connection. Use the same storage settings as the server and pass `--config <path>` if needed.
+
+1. Inspect the lease without changing it. Copy the original `claim_version`, run ID, worker ID and device UUIDs. The current flow state version may be different.
+
+   ```sh
+   rustflow db reconcile-gpu --run-id <run-id>
+   ```
+
+2. Fence or stop the original worker. On its host, verify that the original process tree or container has stopped and cannot restart. A quiet GPU, expired heartbeat or missing log line is insufficient. If you cannot confirm exit, leave the lease in place.
+3. After the original worker session is offline or superseded and the run has left Pending, Running and Cancelling, reclaim that exact claim. Supply a short reason for the audit log.
+
+   ```sh
+   rustflow db reconcile-gpu --run-id <run-id> --claim-version <claim-version> --confirm-stopped --reason "Verified process tree exit on host-a"
+   ```
+
+4. Check the released count and refresh the pool. Rustflow rejects a stale version or a live original session. The transaction releases the claim's devices and records the run, version, UUIDs and reason together in the audit log. The command cannot verify operating system processes for you.
+
+## Reproduce the single-GPU checks
+
+Use a dedicated test host with one eligible board and the Python SDK installed. Build the CLI first. Use `target/debug/rustflow.exe` on Windows. The script starts its own loopback server in a temporary directory and terminates a **test** worker during the drill. The PostgreSQL variant also needs Docker and creates a disposable PostgreSQL 17 container.
+
+```sh
+cargo build --locked -p rustflow-cli
+python scripts/test_gpu.py target/debug/rustflow --drill
+python scripts/test_gpu.py target/debug/rustflow --drill --postgres
+```
+
+Observed on Windows with one NVIDIA GeForce RTX 5080 (16,303 MiB reported, WDDM driver 621.47).
+
+| Check | Observed result |
+| --- | --- |
+| NVML and local placement | A 12 GiB minimum matched. A 24 GiB minimum and a two-board request had no placement. |
+| Process worker with SQLite and PostgreSQL 17 | The CUDA UUID matched the lease. All 128 values of `3*i + 7` matched on readback, with checksum 25,280. |
+| Two workers reporting the same UUID | One active lease. The second run stayed scheduled during the hold and completed after cancellation. An exit code of 23 also released the board. |
+| Worker terminated while its child survived | The lease persisted through re-registration and child exit. A stale release failed. A version-matched operator release allowed queued work to run. |
+| Local Docker driver test | An NVIDIA DeviceRequest bound the expected UUID. CUDA returned the same 128 values and checksum. |
+
+The Docker check exercises the driver directly. The full contention and recovery drills use Process workers. These are functional checks on one board. They do not measure throughput, validate multi-host or physical multi-GPU execution, or enforce a hard memory quota.
