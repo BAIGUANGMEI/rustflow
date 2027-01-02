@@ -407,6 +407,22 @@ impl FlowRunRepo for SqliteStorage {
         if let Some(before) = filter.scheduled_before {
             stmt.and_where(Expr::col(FlowRunsCol::ScheduledStartTime).lte(encode_ts(before)));
         }
+        if let Some(term) = scope
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            // Bound literal substrings keep underscores and percent signs searchable.
+            stmt.and_where(Expr::cust_with_values(
+                "(instr(lower(name), lower(?)) > 0
+                  OR instr(id, lower(?)) > 0
+                  OR instr(lower(json_extract(parameters_json, '$.execution_id')), lower(?)) > 0
+                  OR flow_id IN (SELECT id FROM flows WHERE instr(lower(namespace || '/' || name), lower(?)) > 0)
+                  OR deployment_id IN (SELECT id FROM deployments WHERE instr(lower(name), lower(?)) > 0))",
+                [term; 5],
+            ));
+        }
         if let Some(from) = scope.created_from {
             stmt.and_where(Expr::col(FlowRunsCol::CreatedAt).gte(encode_ts(from)));
         }

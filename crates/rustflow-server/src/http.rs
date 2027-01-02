@@ -60,6 +60,7 @@ pub(crate) struct HttpState {
 
 #[derive(Debug, Deserialize)]
 struct ListFlowRunsQuery {
+    q: Option<String>,
     created_from: Option<DateTime<Utc>>,
     created_before: Option<DateTime<Utc>>,
     flow_id: Option<String>,
@@ -882,7 +883,15 @@ async fn list_flow_runs(
         });
     }
 
+    let search = q.q.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    if search
+        .as_ref()
+        .is_some_and(|s| s.chars().count() > 256 || s.contains('\0'))
+    {
+        return error_response(RustflowError::InvalidInput("invalid run search".into()));
+    }
     let scope = rustflow_storage::HistoryScope {
+        search,
         created_from: q.created_from,
         created_before: q.created_before,
     };

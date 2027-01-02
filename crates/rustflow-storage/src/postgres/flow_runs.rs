@@ -424,6 +424,22 @@ impl FlowRunRepo for PostgresStorage {
         if let Some(before) = filter.scheduled_before {
             stmt.and_where(Expr::col(FlowRunsCol::ScheduledStartTime).lte(truncate_micros(before)));
         }
+        if let Some(term) = scope
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            // Bound literal substrings keep underscores and percent signs searchable.
+            stmt.and_where(Expr::cust_with_values(
+                "(strpos(lower(name), lower($1)) > 0
+                  OR strpos(id::text, lower($2)) > 0
+                  OR strpos(lower(parameters->>'execution_id'), lower($3)) > 0
+                  OR flow_id IN (SELECT id FROM flows WHERE strpos(lower(namespace || '/' || name), lower($4)) > 0)
+                  OR deployment_id IN (SELECT id FROM deployments WHERE strpos(lower(name), lower($5)) > 0))",
+                [term; 5],
+            ));
+        }
         if let Some(from) = scope.created_from {
             stmt.and_where(Expr::col(FlowRunsCol::CreatedAt).gte(truncate_micros(from)));
         }

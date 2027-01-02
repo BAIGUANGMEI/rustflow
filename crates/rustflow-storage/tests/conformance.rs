@@ -86,9 +86,12 @@ async fn conformance_activity(storage: &dyn StorageBackend) {
         } else {
             RunState::completed()
         };
-        repo.create_flow_run(CreateFlowRun::new(flow.id, format!("sample-{i}"), state))
-            .await
-            .unwrap();
+        let mut cmd = CreateFlowRun::new(flow.id, format!("sample-{i}"), state);
+        if i == 2 {
+            cmd.parameters =
+                serde_json::json!({"execution_id":"batch_%002","secret":"unsearchable"});
+        }
+        repo.create_flow_run(cmd).await.unwrap();
     }
     let before = now_utc() + Duration::microseconds(1);
     let snapshot = repo.run_activity(Some(from), before).await.unwrap();
@@ -110,6 +113,7 @@ async fn conformance_activity(storage: &dyn StorageBackend) {
         3
     );
     let mut scope = rustflow_storage::HistoryScope {
+        search: None,
         created_from: Some(from),
         created_before: Some(before),
     };
@@ -122,6 +126,31 @@ async fn conformance_activity(storage: &dyn StorageBackend) {
         .await
         .unwrap();
     assert_eq!(rows.len(), 3);
+    for (term, expected) in [
+        ("Sample-2", 1),
+        ("charts/ACTIVity", 3),
+        ("batch_%002", 1),
+        ("batch___02", 0),
+        ("unsearchable", 0),
+        ("   ", 3),
+        ("SAMPLE-10", 0),
+    ] {
+        scope.search = Some(term.to_owned());
+        let hits = repo
+            .history_page(&filter, Pagination::default(), &scope)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), expected, "{term}");
+    }
+    scope.search = Some(rows[2].id.to_string().to_uppercase());
+    assert_eq!(
+        repo.history_page(&filter, Pagination::default(), &scope)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    scope.search = None;
     scope.created_before = Some(rows[2].created_at);
     assert!(
         repo.history_page(&filter, Pagination::default(), &scope)

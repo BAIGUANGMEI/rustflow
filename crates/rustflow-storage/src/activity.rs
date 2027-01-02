@@ -9,6 +9,7 @@ const BINS: i64 = 12;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryScope {
+    pub search: Option<String>,
     pub created_from: Option<DateTime<Utc>>,
     pub created_before: Option<DateTime<Utc>>,
 }
