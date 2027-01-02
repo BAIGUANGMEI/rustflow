@@ -68,7 +68,69 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_atomic_reactive_trigger_and_event_dedup(backend.clone()).await;
     conformance_overview(backend.as_ref()).await;
     waits::wake_pages(backend.as_ref()).await;
+    conformance_activity(backend.as_ref()).await;
     concurrent_idempotent_inserts(backend.clone(), backend).await;
+}
+
+async fn conformance_activity(storage: &dyn StorageBackend) {
+    let flow = storage
+        .flows()
+        .upsert_flow(UpsertFlow::new("charts", "activity"))
+        .await
+        .unwrap();
+    let repo = storage.flow_runs();
+    let from = now_utc();
+    for i in 0..120 {
+        let state = if matches!(i, 2 | 66 | 117) {
+            RunState::failed("sample failure")
+        } else {
+            RunState::completed()
+        };
+        repo.create_flow_run(CreateFlowRun::new(flow.id, format!("sample-{i}"), state))
+            .await
+            .unwrap();
+    }
+    let before = now_utc() + Duration::microseconds(1);
+    let snapshot = repo.run_activity(Some(from), before).await.unwrap();
+    assert_eq!(snapshot.buckets.len(), 12);
+    assert_eq!(
+        snapshot
+            .buckets
+            .iter()
+            .flat_map(|b| b.values())
+            .sum::<i64>(),
+        120
+    );
+    assert_eq!(
+        snapshot
+            .buckets
+            .iter()
+            .filter_map(|b| b.get("failed"))
+            .sum::<i64>(),
+        3
+    );
+    let mut scope = rustflow_storage::HistoryScope {
+        created_from: Some(from),
+        created_before: Some(before),
+    };
+    let filter = FlowRunFilter {
+        state_types: Some(vec![StateType::Failed]),
+        ..Default::default()
+    };
+    let rows = repo
+        .history_page(&filter, Pagination::default(), &scope)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    scope.created_before = Some(rows[2].created_at);
+    assert!(
+        repo.history_page(&filter, Pagination::default(), &scope)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let all = repo.run_activity(None, before).await.unwrap();
+    assert!(all.buckets.iter().flat_map(|b| b.values()).sum::<i64>() >= 120);
 }
 
 async fn conformance_overview(storage: &dyn StorageBackend) {

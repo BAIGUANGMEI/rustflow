@@ -348,6 +348,30 @@ pub trait FlowRunRepo: Send + Sync {
         pagination: Pagination,
     ) -> Result<Vec<FlowRun>>;
 
+    async fn history_page(
+        &self,
+        filter: &FlowRunFilter,
+        pagination: Pagination,
+        scope: &crate::HistoryScope,
+    ) -> Result<Vec<FlowRun>> {
+        if scope != &crate::HistoryScope::default() {
+            return Err(rustflow_core::RustflowError::InvalidInput(
+                "history filters unavailable".into(),
+            ));
+        }
+        self.list_flow_runs(filter, pagination).await
+    }
+
+    async fn run_activity(
+        &self,
+        _from: Option<DateTime<Utc>>,
+        _before: DateTime<Utc>,
+    ) -> Result<crate::RunActivity> {
+        Err(rustflow_core::RustflowError::InvalidInput(
+            "run activity unavailable".into(),
+        ))
+    }
+
     /// Atomically transitions a flow run's state with optimistic concurrency control
     /// (`expected_version`) and appends an immutable `state_transitions` audit record.
     async fn apply_flow_run_state(&self, cmd: ApplyFlowRunState) -> Result<FlowRun>;

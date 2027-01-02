@@ -299,6 +299,51 @@ impl FlowRunRepo for SqliteStorage {
         filter: &FlowRunFilter,
         pagination: Pagination,
     ) -> Result<Vec<FlowRun>> {
+        self.history_page(filter, pagination, &crate::HistoryScope::default())
+            .await
+    }
+
+    async fn run_activity(
+        &self,
+        from: Option<DateTime<Utc>>,
+        before: DateTime<Utc>,
+    ) -> Result<crate::RunActivity> {
+        let from = match from {
+            Some(from) => from,
+            None => {
+                let earliest: Option<i64> = sqlx::query_scalar(
+                    "SELECT MIN(created_at) FROM flow_runs WHERE created_at < $1",
+                )
+                .bind(encode_ts(before))
+                .fetch_one(self.read_pool())
+                .await
+                .map_err(map_sqlx_err)?;
+                earliest
+                    .map(|n| decode_ts(n, "created_at"))
+                    .transpose()?
+                    .unwrap_or(before - chrono::Duration::minutes(1))
+            }
+        };
+        let activity = crate::RunActivity::new(from, before)?;
+        let rows = sqlx::query_as(
+            "SELECT (created_at - ?1) / ?3, state_type, COUNT(*)
+             FROM flow_runs WHERE created_at >= ?1 AND created_at < ?2 GROUP BY 1, 2",
+        )
+        .bind(encode_ts(from))
+        .bind(encode_ts(before))
+        .bind(activity.bucket_us)
+        .fetch_all(self.read_pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        activity.fill(rows)
+    }
+
+    async fn history_page(
+        &self,
+        filter: &FlowRunFilter,
+        pagination: Pagination,
+        scope: &crate::HistoryScope,
+    ) -> Result<Vec<FlowRun>> {
         let mut stmt = Query::select();
         stmt.columns([
             FlowRunsCol::Id,
@@ -361,6 +406,12 @@ impl FlowRunRepo for SqliteStorage {
         }
         if let Some(before) = filter.scheduled_before {
             stmt.and_where(Expr::col(FlowRunsCol::ScheduledStartTime).lte(encode_ts(before)));
+        }
+        if let Some(from) = scope.created_from {
+            stmt.and_where(Expr::col(FlowRunsCol::CreatedAt).gte(encode_ts(from)));
+        }
+        if let Some(before) = scope.created_before {
+            stmt.and_where(Expr::col(FlowRunsCol::CreatedAt).lt(encode_ts(before)));
         }
 
         stmt.order_by(FlowRunsCol::CreatedAt, Order::Desc)

@@ -60,6 +60,8 @@ pub(crate) struct HttpState {
 
 #[derive(Debug, Deserialize)]
 struct ListFlowRunsQuery {
+    created_from: Option<DateTime<Utc>>,
+    created_before: Option<DateTime<Utc>>,
     flow_id: Option<String>,
     deployment_id: Option<String>,
     work_pool_id: Option<String>,
@@ -315,6 +317,7 @@ pub(crate) fn build_http_router(state: HttpState, auth: ApiAuth) -> Router {
         .route("/api/v1/overview", get(get_overview))
         .route("/api/v1/flows", get(list_flows).post(upsert_flow))
         .route("/api/v1/flow-runs", get(list_flow_runs))
+        .route("/api/v1/flow-runs/activity", get(run_activity))
         .route("/api/v1/flow-runs/{id}", get(get_flow_run))
         .route(
             "/api/v1/flow-runs/{id}/transitions",
@@ -709,6 +712,38 @@ async fn upsert_flow(
     }
 }
 
+#[derive(Deserialize)]
+struct ActivityQuery {
+    window: String,
+}
+
+async fn run_activity(State(state): State<HttpState>, Query(q): Query<ActivityQuery>) -> Response {
+    let until = now_utc();
+    let hours = match q.window.as_str() {
+        "1h" => Some(1),
+        "6h" => Some(6),
+        "24h" => Some(24),
+        "7d" => Some(168),
+        "all" => None,
+        _ => {
+            return error_response(RustflowError::InvalidInput(
+                "invalid activity window".into(),
+            ));
+        }
+    };
+    let from = hours.map(|h| until - chrono::Duration::hours(h));
+    match state
+        .coordinator
+        .storage()
+        .flow_runs()
+        .run_activity(from, until)
+        .await
+    {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
 async fn list_flow_runs(
     State(state): State<HttpState>,
     Query(q): Query<ListFlowRunsQuery>,
@@ -847,6 +882,19 @@ async fn list_flow_runs(
         });
     }
 
+    let scope = rustflow_storage::HistoryScope {
+        created_from: q.created_from,
+        created_before: q.created_before,
+    };
+    if scope
+        .created_from
+        .zip(scope.created_before)
+        .is_some_and(|(a, b)| a >= b)
+    {
+        return error_response(RustflowError::InvalidInput(
+            "invalid creation window".into(),
+        ));
+    }
     let filter = FlowRunFilter {
         flow_id,
         deployment_id,
@@ -861,7 +909,7 @@ async fn list_flow_runs(
     match coord
         .storage()
         .flow_runs()
-        .list_flow_runs(&filter, pagination)
+        .history_page(&filter, pagination, &scope)
         .await
     {
         Ok(runs) => (StatusCode::OK, Json(json!({ "flow_runs": runs }))).into_response(),
