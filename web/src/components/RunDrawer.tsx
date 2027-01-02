@@ -366,7 +366,7 @@ export function RunDrawer() {
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-caption font-medium text-[var(--text-secondary)]">
-                  {taskRuns.length} task runs
+                  {t('drawer.taskCount', { n: String(taskRuns.length) })}
                 </span>
                 <SegmentedControl
                   size="xs"

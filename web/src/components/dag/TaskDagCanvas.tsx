@@ -37,7 +37,8 @@ type TaskFlowNode = Node<TaskNodeData, 'taskNode'>;
 
 function TaskNodeCard({ data }: NodeProps<TaskFlowNode>) {
   const { task, direction, dimmed, highlighted, onOpenLogs } = data;
-  const m = stateMeta(task.state_type);
+  const { lang } = useI18n();
+  const m = stateMeta(task.state_type, lang);
   const dur = runDurationMs(task);
   const durLabel =
     dur != null ? formatDurationMs(dur) : task.cache_key && task.state_type === 'completed' ? 'cached' : '—';

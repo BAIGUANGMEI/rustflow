@@ -24,7 +24,8 @@ export function hasOpenRadixPopup(): boolean {
 }
 
 export function StateBadge({ state }: { state: string | null | undefined }) {
-  const m = stateMeta(state);
+  const { lang } = useI18n();
+  const m = stateMeta(state, lang);
   return (
     <span
       className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold tracking-tight whitespace-nowrap"

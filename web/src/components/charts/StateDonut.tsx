@@ -9,7 +9,7 @@ export function StateDonut({
   runs: FlowRun[];
   onSelectState?: (state: StateType) => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const counts: Record<string, number> = {};
   for (const r of runs) {
     counts[r.state_type] = (counts[r.state_type] || 0) + 1;
@@ -84,7 +84,7 @@ export function StateDonut({
           <div className="text-sm text-[var(--text-muted)]">{t('label.noData')}</div>
         ) : (
           entries.map(([st, count]) => {
-            const m = stateMeta(st);
+            const m = stateMeta(st, lang);
             const p = Math.round((count / total) * 100);
             return (
               <button

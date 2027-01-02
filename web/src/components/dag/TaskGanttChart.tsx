@@ -12,7 +12,7 @@ export function TaskGanttChart({
   taskRuns: TaskRun[];
   onOpenTaskLogs: (taskId: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [hovered, setHovered] = useState<TaskRun | null>(null);
 
   if (!taskRuns.length) {
@@ -122,7 +122,7 @@ export function TaskGanttChart({
         <div className="pointer-events-none absolute right-3 top-2 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-md)]">
           <div className="font-semibold text-[var(--text)]">{hovered.name}</div>
           <div className="font-mono-code text-[var(--text-muted)]">
-            {stateMeta(hovered.state_type).label} · attempt {hovered.attempt} · click for logs
+            {stateMeta(hovered.state_type, lang).label} · {lang === 'zh' ? `第 ${hovered.attempt} 次尝试 · 点击查看日志` : `attempt ${hovered.attempt} · click for logs`}
           </div>
         </div>
       )}

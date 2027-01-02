@@ -75,7 +75,7 @@ function phaseRowAccent(phase: RunPhase): { tr: string; firstTd: string } {
 }
 
 export function FlowRunsView() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const queryClient = useQueryClient();
   const {
     refreshMs,
@@ -468,7 +468,7 @@ export function FlowRunsView() {
           <div className="col-span-full flex flex-wrap items-center gap-1.5">
             {RUN_FILTER_STATES.map((st) => {
               const active = stateType === st && (st !== '' || phaseFilter === 'all');
-              const meta = st ? stateMeta(st) : null;
+              const meta = st ? stateMeta(st, lang) : null;
               return (
                 <button
                   key={st || 'all'}
@@ -569,7 +569,7 @@ export function FlowRunsView() {
       {selectedIds.size > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-4 py-2.5 text-sm">
           <span className="font-medium text-[var(--text)]">
-            {selectedIds.size} {t('label.selected')} ({selectedCancellable.length} cancellable)
+            {selectedIds.size} {t('label.selected')} ({t('runs.cancellable', { n: String(selectedCancellable.length) })})
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -654,7 +654,7 @@ export function FlowRunsView() {
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface-2)] px-4 py-2.5 text-caption">
           <div className="flex items-center gap-2 text-[var(--text-muted)]">
             <span>
-              {t('runs.page')} {Math.floor(offset / limit) + 1} · {rawRuns.length} rows
+              {t('runs.page')} {Math.floor(offset / limit) + 1} · {t('runs.rowCount', { n: String(rawRuns.length) })}
             </span>
             <Select
               ariaLabel="Page size"
@@ -665,11 +665,7 @@ export function FlowRunsView() {
                 setLimit(Number(val));
                 setOffset(0);
               }}
-              options={[
-                { value: '25', label: '25 / page' },
-                { value: '50', label: '50 / page' },
-                { value: '100', label: '100 / page' },
-              ]}
+              options={['25', '50', '100'].map((n) => ({ value: n, label: t('runs.perPage', { n }) }))}
             />
           </div>
           <div className="flex items-center gap-1.5">

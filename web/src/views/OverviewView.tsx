@@ -215,7 +215,7 @@ export function OverviewView() {
           <div className="flex items-center gap-2 text-caption text-[var(--text-muted)]">
             <span>{metrics?.webhook_requests ?? 0} {t('ov.webhooks')}</span>
             <span>·</span>
-            <span>{liveEvents.length} buffered</span>
+            <span>{t('ov.buffered', { n: String(liveEvents.length) })}</span>
           </div>
         </div>
 

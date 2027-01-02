@@ -183,15 +183,15 @@ export function ThroughputChart({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-sm bg-[#10b981]" />
-            Completed
+            {t('ov.completed')}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-sm bg-[#f43f5e]" />
-            Failed / Crashed
+            {t('ov.failureSeries')}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-sm bg-[#f97316]" />
-            Active / Queued
+            {t('ov.activeSeries')}
           </span>
         </div>
         {hovered && (

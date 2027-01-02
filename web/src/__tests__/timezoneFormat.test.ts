@@ -10,7 +10,17 @@ import {
   formatTimestampOrBuiltin,
   getRunPrimaryTime,
   RUN_FILTER_STATES,
+  stateMeta,
 } from '../lib/format';
+
+it('localizes every run state while preserving colors and unknown wire values', () => {
+  for (const state of RUN_FILTER_STATES.filter(Boolean)) {
+    expect(stateMeta(state, 'zh').label).not.toBe(stateMeta(state).label);
+    expect(stateMeta(state, 'zh').color).toBe(stateMeta(state).color);
+  }
+  expect(stateMeta('failed', 'zh').label).toBe('失败');
+  expect(stateMeta('future_state', 'zh').label).toBe('future_state');
+});
 import {
   buildTimeZoneOptions,
   getActiveTimeZone,

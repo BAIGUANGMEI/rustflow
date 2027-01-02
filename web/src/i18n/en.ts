@@ -1,4 +1,11 @@
 export const en = {
+  'runs.rowCount': '{n} rows',
+  'runs.perPage': '{n} / page',
+  'runs.cancellable': '{n} cancellable',
+  'drawer.taskCount': '{n} task runs',
+  'ov.buffered': '{n} buffered',
+  'ov.failureSeries': 'Failed / Crashed',
+  'ov.activeSeries': 'Active / Queued',
   'brand.subtitle': 'Orchestration Workbench',
   'section.monitor': 'Monitor',
   'section.operate': 'Operate',

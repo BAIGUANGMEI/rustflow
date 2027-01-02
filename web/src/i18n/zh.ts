@@ -1,6 +1,20 @@
 import type { TranslationKey } from './en';
+import type { StateType } from '../types/api';
+
+export const stateNames: Record<StateType, string> = {
+  scheduled: '已计划', pending: '待执行', running: '运行中', paused: '已暂停',
+  awaiting_retry: '等待重试', awaiting_concurrency_slot: '等待并发名额',
+  cancelling: '取消中', completed: '已完成', failed: '失败', crashed: '崩溃', cancelled: '已取消',
+};
 
 export const zh: Record<TranslationKey, string> = {
+  'runs.rowCount': '{n} 条记录',
+  'runs.perPage': '每页 {n} 条',
+  'runs.cancellable': '可取消 {n} 项',
+  'drawer.taskCount': '{n} 次任务执行',
+  'ov.buffered': '已缓存 {n} 条',
+  'ov.failureSeries': '失败 / 崩溃',
+  'ov.activeSeries': '运行中 / 排队中',
   'brand.subtitle': '工作流编排工作台',
   'section.monitor': '可观测与监控',
   'section.operate': '调度与运维',

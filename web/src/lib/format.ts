@@ -7,6 +7,8 @@ import type {
   TriggerSpec,
 } from '../types/api';
 import { getActiveTimeZone, getTimeZoneOffsetLabel, resolveTimeZone } from './timezone';
+import { stateNames } from '../i18n/zh';
+import type { Lang } from '../i18n';
 
 export type RunPhase = 'active' | 'upcoming' | 'past';
 
@@ -182,13 +184,17 @@ export const RUN_FILTER_STATES: Array<StateType | ''> = [
   'cancelled',
 ];
 
-export function stateMeta(st: string | null | undefined): StateMeta {
-  if (st && st in STATE_META) return STATE_META[st as StateType];
+export function stateMeta(st: string | null | undefined, lang: Lang = 'en'): StateMeta {
+  if (st && Object.hasOwn(STATE_META, st)) {
+    const key = st as StateType;
+    const meta = STATE_META[key];
+    return lang === 'zh' ? { ...meta, label: stateNames[key] } : meta;
+  }
   return {
     color: '#94a3b8',
     softBg: 'var(--neutral-soft)',
     textColor: 'var(--text-secondary)',
-    label: st || 'Unknown',
+    label: st || (lang === 'zh' ? '未知' : 'Unknown'),
   };
 }
 

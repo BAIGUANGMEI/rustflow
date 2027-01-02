@@ -33,7 +33,7 @@ interface PaletteItem {
 }
 
 export function CommandPalette() {
-  const { t, toggleLang } = useI18n();
+  const { t, lang, toggleLang } = useI18n();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -200,7 +200,7 @@ export function CommandPalette() {
     }
 
     for (const r of runsQ.data?.flow_runs || []) {
-      const m = stateMeta(r.state_type);
+      const m = stateMeta(r.state_type, lang);
       list.push({
         id: `run:${r.id}`,
         group: t('cmd.groupRuns'),
@@ -260,6 +260,7 @@ export function CommandPalette() {
     setMetricsModalOpen,
     setWebhookModalOpen,
     t,
+    lang,
     toggleLang,
     toggleTheme,
   ]);

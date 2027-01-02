@@ -13,7 +13,7 @@ export function DurationChart({
   flowNameById: Map<string, string>;
   onInspect: (runId: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const { containerRef, width: W } = useChartWidth();
 
@@ -115,7 +115,7 @@ export function DurationChart({
           <div className="font-semibold text-[var(--text)]">{hovered.name}</div>
           <div className="text-[var(--text-muted)]">
             {flowNameById.get(hovered.flow_id) ?? hovered.flow_id.slice(0, 8)} ·{' '}
-            {stateMeta(hovered.state_type).label} ·{' '}
+            {stateMeta(hovered.state_type, lang).label} ·{' '}
             <span className="font-mono-code text-[var(--text)]">
               {formatDurationMs(runDurationMs(hovered))}
             </span>
