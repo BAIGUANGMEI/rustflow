@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.11.5] — 2027-01-02
+
+### Worker and operations views
+- Filter workers by status, name or ID, jump from a queue to its runs and expand job templates on demand. Operators can open pending waits from the overview. Global admins can also track pending deliveries and dead letters without fetching individual jobs.
+
 ## [0.11.4] — 2027-01-02
 
 ### Parallel DAGs and task timelines
