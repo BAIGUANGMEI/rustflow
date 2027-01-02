@@ -2829,6 +2829,7 @@ dependencies = [
  "hyper-util",
  "rustflow-core",
  "rustflow-gpu",
+ "rustflow-gpu-scheduler",
  "rustflow-messaging",
  "rustflow-server",
  "rustflow-storage",

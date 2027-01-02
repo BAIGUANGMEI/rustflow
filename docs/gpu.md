@@ -17,3 +17,9 @@ This reports physical GPU identifiers to users who can view the worker roster. O
 The storage layer recognizes a top-level `gpu` object in a process or Docker pool template. A request such as `{"gpu":{"count":2}}` requires two whole devices on one host. Upgrade all servers and workers before adding a requirement. Legacy pollers on an upgraded server cannot claim GPU work. Native execution requires a worker with the binding protocol.
 
 A single database transaction checks a fresh worker snapshot, claims one scheduled run and reserves all requested UUIDs. A competing claim rolls back completely. A pending assignment invalidated before activation frees its devices. Once activated, allocation survives worker disconnects and run state changes. Only release after confirmed exit. Device ownership applies to Rustflow jobs using the same control database, not unrelated applications or other installations.
+
+## Placement
+
+\`rustflow gpu plan --count 1 --min-memory-mib 12288 --min-free-mib 1024\` previews a local placement using current hardware. It neither queries server leases nor reserves a card. Inspect the \`placement.selected\` array and rejection counts. An empty array means the complete set could not be placed.
+
+Use the same constraints in a pool, for example \`{"gpu":{"count":1,"min_memory_mib":12288,"min_free_mib":1024}}\`. The optional \`model\` matches the full NVML name ignoring ASCII case. Both thresholds are **per device**, in binary MiB. The scheduler filters ineligible and leased devices, then prefers the smallest adequate total capacity, more free memory and finally UUID order. Use actual NVML capacity instead of nominal advertised memory. These are admission thresholds, never hard memory limits.

@@ -28,6 +28,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 rustflow-core.workspace = true
 rustflow-gpu.workspace = true
+rustflow-gpu-scheduler.workspace = true
 rustflow-messaging.workspace = true
 rustflow-server.workspace = true
 rustflow-storage.workspace = true

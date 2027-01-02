@@ -1051,6 +1051,17 @@ async fn set_work_pool_paused(api: &ApiOpts, name: &str, paused: bool) -> Result
 
 #[derive(Debug, Subcommand)]
 enum GpuCommands {
+    /// Dry-run local placement without acquiring or reading server leases.
+    Plan {
+        #[arg(long, default_value_t = 1)]
+        count: u32,
+        #[arg(long, default_value_t = 0)]
+        min_memory_mib: u64,
+        #[arg(long, default_value_t = 0)]
+        min_free_mib: u64,
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Read local full-device inventory and current telemetry as JSON.
     List,
 }
@@ -2047,6 +2058,34 @@ async fn run() -> Result<()> {
         } => {
             let devices = rustflow_gpu::discover()?;
             print_output(&json!({"devices": devices}), true);
+            Ok(())
+        }
+        Commands::Gpu {
+            command:
+                GpuCommands::Plan {
+                    count,
+                    min_memory_mib,
+                    min_free_mib,
+                    model,
+                },
+        } => {
+            let request = rustflow_core::gpu::GpuRequest {
+                count,
+                min_memory_mib,
+                min_free_mib,
+                model,
+            };
+            request.validate()?;
+            let devices = rustflow_gpu::discover()?;
+            let plan = rustflow_gpu_scheduler::plan(
+                &devices,
+                &std::collections::HashSet::new(),
+                &request,
+            )?;
+            print_output(
+                &json!({"dry_run":true,"checks_server_leases":false,"request":request,"placement":plan}),
+                true,
+            );
             Ok(())
         }
         Commands::Version => {
