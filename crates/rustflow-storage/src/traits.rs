@@ -682,6 +682,25 @@ pub trait DeploymentRepo: Send + Sync {
     async fn delete_deployment(&self, id: DeploymentId) -> Result<bool>;
 }
 
+pub(crate) fn gpu_sample(
+    devices: Option<&[rustflow_core::gpu::GpuDevice]>,
+    session_id: Option<Uuid>,
+    now: DateTime<Utc>,
+) -> Result<Option<serde_json::Value>> {
+    let Some(devices) = devices else {
+        return Ok(None);
+    };
+    if session_id.is_none() {
+        return Err(rustflow_core::RustflowError::InvalidInput(
+            "GPU telemetry requires a worker session".into(),
+        ));
+    }
+    rustflow_core::gpu::validate_inventory(devices)?;
+    Ok(Some(
+        serde_json::json!({"sampled_at":now,"devices":devices}),
+    ))
+}
+
 /// Worker registration and heartbeat tracking.
 #[async_trait]
 pub trait WorkerRepo: Send + Sync {
@@ -706,6 +725,19 @@ pub trait WorkerRepo: Send + Sync {
         session_id: Option<Uuid>,
         status: &str,
         now: DateTime<Utc>,
+    ) -> Result<Worker> {
+        self.heartbeat_with_inventory(worker_id, session_id, status, now, None)
+            .await
+    }
+
+    /// Update a worker and optionally replace its native GPU snapshot atomically.
+    async fn heartbeat_with_inventory(
+        &self,
+        worker_id: WorkerId,
+        session_id: Option<Uuid>,
+        status: &str,
+        now: DateTime<Utc>,
+        devices: Option<&[rustflow_core::gpu::GpuDevice]>,
     ) -> Result<Worker>;
 
     /// Lists workers belonging to `work_pool_id`.

@@ -8,7 +8,7 @@ use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use super::{PostgresStorage, map_pg_err};
-use crate::traits::WorkerRepo;
+use crate::traits::{WorkerRepo, gpu_sample};
 
 fn row_to_worker(row: &PgRow) -> Worker {
     Worker {
@@ -57,19 +57,22 @@ impl WorkerRepo for PostgresStorage {
         Ok(row_to_worker(&row))
     }
 
-    async fn heartbeat_worker_with_session(
+    async fn heartbeat_with_inventory(
         &self,
         worker_id: WorkerId,
         session_id: Option<Uuid>,
         status: &str,
         now: DateTime<Utc>,
+        devices: Option<&[rustflow_core::gpu::GpuDevice]>,
     ) -> Result<Worker> {
+        let inventory = gpu_sample(devices, session_id, now)?;
         let now_ts = truncate_micros(now);
         let row = if let Some(sid) = session_id {
             sqlx::query(
                 r#"
                 UPDATE workers
-                SET status = $1,
+                SET metadata = CASE WHEN $5::jsonb IS NULL THEN metadata ELSE jsonb_set(metadata, '{gpu_inventory}', $5::jsonb) END,
+                    status = $1,
                     last_heartbeat_at = $2,
                     updated_at = $2
                 WHERE id = $3 AND session_id = $4
@@ -80,6 +83,7 @@ impl WorkerRepo for PostgresStorage {
             .bind(now_ts)
             .bind(worker_id.into_uuid())
             .bind(sid)
+            .bind(inventory)
             .fetch_optional(self.pool())
             .await
             .map_err(map_pg_err)?

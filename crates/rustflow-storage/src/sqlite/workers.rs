@@ -9,7 +9,7 @@ use super::SqliteStorage;
 use super::codec::{
     decode_json, decode_ts, decode_uuid, encode_json, encode_ts, encode_uuid, map_sqlx_err,
 };
-use crate::traits::WorkerRepo;
+use crate::traits::{WorkerRepo, gpu_sample};
 
 fn row_to_worker(row: &SqliteRow) -> Result<Worker> {
     let session_id = row
@@ -70,20 +70,23 @@ impl WorkerRepo for SqliteStorage {
         row_to_worker(&row)
     }
 
-    async fn heartbeat_worker_with_session(
+    async fn heartbeat_with_inventory(
         &self,
         worker_id: WorkerId,
         session_id: Option<Uuid>,
         status: &str,
         now: DateTime<Utc>,
+        devices: Option<&[rustflow_core::gpu::GpuDevice]>,
     ) -> Result<Worker> {
+        let inventory = gpu_sample(devices, session_id, now)?;
         let now_us = encode_ts(now);
         let wid_str = encode_uuid(worker_id.into_uuid());
         let row = if let Some(sid) = session_id {
             sqlx::query(
                 r#"
                 UPDATE workers
-                SET status = ?1,
+                SET metadata_json = CASE WHEN ?5 IS NULL THEN metadata_json ELSE json_set(metadata_json, '$.gpu_inventory', json(?5)) END,
+                    status = ?1,
                     last_heartbeat_at = ?2,
                     updated_at = ?2
                 WHERE id = ?3 AND session_id = ?4
@@ -94,6 +97,7 @@ impl WorkerRepo for SqliteStorage {
             .bind(now_us)
             .bind(&wid_str)
             .bind(encode_uuid(sid))
+            .bind(inventory.map(|sample|sample.to_string()))
             .fetch_optional(self.write_pool())
             .await
             .map_err(map_sqlx_err)?

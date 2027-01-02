@@ -61,6 +61,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_audit_storage_hardening(backend.clone()).await;
     conformance_artifacts_dag_logs_blocks_governance(backend.clone()).await;
     conformance_resilience_recovery_queries(backend.clone()).await;
+    conformance_gpu_heartbeat(backend.clone()).await;
     conformance_worker_capacity_across_streams(backend.clone()).await;
     conformance_deployment_claim(backend.clone()).await;
     conformance_deployment_collisions(backend.clone()).await;
@@ -1358,6 +1359,53 @@ async fn conformance_deployment_claim(backend: Arc<dyn StorageBackend>) {
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].id, expected);
     }
+}
+
+async fn conformance_gpu_heartbeat(backend: Arc<dyn StorageBackend>) {
+    let pool = backend
+        .work_pools()
+        .upsert_work_pool(UpsertWorkPool::new("gpu-samples", "process"))
+        .await
+        .unwrap();
+    let now = now_utc();
+    let mut reg = RegisterWorker::new(pool.id, "probe");
+    reg.metadata = json!({"driver":"process"});
+    let workers = backend.workers();
+    let worker = workers.register_worker(reg.clone(), now).await.unwrap();
+    let devices = [rustflow_core::gpu::GpuDevice {
+        uuid: format!("GPU-{}", Uuid::now_v7()),
+        name: "GPU".into(),
+        total_bytes: 20,
+        free_bytes: 10,
+        utilization_pct: Some(0),
+        temperature_c: None,
+        power_mw: None,
+    }];
+    let sample = Some(devices.as_slice());
+    assert!(
+        workers
+            .heartbeat_with_inventory(worker.id, None, "online", now, sample)
+            .await
+            .is_err()
+    );
+    let updated = workers
+        .heartbeat_with_inventory(worker.id, worker.session_id, "online", now, sample)
+        .await
+        .unwrap();
+    assert_eq!(updated.metadata["driver"], "process");
+    assert_eq!(updated.metadata["gpu_inventory"]["devices"], json!(devices));
+    let cleared = workers
+        .heartbeat_with_inventory(worker.id, worker.session_id, "online", now, Some(&[]))
+        .await
+        .unwrap();
+    assert_eq!(cleared.metadata["gpu_inventory"]["devices"], json!([]));
+    workers.register_worker(reg, now).await.unwrap();
+    assert!(
+        workers
+            .heartbeat_with_inventory(worker.id, worker.session_id, "online", now, sample)
+            .await
+            .is_err()
+    );
 }
 
 async fn conformance_worker_capacity_across_streams(backend: Arc<dyn StorageBackend>) {
