@@ -1,0 +1,2089 @@
+{
+  "environment": {
+    "version": "0.12.6",
+    "driver": "621.47",
+    "gpu": "NVIDIA GeForce RTX 5080",
+    "gpu_mib": 16303,
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.7",
+    "postgres": "17.12",
+    "threads": 16,
+    "packages": {
+      "numpy": "1.26.4",
+      "scipy": "1.13.1",
+      "threadpoolctl": "3.5.0"
+    },
+    "side": 3072,
+    "seed": 2026,
+    "poll_ms": 10.0,
+    "started_utc": "2027-01-02T10:29:57+00:00"
+  },
+  "backends": {
+    "cpu": {
+      "blas": [
+        {
+          "internal_api": "mkl",
+          "version": "2023.1-Product",
+          "num_threads": 16
+        }
+      ]
+    },
+    "gpu": {
+      "cublas": 120901
+    }
+  },
+  "rounds": 30,
+  "completed": 256,
+  "remaining_leases": 0,
+  "rows": [
+    {
+      "trial": -2,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 812571200,
+      "batch_ns": 352061500,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": -2,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 683101100,
+      "batch_ns": 155537400,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": -2,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1760818500,
+      "batch_ns": 1357375200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": -2,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 685508400,
+      "batch_ns": 191649300,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": -2,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 214388500,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": -2,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 230612000,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": -2,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 570586800,
+      "batch_ns": 50614200,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": -2,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 665308700,
+      "batch_ns": 143229800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": -1,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 659195400,
+      "batch_ns": 190578500,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": -1,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1751907800,
+      "batch_ns": 1339030000,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": -1,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 222961100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": -1,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 198781100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": -1,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 626543600,
+      "batch_ns": 144222300,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": -1,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 463302500,
+      "batch_ns": 46831000,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": -1,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 603561500,
+      "batch_ns": 155033600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": -1,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 765571500,
+      "batch_ns": 337477100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 0,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 193022600,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 0,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 213485300,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 0,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 460492400,
+      "batch_ns": 51098800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 0,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 611570800,
+      "batch_ns": 142766500,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 0,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 761082200,
+      "batch_ns": 359506500,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 0,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 722516600,
+      "batch_ns": 159207100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 0,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1825412900,
+      "batch_ns": 1396587500,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 0,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 639415700,
+      "batch_ns": 191419600,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 1,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 662063800,
+      "batch_ns": 154684800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 1,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 463121600,
+      "batch_ns": 45584700,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 1,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 652243600,
+      "batch_ns": 155541700,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 1,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 785353900,
+      "batch_ns": 349102800,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 1,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 656619200,
+      "batch_ns": 191232600,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 1,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1781392700,
+      "batch_ns": 1363964200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 1,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 276567100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 1,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 230152800,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 2,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 857502600,
+      "batch_ns": 348584900,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 2,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 626802000,
+      "batch_ns": 155723100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 2,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1833027800,
+      "batch_ns": 1414934000,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 2,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 670254300,
+      "batch_ns": 193104600,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 2,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 216891600,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 2,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 230223300,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 2,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 475509800,
+      "batch_ns": 46267600,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 2,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 590975500,
+      "batch_ns": 143791500,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 3,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 672861000,
+      "batch_ns": 192650300,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 3,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1783550900,
+      "batch_ns": 1372213200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 3,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 252050700,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 3,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 235102400,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 3,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 668693000,
+      "batch_ns": 145732900,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 3,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 463283500,
+      "batch_ns": 44859400,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 3,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 633575800,
+      "batch_ns": 154825500,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 3,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 767273900,
+      "batch_ns": 350944200,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 4,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 207701600,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 4,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 231783400,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 4,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 475447400,
+      "batch_ns": 43089400,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 4,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 622599300,
+      "batch_ns": 145854700,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 4,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 766541100,
+      "batch_ns": 339468200,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 4,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 630612700,
+      "batch_ns": 157221600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 4,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1843960400,
+      "batch_ns": 1375018400,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 4,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 638369500,
+      "batch_ns": 195031000,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 5,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 725925200,
+      "batch_ns": 171620900,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 5,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 473342900,
+      "batch_ns": 48585900,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 5,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 620609300,
+      "batch_ns": 156230200,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 5,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 786723800,
+      "batch_ns": 348755800,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 5,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 657594100,
+      "batch_ns": 192575700,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 5,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1934882200,
+      "batch_ns": 1522403200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 5,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 224174000,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 5,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 214881000,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 6,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 777968400,
+      "batch_ns": 355682000,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 6,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 639311700,
+      "batch_ns": 156469600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 6,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1799044600,
+      "batch_ns": 1374323200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 6,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 756620400,
+      "batch_ns": 193551200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 6,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 197420900,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 6,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 244300300,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 6,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 575735300,
+      "batch_ns": 153492900,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 6,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 609353800,
+      "batch_ns": 145956500,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 7,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 659370500,
+      "batch_ns": 191976300,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 7,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1796405900,
+      "batch_ns": 1378922500,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 7,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 254763700,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 7,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 214326300,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 7,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 641983500,
+      "batch_ns": 154241200,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 7,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 460063400,
+      "batch_ns": 55062000,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 7,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 624552600,
+      "batch_ns": 155202100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 7,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 736181300,
+      "batch_ns": 333224900,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 8,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 189850200,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 8,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 233489500,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 8,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 555819800,
+      "batch_ns": 48586800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 8,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 677560800,
+      "batch_ns": 145972800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 8,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 738350300,
+      "batch_ns": 342605100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 8,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 603708300,
+      "batch_ns": 155521100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 8,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1826225800,
+      "batch_ns": 1396122500,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 8,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 672119400,
+      "batch_ns": 192947700,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 9,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 596217100,
+      "batch_ns": 144213400,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 9,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 443674600,
+      "batch_ns": 46931800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 9,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 593118700,
+      "batch_ns": 156339600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 9,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 765171200,
+      "batch_ns": 347383200,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 9,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 659818500,
+      "batch_ns": 192668200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 9,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1822177200,
+      "batch_ns": 1418411200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 9,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 239181100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 9,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 198393100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 10,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 764783300,
+      "batch_ns": 342477800,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 10,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 623511600,
+      "batch_ns": 157852600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 10,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1797112800,
+      "batch_ns": 1366314600,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 10,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 655043100,
+      "batch_ns": 193856100,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 10,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 183559000,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 10,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 229652300,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 10,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 445394800,
+      "batch_ns": 53571500,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 10,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 606710200,
+      "batch_ns": 143903200,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 11,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 675726200,
+      "batch_ns": 195173100,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 11,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1855341600,
+      "batch_ns": 1434746500,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 11,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 200888000,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 11,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 189394100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 11,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 606799200,
+      "batch_ns": 146866400,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 11,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 461534800,
+      "batch_ns": 51301100,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 11,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 624030800,
+      "batch_ns": 156754900,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 11,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 755546500,
+      "batch_ns": 350800100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 12,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 209521300,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 12,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 241959600,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 12,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 478657900,
+      "batch_ns": 56158800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 12,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 619740100,
+      "batch_ns": 145618700,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 12,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 765375400,
+      "batch_ns": 353488100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 12,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 625016100,
+      "batch_ns": 156264900,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 12,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1814785500,
+      "batch_ns": 1366800400,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 12,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 779739800,
+      "batch_ns": 246020800,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 13,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 642489800,
+      "batch_ns": 167651700,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 13,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 508585100,
+      "batch_ns": 47371800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 13,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 603755000,
+      "batch_ns": 155016700,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 13,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 770702300,
+      "batch_ns": 348010800,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 13,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 670638900,
+      "batch_ns": 193175200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 13,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1829795900,
+      "batch_ns": 1402904900,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 13,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 234004800,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 13,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 191445200,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 14,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 752808800,
+      "batch_ns": 346089000,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 14,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 621503500,
+      "batch_ns": 157004400,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 14,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1828558000,
+      "batch_ns": 1401711100,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 14,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 713703700,
+      "batch_ns": 197323100,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 14,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 169362200,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 14,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 228208100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 14,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 507049800,
+      "batch_ns": 54990300,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 14,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 604741200,
+      "batch_ns": 148013000,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 15,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 647856600,
+      "batch_ns": 192516800,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 15,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1720089200,
+      "batch_ns": 1340745400,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 15,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 226115200,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 15,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 192468900,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 15,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 640761700,
+      "batch_ns": 148284800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 15,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 442055400,
+      "batch_ns": 42767900,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 15,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 639178100,
+      "batch_ns": 157491900,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 15,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 772033200,
+      "batch_ns": 340425000,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 16,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 193930000,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 16,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 229954000,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 16,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 557344900,
+      "batch_ns": 51022600,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 16,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 669520800,
+      "batch_ns": 145456300,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 16,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 755622000,
+      "batch_ns": 354335300,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 16,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 606522600,
+      "batch_ns": 157781200,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 16,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1804666400,
+      "batch_ns": 1408719200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 16,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 658131600,
+      "batch_ns": 200283100,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 17,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 612846800,
+      "batch_ns": 145209200,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 17,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 447842700,
+      "batch_ns": 48054400,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 17,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 622432300,
+      "batch_ns": 156896600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 17,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 767636400,
+      "batch_ns": 344800600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 17,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 652512200,
+      "batch_ns": 192506900,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 17,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1852150800,
+      "batch_ns": 1413159000,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 17,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 209776000,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 17,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 169874900,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 18,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 780769000,
+      "batch_ns": 349646500,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 18,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 641289800,
+      "batch_ns": 168478400,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 18,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1810823600,
+      "batch_ns": 1370341300,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 18,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 652543500,
+      "batch_ns": 193627900,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 18,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 169290300,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 18,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 244737100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 18,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 473229800,
+      "batch_ns": 46609400,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 18,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 623941300,
+      "batch_ns": 146871000,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 19,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 674089300,
+      "batch_ns": 191350700,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 19,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1855618000,
+      "batch_ns": 1414511700,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 19,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 237348300,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 19,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 178316100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 19,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 612005000,
+      "batch_ns": 143886100,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 19,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 445670400,
+      "batch_ns": 52863700,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 19,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 593665800,
+      "batch_ns": 153520800,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 19,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 751075800,
+      "batch_ns": 344339700,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 20,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 197307100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 20,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 213951900,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 20,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 476416600,
+      "batch_ns": 42569000,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 20,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 610677500,
+      "batch_ns": 150918000,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 20,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 752744900,
+      "batch_ns": 347536400,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 20,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 620560000,
+      "batch_ns": 153817600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 20,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1785242700,
+      "batch_ns": 1370229000,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 20,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 683825600,
+      "batch_ns": 206540600,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 21,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 667911800,
+      "batch_ns": 144464000,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 21,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 491484800,
+      "batch_ns": 62098800,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 21,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 623881300,
+      "batch_ns": 154582100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 21,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 751851800,
+      "batch_ns": 340172100,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 21,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 655090300,
+      "batch_ns": 194994400,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 21,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1748442000,
+      "batch_ns": 1328514900,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 21,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 207148700,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 21,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 184998200,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 22,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 798106700,
+      "batch_ns": 361347000,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 22,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 607425400,
+      "batch_ns": 158453200,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 22,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1818842100,
+      "batch_ns": 1387498800,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 22,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 787544000,
+      "batch_ns": 195477400,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 22,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 186116800,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 22,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 229929100,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 22,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 474119500,
+      "batch_ns": 47956900,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 22,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 591532800,
+      "batch_ns": 144836100,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 23,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 674421400,
+      "batch_ns": 191086400,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 23,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1768458800,
+      "batch_ns": 1376781800,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 23,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 206862600,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 23,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 199866600,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 23,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 627721400,
+      "batch_ns": 145656600,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 23,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 474363600,
+      "batch_ns": 50452700,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 23,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 642660200,
+      "batch_ns": 166249500,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 23,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 765529100,
+      "batch_ns": 340890700,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 24,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 209087400,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 24,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 228352200,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 24,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 601207400,
+      "batch_ns": 59411500,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 24,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 633501500,
+      "batch_ns": 145551400,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 24,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 741374800,
+      "batch_ns": 345432600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 24,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 636200900,
+      "batch_ns": 156846700,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 24,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1809660600,
+      "batch_ns": 1380583400,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 24,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 673416900,
+      "batch_ns": 191513800,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 25,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 581345000,
+      "batch_ns": 144062100,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 25,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 478122200,
+      "batch_ns": 45758100,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 25,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 637789700,
+      "batch_ns": 176367000,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 25,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 769823700,
+      "batch_ns": 355470900,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 25,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 714534400,
+      "batch_ns": 222104700,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 25,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1905744400,
+      "batch_ns": 1394488900,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 25,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 238286700,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 25,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 213850400,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 26,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 766264400,
+      "batch_ns": 353038800,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 26,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 609089700,
+      "batch_ns": 155252000,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 26,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1798306300,
+      "batch_ns": 1387949700,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 26,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 668994100,
+      "batch_ns": 194020600,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 26,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 200198500,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 26,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 212208700,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 26,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 490873600,
+      "batch_ns": 48671100,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 26,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 610718300,
+      "batch_ns": 145526300,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 27,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 654715800,
+      "batch_ns": 190840000,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 27,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1853525900,
+      "batch_ns": 1459834400,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 27,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 239021300,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 27,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 192775900,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 27,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 626111500,
+      "batch_ns": 144861300,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 27,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 447620600,
+      "batch_ns": 44196300,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 27,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 605384100,
+      "batch_ns": 154501700,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 27,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 738015900,
+      "batch_ns": 344324600,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 28,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 207936200,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 28,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 229005900,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 28,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 490368200,
+      "batch_ns": 65376600,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 28,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 603823600,
+      "batch_ns": 144711600,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 28,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 740325300,
+      "batch_ns": 344877500,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 28,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 614937200,
+      "batch_ns": 156783000,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 28,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1784653100,
+      "batch_ns": 1365324800,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 28,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 710080500,
+      "batch_ns": 212021100,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 29,
+      "worker": "gpu",
+      "count": 1,
+      "e2e_ns": 628027100,
+      "batch_ns": 148076400,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 29,
+      "worker": "cpu",
+      "count": 1,
+      "e2e_ns": 490877500,
+      "batch_ns": 52338000,
+      "sha256": "7f5c9c87f8dadd8801ca799bc25c30948114a7458cb24ec1d2e122b64b78d8cd"
+    },
+    {
+      "trial": 29,
+      "worker": "gpu",
+      "count": 8,
+      "e2e_ns": 591984600,
+      "batch_ns": 156210000,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 29,
+      "worker": "cpu",
+      "count": 8,
+      "e2e_ns": 769126500,
+      "batch_ns": 348019900,
+      "sha256": "5ec0f086db9c7e021c092463aa301d8442bbd0dfb2e9d88d07862cc28e7b65bb"
+    },
+    {
+      "trial": 29,
+      "worker": "gpu",
+      "count": 32,
+      "e2e_ns": 669598600,
+      "batch_ns": 194383200,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 29,
+      "worker": "cpu",
+      "count": 32,
+      "e2e_ns": 1795694500,
+      "batch_ns": 1378394300,
+      "sha256": "dcac0acefc79c4e8e91d5811b9277327c82f66e4e6776431aec8c1233d82ce59"
+    },
+    {
+      "trial": 29,
+      "worker": "gpu",
+      "count": 0,
+      "e2e_ns": 208124400,
+      "batch_ns": null,
+      "sha256": null
+    },
+    {
+      "trial": 29,
+      "worker": "cpu",
+      "count": 0,
+      "e2e_ns": 206614700,
+      "batch_ns": null,
+      "sha256": null
+    }
+  ]
+}
