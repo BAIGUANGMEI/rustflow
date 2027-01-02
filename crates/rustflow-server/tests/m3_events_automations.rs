@@ -1212,6 +1212,13 @@ async fn dead_letters_require_global_admin_and_replay_one_generation() {
     assert_eq!(status, StatusCode::OK);
     assert!(text.contains(&job.id));
     assert!(!text.contains("never-in-diagnostics"));
+    let (status, _, summary) = srv
+        .http_with_headers(Method::GET, "/api/v1/deliveries?limit=0", None, &headers)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let summary: serde_json::Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(summary["queues"]["evaluate"]["dead"], 1);
+    assert_eq!(summary["dead_letters"], json!([]));
     let metrics = srv.http_raw(Method::GET, "/metrics", None).await.2;
     assert!(metrics.contains("rustflow_dead_letters{queue=\"evaluate\"} 1"));
     let mut invalid = request.clone();

@@ -483,6 +483,10 @@ async fn list_deliveries(
     let Ok(queues) = depths(&state).await else {
         return unavailable();
     };
+    // Summary cards do not need job IDs or error details.
+    if query.limit == Some(0) {
+        return Json(json!({"queues":queues,"dead_letters":[]})).into_response();
+    }
     match state
         .coordinator
         .storage()
