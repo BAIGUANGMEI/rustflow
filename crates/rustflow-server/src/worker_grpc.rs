@@ -291,13 +291,16 @@ impl WorkerService for WorkerGrpcService {
                 Status::not_found(format!("work pool not found: {}", req.work_pool_name))
             })?;
 
-        let metadata: serde_json::Value = if req.metadata_json.trim().is_empty() {
+        let mut metadata: serde_json::Value = if req.metadata_json.trim().is_empty() {
             serde_json::Value::Object(serde_json::Map::new())
         } else {
             serde_json::from_str(&req.metadata_json)
                 .map_err(|err| Status::invalid_argument(format!("invalid metadata_json: {err}")))?
         };
 
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.remove("gpu_inventory");
+        }
         let worker = self
             .storage
             .workers()
@@ -333,10 +336,20 @@ impl WorkerService for WorkerGrpcService {
         } else {
             req.status
         };
-        let _ = self
-            .storage
+        let inventory = req
+            .gpu_inventory_json
+            .as_deref()
+            .map(|raw| {
+                if raw.len() > 128 * 1024 {
+                    return Err(Status::invalid_argument("GPU inventory is too large"));
+                }
+                serde_json::from_str::<Vec<rustflow_core::gpu::GpuDevice>>(raw)
+                    .map_err(|_| Status::invalid_argument("invalid GPU inventory"))
+            })
+            .transpose()?;
+        self.storage
             .workers()
-            .heartbeat_worker_with_session(worker_id, session_id, &status, now)
+            .heartbeat_with_inventory(worker_id, session_id, &status, now, inventory.as_deref())
             .await
             .map_err(map_err_to_status)?;
 

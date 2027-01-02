@@ -794,6 +794,10 @@ enum WorkerCommands {
         #[arg(long, env = "RUSTFLOW_WORKSPACE")]
         workspace: Option<String>,
 
+        /// Report native NVIDIA inventory and telemetry on each heartbeat.
+        #[arg(long)]
+        gpu: bool,
+
         /// Maximum concurrent job executions.
         #[arg(long, default_value_t = 4)]
         max_concurrent: usize,
@@ -1211,6 +1215,7 @@ async fn run() -> Result<()> {
                 api_key,
                 workspace,
                 max_concurrent,
+                gpu,
                 driver,
                 default_image,
                 namespace,
@@ -1293,6 +1298,7 @@ async fn run() -> Result<()> {
                     .with_workspace(resolved_workspace)
                     .with_drain_timeout(std::time::Duration::from_secs(drain_timeout_secs))
                     .with_retry_startup(true);
+                worker_cfg.gpu = gpu;
                 worker_cfg.max_concurrent = max_concurrent.max(1);
                 let worker = RustflowWorker::new(worker_cfg, infra_driver);
 

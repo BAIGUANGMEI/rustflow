@@ -457,6 +457,7 @@ impl RustflowClient {
     ) -> Result<v1::HeartbeatResponse> {
         let mut client = self.worker_service_client();
         let req = v1::HeartbeatRequest {
+            gpu_inventory_json: None,
             worker_id: worker_id.into(),
             status: status.into(),
             active_runs,

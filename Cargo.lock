@@ -3067,6 +3067,7 @@ dependencies = [
  "kube",
  "minijinja",
  "rustflow-core",
+ "rustflow-gpu",
  "rustflow-proto",
  "rustix",
  "serde",

@@ -33,6 +33,8 @@ pub struct WorkerConfig {
     pub reconnect_delay: Duration,
     pub drain_timeout: Duration,
     pub retry_startup: bool,
+    /// Opt in to the native GPU agent on this host.
+    pub gpu: bool,
 }
 
 impl fmt::Debug for WorkerConfig {
@@ -46,6 +48,7 @@ impl fmt::Debug for WorkerConfig {
             .field("max_concurrent", &self.max_concurrent)
             .field("reconnect_delay", &self.reconnect_delay)
             .field("drain_timeout", &self.drain_timeout)
+            .field("gpu", &self.gpu)
             .field("retry_startup", &self.retry_startup)
             .finish()
     }
@@ -76,6 +79,7 @@ impl WorkerConfig {
             reconnect_delay: Duration::from_secs(2),
             drain_timeout: Duration::from_secs(30),
             retry_startup: false,
+            gpu: false,
         }
     }
 
@@ -247,6 +251,17 @@ impl RustflowWorker {
             workspace: parse_workspace_header(workspace.as_deref())?,
         };
 
+        let gpu = self.config.gpu;
+        if gpu {
+            if !matches!(self.driver.driver_type(), "process" | "docker") {
+                return Err(RustflowError::Config(
+                    "native GPU monitoring requires process or docker".into(),
+                ));
+            }
+            if crate::gpu_agent::sample().await?.is_empty() {
+                return Err(RustflowError::Config("no eligible NVIDIA devices".into()));
+            }
+        }
         let metadata_json = serde_json::json!({
             "driver": self.driver.driver_type(),
             "max_concurrent": self.config.max_concurrent,
@@ -313,6 +328,11 @@ impl RustflowWorker {
                             "online"
                         };
                         let req = v1::HeartbeatRequest {
+                            gpu_inventory_json: if gpu {
+                                Some(crate::gpu_agent::heartbeat_sample().await)
+                            } else {
+                                None
+                            },
                             worker_id: hb_worker_id.clone(),
                             status: status.to_string(),
                             active_runs: hb_active.load(Ordering::SeqCst),
@@ -482,6 +502,7 @@ impl RustflowWorker {
                 Duration::from_secs(2),
                 drain_hb_client.heartbeat(auth_req(
                     v1::HeartbeatRequest {
+                        gpu_inventory_json: None,
                         worker_id: worker_id.clone(),
                         status: "draining".to_string(),
                         active_runs: remaining_active,
@@ -524,6 +545,7 @@ impl RustflowWorker {
             Duration::from_secs(2),
             final_hb_client.heartbeat(auth_req(
                 v1::HeartbeatRequest {
+                    gpu_inventory_json: None,
                     worker_id,
                     status: "offline".to_string(),
                     active_runs: 0,

@@ -3,6 +3,7 @@
 #[cfg(feature = "docker")]
 pub mod docker;
 pub mod driver;
+mod gpu_agent;
 #[cfg(feature = "kubernetes")]
 pub mod kubernetes;
 mod output;

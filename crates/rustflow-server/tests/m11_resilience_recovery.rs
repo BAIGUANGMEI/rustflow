@@ -973,6 +973,7 @@ async fn m11_worker_session_fencing_and_stream_backpressure() {
     // Stale session A heartbeat and claim must be rejected (Aborted / Conflict).
     let hb_err = wc
         .heartbeat(v1::HeartbeatRequest {
+            gpu_inventory_json: None,
             worker_id: reg_a.worker_id.clone(),
             status: "online".to_string(),
             active_runs: 0,
