@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.12.3] - 2027-01-02
+
+### Memory-aware GPU placement
+- Select the smallest adequate set of unleased devices by model and per-card memory requirements. Preview local decisions with `rustflow gpu plan`. Legacy workers skip GPU pools during candidate selection.
+
 ## [0.12.2] - 2027-01-02
 
 ### Exclusive GPU reservations
