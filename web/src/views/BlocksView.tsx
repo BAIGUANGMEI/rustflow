@@ -173,10 +173,10 @@ export function BlocksView() {
       <div className="rf-card p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+            <h2 className="text-base font-semibold text-[var(--text)]">
               {t('blocks.typesTitle')} ({blockTypes.length})
             </h2>
-            <p className="text-[11.5px] text-[var(--text-muted)]">{t('blocks.typesSub')}</p>
+            <p className="text-caption text-[var(--text-muted)]">{t('blocks.typesSub')}</p>
           </div>
           <button type="button" className="rf-btn rf-btn-primary rf-btn-sm" onClick={() => openModal()}>
             <Plus className="h-3.5 w-3.5" />
@@ -193,14 +193,14 @@ export function BlocksView() {
               className="flex cursor-pointer flex-col gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3 text-left transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--surface-hover)]"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-[12.5px] font-semibold text-[var(--text)]">
+                <span className="truncate text-sm font-semibold text-[var(--text)]">
                   {bt.display_name}
                 </span>
                 {bt.secret_fields.length > 0 && <Lock className="h-3 w-3 shrink-0 text-[var(--warn)]" />}
               </div>
-              <span className="font-mono-code text-[10.5px] text-[var(--info)]">{bt.slug}</span>
+              <span className="font-mono-code text-xs text-[var(--info)]">{bt.slug}</span>
               {bt.description && (
-                <span className="line-clamp-2 text-[11px] text-[var(--text-muted)]">{bt.description}</span>
+                <span className="line-clamp-2 text-xs text-[var(--text-muted)]">{bt.description}</span>
               )}
             </button>
           ))}
@@ -211,7 +211,7 @@ export function BlocksView() {
       <div className="rf-card overflow-hidden">
         <div className="flex items-center gap-2 border-b border-[var(--border)] px-4 py-3">
           <Blocks className="h-4 w-4 text-[var(--accent)]" />
-          <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+          <h2 className="text-base font-semibold text-[var(--text)]">
             {t('blocks.savedTitle')} ({blocks.length})
           </h2>
         </div>
@@ -242,7 +242,7 @@ export function BlocksView() {
                   return (
                     <tr key={b.id}>
                       <td className="whitespace-nowrap">
-                        <span className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[11px] font-medium text-[var(--info)]">
+                        <span className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-xs font-medium text-[var(--info)]">
                           {b.block_type_slug}
                         </span>
                       </td>
@@ -252,11 +252,11 @@ export function BlocksView() {
                       <td className="max-w-[200px] truncate text-[var(--text-secondary)]">
                         {b.description || '—'}
                       </td>
-                      <td className="max-w-[300px] truncate font-mono-code text-[11px] text-[var(--text-secondary)]" title={JSON.stringify(shown)}>
+                      <td className="max-w-[300px] truncate font-mono-code text-xs text-[var(--text-secondary)]" title={JSON.stringify(shown)}>
                         {JSON.stringify(shown)}
                       </td>
                       <td
-                        className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]"
+                        className="whitespace-nowrap font-mono-code text-xs text-[var(--text-muted)]"
                         title={`${formatIsoShort(b.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
                       >
                         {formatIsoShort(b.updated_at, resolvedTimeZone)}
@@ -336,7 +336,7 @@ export function BlocksView() {
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('blocks.blockType')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('blocks.blockType')}</label>
             <Select
               ariaLabel={t('blocks.blockType')}
               className="w-full"
@@ -356,7 +356,7 @@ export function BlocksView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('blocks.blockName')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('blocks.blockName')}</label>
             <input
               className="rf-input font-mono-code"
               value={name}
@@ -366,7 +366,7 @@ export function BlocksView() {
             />
           </div>
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.description')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.description')}</label>
             <input className="rf-input" value={desc} onChange={(e) => setDesc(e.target.value)} />
           </div>
 
@@ -380,7 +380,7 @@ export function BlocksView() {
               const valid = info.enumValues.some((ev) => JSON.stringify(ev) === serialized);
               return (
                 <div key={k}>
-                  <label className="mb-1 flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                  <label className="mb-1 flex items-center gap-1.5 text-caption text-[var(--text-secondary)]">
                     <span>{k}{req ? <span className="text-[var(--bad)]"> *</span> : null}</span>
                   </label>
                   <Select
@@ -412,7 +412,7 @@ export function BlocksView() {
             }
             if (info.type === 'boolean') {
               return (
-                <label key={k} className="flex cursor-pointer items-center gap-2 text-[12px]">
+                <label key={k} className="flex cursor-pointer items-center gap-2 text-caption">
                   <input
                     type="checkbox"
                     checked={Boolean(val)}
@@ -432,10 +432,10 @@ export function BlocksView() {
                     : '';
               return (
                 <div key={k} className="sm:col-span-2">
-                  <label className="mb-1 flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                  <label className="mb-1 flex items-center gap-1.5 text-caption text-[var(--text-secondary)]">
                     <span>{k} ({info.type === 'any' ? 'json' : info.type}){req ? <span className="text-[var(--bad)]"> *</span> : null}</span>
                     {isSec && (
-                      <span className="rounded bg-[var(--warn-soft)] px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-[var(--warn)]">
+                      <span className="rounded bg-[var(--warn-soft)] px-1.5 py-0.5 text-xs font-semibold uppercase text-[var(--warn)]">
                         {t('label.secret')}
                       </span>
                     )}
@@ -443,7 +443,7 @@ export function BlocksView() {
                   <textarea
                     rows={3}
                     aria-label={k}
-                    className="rf-input font-mono-code text-[12px]"
+                    className="rf-input font-mono-code"
                     value={rawText}
                     onChange={(e) => {
                       const txt = e.target.value;
@@ -476,17 +476,17 @@ export function BlocksView() {
                     }}
                   />
                   {fieldErrors[k] && (
-                    <div className="mt-1 text-[11px] text-[var(--bad)]">{fieldErrors[k]}</div>
+                    <div className="mt-1 text-xs text-[var(--bad)]">{fieldErrors[k]}</div>
                   )}
                 </div>
               );
             }
             return (
               <div key={k}>
-                <label className="mb-1 flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                <label className="mb-1 flex items-center gap-1.5 text-caption text-[var(--text-secondary)]">
                   <span>{k}{req ? <span className="text-[var(--bad)]"> *</span> : null}</span>
                   {isSec && (
-                    <span className="rounded bg-[var(--warn-soft)] px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-[var(--warn)]">
+                    <span className="rounded bg-[var(--warn-soft)] px-1.5 py-0.5 text-xs font-semibold uppercase text-[var(--warn)]">
                       {t('label.secret')}
                     </span>
                   )}

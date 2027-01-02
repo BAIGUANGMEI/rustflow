@@ -56,7 +56,7 @@ export function AuthModal() {
     >
       <div className="flex flex-col gap-4">
         <div>
-          <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+          <label className="mb-1.5 block text-caption font-medium text-[var(--text-secondary)]">
             {t('auth.mode')}
           </label>
           <SegmentedControl
@@ -75,7 +75,7 @@ export function AuthModal() {
 
         {draft.mode === 'bearer' && (
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="auth-apikey" className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+            <label htmlFor="auth-apikey" className="text-caption font-medium text-[var(--text-secondary)]">
               {t('auth.apiKeyLabel')}
             </label>
             <input
@@ -86,14 +86,14 @@ export function AuthModal() {
               placeholder={t('auth.apiKeyPlaceholder')}
               onChange={(e) => setDraft((d) => ({ ...d, apiKey: e.target.value }))}
             />
-            <span className="text-[11px] text-[var(--text-muted)]">{t('auth.apiKeyHint')}</span>
+            <span className="text-xs text-[var(--text-muted)]">{t('auth.apiKeyHint')}</span>
           </div>
         )}
 
         {draft.mode === 'basic' && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
-              <label htmlFor="auth-username" className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+              <label htmlFor="auth-username" className="text-caption font-medium text-[var(--text-secondary)]">
                 {t('auth.username')}
               </label>
               <input
@@ -106,7 +106,7 @@ export function AuthModal() {
               />
             </div>
             <div className="flex flex-col gap-1">
-              <label htmlFor="auth-password" className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+              <label htmlFor="auth-password" className="text-caption font-medium text-[var(--text-secondary)]">
                 {t('auth.password')}
               </label>
               <input
@@ -118,14 +118,14 @@ export function AuthModal() {
                 onChange={(e) => setDraft((d) => ({ ...d, password: e.target.value }))}
               />
             </div>
-            <span className="text-[11px] text-[var(--text-muted)] sm:col-span-2">
+            <span className="text-xs text-[var(--text-muted)] sm:col-span-2">
               {t('auth.basicHint')}
             </span>
           </div>
         )}
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="auth-workspace" className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+          <label htmlFor="auth-workspace" className="text-caption font-medium text-[var(--text-secondary)]">
             {t('label.workspace')} ({t('label.optional')})
           </label>
           <input
@@ -136,7 +136,7 @@ export function AuthModal() {
             placeholder={t('auth.workspacePlaceholder')}
             onChange={(e) => setDraft((d) => ({ ...d, workspace: e.target.value }))}
           />
-          <span className="text-[11px] text-[var(--text-muted)]">{t('auth.workspaceHint')}</span>
+          <span className="text-xs text-[var(--text-muted)]">{t('auth.workspaceHint')}</span>
         </div>
       </div>
     </Modal>
@@ -234,7 +234,7 @@ export function WebhookModal() {
     >
       <div className="flex flex-col gap-3">
         <div>
-          <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+          <label className="mb-1 block text-caption font-medium text-[var(--text-secondary)]">
             {t('auto.webhookSlug')}
           </label>
           <input
@@ -242,17 +242,17 @@ export function WebhookModal() {
             value={slug}
             onChange={(e) => setSlug(e.target.value)}
           />
-          <div className="mt-1 font-mono-code text-[11px] text-[var(--text-muted)]">
+          <div className="mt-1 font-mono-code text-xs text-[var(--text-muted)]">
             POST /webhooks/{slug || '<slug>'}
           </div>
         </div>
         <div>
-          <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+          <label className="mb-1 block text-caption font-medium text-[var(--text-secondary)]">
             {t('auto.webhookPayload')}
           </label>
           <textarea
             rows={6}
-            className="rf-input font-mono-code text-[12px]"
+            className="rf-input font-mono-code"
             value={payload}
             onChange={(e) => setPayload(e.target.value)}
           />

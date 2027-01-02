@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import { Ban, ChevronLeft, ChevronRight, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { api, getConnectionSignal, shouldPausePoll } from '../lib/api';
 import { lookupQueries } from '../lib/lookupQueries';
 import {
@@ -95,6 +95,10 @@ export function FlowRunsView() {
   const [workPoolId, setWorkPoolId] = useState('');
   const [workQueueId, setWorkQueueId] = useState('');
   const [search, setSearch] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterCount = [
+    phaseFilter !== 'all', stateType, flowId, deploymentId, workPoolId, workQueueId,
+  ].filter(Boolean).length;
   const [limit, setLimit] = useState(50);
   const [offset, setOffset] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -286,14 +290,16 @@ export function FlowRunsView() {
       phase === 'upcoming' && !r.start_time ? '—' : formatDurationMs(runDurationMs(r, nowTick));
     return (
       <tr key={r.id} className={`rf-row-click ${accent.tr}`} onClick={() => openRunDrawer(r.id)}>
-        <td className={accent.firstTd} onClick={(e) => e.stopPropagation()}>
-          <input
-            type="checkbox"
-            aria-label={`Select run ${r.name}`}
-            checked={selectedIds.has(r.id)}
-            onChange={() => toggleSelect(r.id)}
-            className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
-          />
+        <td className={`px-1 ${accent.firstTd}`} onClick={(e) => e.stopPropagation()}>
+          <label className="flex size-[var(--control-md)] cursor-pointer items-center justify-center">
+            <input
+              type="checkbox"
+              aria-label={`Select run ${r.name}`}
+              checked={selectedIds.has(r.id)}
+              onChange={() => toggleSelect(r.id)}
+              className="size-4 cursor-pointer accent-[var(--accent)]"
+            />
+          </label>
         </td>
         <td>
           <button
@@ -302,7 +308,7 @@ export function FlowRunsView() {
               e.stopPropagation();
               openRunDrawer(r.id);
             }}
-            className="cursor-pointer text-left font-medium text-[var(--text)] hover:text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline"
+            className="min-h-6 cursor-pointer text-left font-medium text-[var(--text)] hover:text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline max-sm:max-w-32 max-sm:wrap-anywhere"
           >
             {r.name}
           </button>
@@ -310,24 +316,24 @@ export function FlowRunsView() {
             <IdChip id={r.id} />
           </div>
         </td>
-        <td className="font-mono-code text-[11.5px] text-[var(--text-secondary)]">
-          {flowMap.get(r.flow_id) ?? r.flow_id.slice(0, 8)}
-        </td>
-        <td className="text-[12px] text-[var(--text-secondary)]">
-          {r.deployment_id ? (depMap.get(r.deployment_id) ?? r.deployment_id.slice(0, 8)) : '—'}
-        </td>
-        <td className="font-mono-code text-[11.5px] text-[var(--text-muted)]">
-          {r.work_pool_id ? (poolMap.get(r.work_pool_id) ?? r.work_pool_id.slice(0, 8)) : '—'}
-        </td>
         <td>
           <StateBadge state={r.state_type} />
         </td>
         <td
-          className={`font-mono-code tnum ${
+          className={`font-mono-code tnum whitespace-nowrap ${
             phase === 'active' ? 'font-medium text-[var(--accent)]' : 'text-[var(--text-secondary)]'
           }`}
         >
           {durationVal}
+        </td>
+        <td className="font-mono-code text-caption text-[var(--text-secondary)]">
+          {flowMap.get(r.flow_id) ?? r.flow_id.slice(0, 8)}
+        </td>
+        <td className="text-caption text-[var(--text-secondary)]">
+          {r.deployment_id ? (depMap.get(r.deployment_id) ?? r.deployment_id.slice(0, 8)) : '—'}
+        </td>
+        <td className="font-mono-code text-caption text-[var(--text-muted)]">
+          {r.work_pool_id ? (poolMap.get(r.work_pool_id) ?? r.work_pool_id.slice(0, 8)) : '—'}
         </td>
         <td>
           <RunTimingCell run={r} nowMs={nowTick} />
@@ -350,113 +356,143 @@ export function FlowRunsView() {
         />
       )}
       {/* Multi-facet Filter Panel */}
-      <div className="rf-card flex flex-col gap-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <SegmentedControl
-            size="sm"
-            ariaLabel={t('col.phase')}
-            value={phaseFilter}
-            onChange={(next) => {
-              setPhaseFilter(next);
-              setStateType('');
-              setOffset(0);
-            }}
-            options={[
-              {
-                value: 'all',
-                label:
-                  phaseFilter === 'all' && !stateType
-                    ? `${t('phase.all')} (${searchFilteredRuns.length})`
-                    : t('phase.all'),
-              },
-              {
-                value: 'active',
-                label: (
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                    <span>
-                      {phaseFilter === 'all' || phaseFilter === 'active'
-                        ? `${t('phase.active')} (${activeCount})`
-                        : t('phase.active')}
-                    </span>
-                  </span>
-                ),
-              },
-              {
-                value: 'upcoming',
-                label: (
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--info)]" />
-                    <span>
-                      {phaseFilter === 'all' || phaseFilter === 'upcoming'
-                        ? `${upcomingLabel} (${upcomingCount})`
-                        : upcomingLabel}
-                    </span>
-                  </span>
-                ),
-              },
-              {
-                value: 'past',
-                label: (
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
-                    <span>
-                      {phaseFilter === 'all' || phaseFilter === 'past'
-                        ? `${t('phase.past')} (${pastCount})`
-                        : t('phase.past')}
-                    </span>
-                  </span>
-                ),
-              },
-            ]}
+      <div className="rf-card grid grid-cols-1 gap-3 p-3 sm:grid-cols-2 sm:gap-4 sm:p-5 xl:grid-cols-[repeat(4,minmax(0,1fr))_minmax(17rem,1.5fr)]">
+        <div className="col-span-full flex gap-2 sm:order-last xl:col-span-1">
+          <input
+            type="search"
+            className="rf-input"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label={t('runs.searchPlaceholder')}
+            placeholder={t('runs.searchPlaceholder')}
           />
-
-          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="rf-btn rf-btn-ghost shrink-0 px-3 sm:hidden"
+            aria-controls="run-filters"
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen((open) => !open)}
+          >
+            <SlidersHorizontal className="size-4" />
+            {t('runs.filters')}{filterCount > 0 && ` (${filterCount})`}
+          </button>
+          <button
+            type="button"
+            className="rf-btn rf-btn-ghost rf-btn-icon"
+            onClick={resetFilters}
+            title={t('btn.resetFilters')}
+            aria-label={t('btn.resetFilters')}
+          >
+            <RotateCcw className="size-4" />
+          </button>
+        </div>
+        <div id="run-filters" className={filtersOpen ? 'contents' : 'hidden sm:contents'}>
+          <div className="col-span-full flex flex-wrap items-center justify-between gap-3">
             <SegmentedControl
-              size="xs"
-              ariaLabel="View mode"
-              value={viewMode}
-              onChange={setViewMode}
+              size="sm"
+              className="max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&_button]:whitespace-normal"
+              ariaLabel={t('col.phase')}
+              value={phaseFilter}
+              onChange={(next) => {
+                setPhaseFilter(next);
+                setStateType('');
+                setOffset(0);
+              }}
               options={[
-                { value: 'grouped', label: t('phase.grouped') },
-                { value: 'flat', label: t('phase.flat') },
+                {
+                  value: 'all',
+                  label:
+                    phaseFilter === 'all' && !stateType
+                      ? `${t('phase.all')} (${searchFilteredRuns.length})`
+                      : t('phase.all'),
+                },
+                {
+                  value: 'active',
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                      <span>
+                        {phaseFilter === 'all' || phaseFilter === 'active'
+                          ? `${t('phase.active')} (${activeCount})`
+                          : t('phase.active')}
+                      </span>
+                    </span>
+                  ),
+                },
+                {
+                  value: 'upcoming',
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--info)]" />
+                      <span>
+                        {phaseFilter === 'all' || phaseFilter === 'upcoming'
+                          ? `${upcomingLabel} (${upcomingCount})`
+                          : upcomingLabel}
+                      </span>
+                    </span>
+                  ),
+                },
+                {
+                  value: 'past',
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
+                      <span>
+                        {phaseFilter === 'all' || phaseFilter === 'past'
+                          ? `${t('phase.past')} (${pastCount})`
+                          : t('phase.past')}
+                      </span>
+                    </span>
+                  ),
+                },
               ]}
             />
-            <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-0.5 font-mono-code text-[10.5px] font-medium text-[var(--text-secondary)]">
-              {timeZoneOffset}
-            </span>
+
+            <div className="flex items-center gap-2">
+              <SegmentedControl
+                size="xs"
+                ariaLabel="View mode"
+                value={viewMode}
+                onChange={setViewMode}
+                options={[
+                  { value: 'grouped', label: t('phase.grouped') },
+                  { value: 'flat', label: t('phase.flat') },
+                ]}
+              />
+              <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-0.5 font-mono-code text-xs font-medium text-[var(--text-secondary)]">
+                {timeZoneOffset}
+              </span>
+            </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {RUN_FILTER_STATES.map((st) => {
-            const active = stateType === st && (st !== '' || phaseFilter === 'all');
-            const meta = st ? stateMeta(st) : null;
-            return (
-              <button
-                key={st || 'all'}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setStateType(st);
-                  setPhaseFilter('all');
-                  setOffset(0);
-                }}
-                className={`rf-btn rf-btn-xs ${active ? 'rf-btn-toggle-active' : 'rf-btn-toggle'}`}
-              >
-                {meta && (
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ background: meta.color }}
-                  />
-                )}
-                <span>{meta ? meta.label : t('label.allStates')}</span>
-              </button>
-            );
-          })}
-        </div>
+          <div className="col-span-full flex flex-wrap items-center gap-1.5">
+            {RUN_FILTER_STATES.map((st) => {
+              const active = stateType === st && (st !== '' || phaseFilter === 'all');
+              const meta = st ? stateMeta(st) : null;
+              return (
+                <button
+                  key={st || 'all'}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setStateType(st);
+                    setPhaseFilter('all');
+                    setOffset(0);
+                  }}
+                  className={`rf-btn rf-btn-xs gap-1 px-2 ${active ? 'rf-btn-toggle-active' : 'rf-btn-toggle'}`}
+                >
+                  {meta && (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ background: meta.color }}
+                    />
+                  )}
+                  <span>{meta ? meta.label : t('label.allStates')}</span>
+                </button>
+              );
+            })}
+          </div>
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
           <Select
             ariaLabel={t('col.flow')}
             className="w-full"
@@ -526,35 +562,16 @@ export function FlowRunsView() {
               })),
             ]}
           />
-
-          <div className="flex gap-1.5">
-            <input
-              type="search"
-              className="rf-input"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('runs.searchPlaceholder')}
-            />
-            <button
-              type="button"
-              className="rf-btn rf-btn-ghost rf-btn-icon shrink-0"
-              onClick={resetFilters}
-              title={t('btn.resetFilters')}
-              aria-label={t('btn.resetFilters')}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </button>
-          </div>
         </div>
       </div>
 
       {/* Bulk action bar */}
       {selectedIds.size > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-4 py-2.5 text-[12.5px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-4 py-2.5 text-sm">
           <span className="font-medium text-[var(--text)]">
             {selectedIds.size} {t('label.selected')} ({selectedCancellable.length} cancellable)
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               className="rf-btn rf-btn-ghost rf-btn-xs"
@@ -581,21 +598,23 @@ export function FlowRunsView() {
           <table className="rf-table">
             <thead>
               <tr>
-                <th className="w-10">
-                  <input
-                    type="checkbox"
-                    aria-label="Select all runs"
-                    checked={allChecked}
-                    onChange={toggleAll}
-                    className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
-                  />
+                <th className="w-10 px-1 py-0">
+                  <label className="flex size-[var(--control-md)] cursor-pointer items-center justify-center">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all runs"
+                      checked={allChecked}
+                      onChange={toggleAll}
+                      className="size-4 cursor-pointer accent-[var(--accent)]"
+                    />
+                  </label>
                 </th>
                 <th>{t('col.run')}</th>
+                <th>{t('col.state')}</th>
+                <th>{t('col.duration')}</th>
                 <th>{t('col.flow')}</th>
                 <th>{t('col.deployment')}</th>
                 <th>{t('col.pool')}</th>
-                <th>{t('col.state')}</th>
-                <th>{t('col.duration')}</th>
                 <th>{t('col.timeline')}</th>
               </tr>
             </thead>
@@ -615,7 +634,7 @@ export function FlowRunsView() {
                       <td colSpan={8} className="border-y border-[var(--border)] px-3 py-1.5">
                         <div className="flex items-center gap-2">
                           <RunPhaseTag phase={phase} includesPaused={includesPaused} />
-                          <span className="font-mono-code text-[11px] tnum text-[var(--text-muted)]">
+                          <span className="font-mono-code text-xs tnum text-[var(--text-muted)]">
                             {items.length}
                           </span>
                         </div>
@@ -632,7 +651,7 @@ export function FlowRunsView() {
         </div>
 
         {/* Pagination */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface-2)] px-4 py-2.5 text-[12px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface-2)] px-4 py-2.5 text-caption">
           <div className="flex items-center gap-2 text-[var(--text-muted)]">
             <span>
               {t('runs.page')} {Math.floor(offset / limit) + 1} · {rawRuns.length} rows
@@ -698,7 +717,7 @@ export function FlowRunsView() {
         }
       >
         <div className="flex flex-col gap-3">
-          <p className="m-0 text-[12.5px] text-[var(--text-secondary)]">
+          <p className="m-0 text-sm text-[var(--text-secondary)]">
             {t('runs.bulkCancelDesc')}
           </p>
           <input

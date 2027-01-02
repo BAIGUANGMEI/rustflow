@@ -127,7 +127,7 @@ export function AutomationsView() {
         />
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-muted)]">
           <PageNav offset={offset} pageSize={PAGE_SIZE} hasNext={hasNext} onChange={setOffset} />
           {autosQ.data && (
             <span>
@@ -173,7 +173,7 @@ export function AutomationsView() {
                     <span className="truncate font-semibold text-[var(--text)]">{auto.name}</span>
                   </div>
                   <div
-                    className="mt-0.5 font-mono-code text-[10.5px] text-[var(--text-muted)]"
+                    className="mt-0.5 font-mono-code text-xs text-[var(--text-muted)]"
                     title={`${formatIsoShort(auto.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
                   >
                     {t('label.updated')}: {formatIsoShort(auto.updated_at, resolvedTimeZone)}
@@ -208,20 +208,20 @@ export function AutomationsView() {
                 </div>
               </div>
 
-              <div className="flex flex-col gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] p-3 text-[12px]">
+              <div className="flex flex-col gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] p-3 text-caption">
                 <div className="flex items-start gap-2">
-                  <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[var(--accent)]">
+                  <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-xs font-bold uppercase text-[var(--accent)]">
                     {t('auto.when')}
                   </span>
-                  <span className="font-mono-code text-[11.5px] text-[var(--text-secondary)]">
+                  <span className="font-mono-code text-caption text-[var(--text-secondary)]">
                     {summarizeTrigger(auto.trigger_spec)}
                   </span>
                 </div>
                 <div className="flex items-start gap-2">
-                  <span className="shrink-0 rounded bg-[var(--ok-soft)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[var(--ok)]">
+                  <span className="shrink-0 rounded bg-[var(--ok-soft)] px-1.5 py-0.5 text-xs font-bold uppercase text-[var(--ok)]">
                     {t('auto.do')}
                   </span>
-                  <div className="flex flex-col gap-1 font-mono-code text-[11.5px] text-[var(--text-secondary)]">
+                  <div className="flex flex-col gap-1 font-mono-code text-caption text-[var(--text-secondary)]">
                     {(auto.actions_spec || []).map((act, idx) => (
                       <span key={idx}>{summarizeAction(act, depMap)}</span>
                     ))}
@@ -257,7 +257,7 @@ export function AutomationsView() {
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-end gap-3">
             <div className="min-w-[200px] flex-1">
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.name')}</label>
               <input
                 className="rf-input font-mono-code"
                 value={name}
@@ -287,7 +287,7 @@ export function AutomationsView() {
                 ]}
               />
             )}
-            <label className="flex cursor-pointer items-center gap-2 pb-1.5 text-[12px]">
+            <label className="flex cursor-pointer items-center gap-2 pb-1.5 text-caption">
               <SwitchToggle checked={enabled} onChange={setEnabled} tone="ok" label={t('label.enabled')} />
               <span>{t('label.enabled')}</span>
             </label>

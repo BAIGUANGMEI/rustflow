@@ -17,7 +17,7 @@ export function TaskGanttChart({
 
   if (!taskRuns.length) {
     return (
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] py-10 text-center text-sm text-[var(--text-muted)]">
         {t('drawer.noTasks')}
       </div>
     );
@@ -119,7 +119,7 @@ export function TaskGanttChart({
       </svg>
 
       {hovered && (
-        <div className="pointer-events-none absolute right-3 top-2 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] shadow-[var(--shadow-md)]">
+        <div className="pointer-events-none absolute right-3 top-2 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-md)]">
           <div className="font-semibold text-[var(--text)]">{hovered.name}</div>
           <div className="font-mono-code text-[var(--text-muted)]">
             {stateMeta(hovered.state_type).label} · attempt {hovered.attempt} · click for logs

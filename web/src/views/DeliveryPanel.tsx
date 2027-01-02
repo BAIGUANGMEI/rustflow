@@ -46,9 +46,9 @@ export function DeliveryPanel() {
   if (!status.data) return <div role="status">{t('label.loading')}</div>;
 
   return (
-    <section className="rf-card min-w-0 overflow-hidden text-[13px]" aria-label={t('delivery.title')}>
+    <section className="rf-card min-w-0 overflow-hidden text-sm" aria-label={t('delivery.title')}>
       <div className="overflow-x-auto">
-        <table className="w-full text-right text-xs tabular-nums sm:text-[13px]">
+        <table className="w-full text-right text-xs tabular-nums sm:text-sm">
           <thead className="bg-[var(--surface-2)] text-[var(--text-secondary)]">
             <tr>{(['queue', 'pending', 'age', 'dead'] as const).map((key) => (
               <th key={key} scope="col" className="px-1.5 sm:px-4 py-3 font-medium first:text-left">{t(`delivery.${key}`)}</th>

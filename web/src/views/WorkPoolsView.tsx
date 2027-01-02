@@ -212,7 +212,7 @@ export function WorkPoolsView() {
         <QueryErrorBanner error={poolsQ.error} onRetry={() => void poolsQ.refetch()} />
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-muted)]">
           {focused ? (
             <button type="button" className="rf-btn rf-btn-ghost rf-btn-sm" onClick={() => navigate('pools')}>
               {t('label.allPools')}
@@ -246,20 +246,20 @@ export function WorkPoolsView() {
           return (
             <div key={pool.id} className="rf-card overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-2)] px-4 py-3">
-                <div className="flex items-center gap-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                   <Server className="h-4 w-4 text-[var(--accent)]" />
-                  <span className="text-[14px] font-semibold text-[var(--text)]">{pool.name}</span>
-                  <span className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold text-[var(--info)]">
+                  <span className="wrap-anywhere text-base font-semibold text-[var(--text)]">{pool.name}</span>
+                  <span className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-xs font-semibold text-[var(--info)]">
                     {pool.pool_type}
                   </span>
                   {pool.paused && (
-                    <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--warn)]">
+                    <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--warn)]">
                       {t('label.paused')}
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     className="rf-btn rf-btn-ghost rf-btn-xs"
@@ -305,16 +305,16 @@ export function WorkPoolsView() {
               <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-12">
                 {/* Queues */}
                 <div className="flex flex-col gap-2 lg:col-span-5">
-                  <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <div className="text-caption font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                     {t('pools.queues')} ({queueQueries[idx]?.data ? queues.length : '—'})
                   </div>
                   {queueQueries[idx]?.error && (
                     <QueryErrorBanner error={queueQueries[idx].error} onRetry={() => void queueQueries[idx].refetch()} />
                   )}
                   {queueQueries[idx]?.isPending ? (
-                    <span className="text-[12px] text-[var(--text-muted)]">{t('label.loading')}</span>
+                    <span className="text-caption text-[var(--text-muted)]">{t('label.loading')}</span>
                   ) : !queueQueries[idx]?.data ? null : queues.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
+                    <div className="rounded-lg border border-dashed border-[var(--border)] p-3 text-caption text-[var(--text-muted)]">
                       {t('pools.noQueues')}
                     </div>
                   ) : (
@@ -322,18 +322,18 @@ export function WorkPoolsView() {
                       {queues.map((q) => (
                         <div
                           key={q.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2"
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono-code text-[12px] font-semibold text-[var(--text)]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono-code text-caption font-semibold text-[var(--text)]">
                                 {q.name}
                               </span>
-                              <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-secondary)]">
+                              <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-xs text-[var(--text-secondary)]">
                                 P{q.priority}
                               </span>
                               {q.concurrency_limit != null && (
-                                <span className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                                <span className="font-mono-code text-xs text-[var(--text-muted)]">
                                   cap:{q.concurrency_limit}
                                 </span>
                               )}
@@ -383,16 +383,16 @@ export function WorkPoolsView() {
 
                 {/* Workers */}
                 <div className="flex flex-col gap-2 lg:col-span-4">
-                  <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <div className="text-caption font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                     {t('pools.workers')} ({workerQueries[idx]?.data ? workers.length : '—'})
                   </div>
                   {workerQueries[idx]?.error && (
                     <QueryErrorBanner error={workerQueries[idx].error} onRetry={() => void workerQueries[idx].refetch()} />
                   )}
                   {workerQueries[idx]?.isPending ? (
-                    <span className="text-[12px] text-[var(--text-muted)]">{t('label.loading')}</span>
+                    <span className="text-caption text-[var(--text-muted)]">{t('label.loading')}</span>
                   ) : !workerQueries[idx]?.data ? null : workers.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
+                    <div className="rounded-lg border border-dashed border-[var(--border)] p-3 text-caption text-[var(--text-muted)]">
                       {t('pools.noWorkers')}
                     </div>
                   ) : (
@@ -413,22 +413,22 @@ export function WorkPoolsView() {
                           >
                             <div className="flex min-w-0 items-center gap-2">
                               <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
-                              <span className="truncate font-mono-code text-[12px] text-[var(--text)]">
+                              <span className="truncate font-mono-code text-caption text-[var(--text)]">
                                 {w.name}
                               </span>
                             </div>
                             <div className="flex shrink-0 items-center gap-1.5">
                               {isDraining && (
-                                <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--warn)]">
+                                <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--warn)]">
                                   {t('label.draining')}
                                 </span>
                               )}
                               {isOffline && (
-                                <span className="rounded-full bg-[var(--neutral-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
+                                <span className="rounded-full bg-[var(--neutral-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--text-muted)]">
                                   {t('label.offline')}
                                 </span>
                               )}
-                              <span className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                              <span className="font-mono-code text-xs text-[var(--text-muted)]">
                                 {formatRelTime(w.last_heartbeat_at, lang)}
                               </span>
                             </div>
@@ -441,7 +441,7 @@ export function WorkPoolsView() {
 
                 {/* Template */}
                 <div className="flex flex-col gap-2 lg:col-span-3">
-                  <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <div className="text-caption font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                     {t('pools.template')}
                   </div>
                   <CodeBlock value={pool.base_job_template ?? {}} maxHeight="140px" />
@@ -476,7 +476,7 @@ export function WorkPoolsView() {
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.name')}</label>
             <input
               className="rf-input font-mono-code"
               value={pName}
@@ -485,7 +485,7 @@ export function WorkPoolsView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.poolType')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('pools.poolType')}</label>
             <Select
               ariaLabel={t('pools.poolType')}
               className="w-full"
@@ -502,15 +502,15 @@ export function WorkPoolsView() {
             />
           </div>
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.template')} (JSON)</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('pools.template')} (JSON)</label>
             <textarea
               rows={8}
-              className="rf-input font-mono-code text-[12px]"
+              className="rf-input font-mono-code"
               value={pTemplate}
               onChange={(e) => setPTemplate(e.target.value)}
             />
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+          <label className="flex cursor-pointer items-center gap-2 text-caption">
             <SwitchToggle
               checked={!pPaused}
               onChange={(active) => setPPaused(!active)}
@@ -558,7 +558,7 @@ export function WorkPoolsView() {
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.name')}</label>
             <input
               className="rf-input font-mono-code"
               value={qName}
@@ -567,7 +567,7 @@ export function WorkPoolsView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.priority')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('pools.priority')}</label>
             <input
               type="number"
               min={1}
@@ -577,7 +577,7 @@ export function WorkPoolsView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('pools.cap')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('pools.cap')}</label>
             <input
               type="number"
               min={0}
@@ -588,10 +588,10 @@ export function WorkPoolsView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.description')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.description')}</label>
             <input className="rf-input" value={qDesc} onChange={(e) => setQDesc(e.target.value)} />
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+          <label className="flex cursor-pointer items-center gap-2 text-caption">
             <SwitchToggle
               checked={!qPaused}
               onChange={(active) => setQPaused(!active)}

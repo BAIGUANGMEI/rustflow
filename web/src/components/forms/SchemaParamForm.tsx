@@ -149,7 +149,7 @@ export function SchemaParamForm({
       )}
 
       {entries.length === 0 && (
-        <p className="m-0 text-[11.5px] text-[var(--text-muted)]">{t('dep.noSchemaHint')}</p>
+        <p className="m-0 text-caption text-[var(--text-muted)]">{t('dep.noSchemaHint')}</p>
       )}
 
       {mode === 'form' && entries.length > 0 ? (
@@ -166,7 +166,7 @@ export function SchemaParamForm({
 
             return (
               <div key={key} className={`flex min-w-0 flex-col gap-1 ${json ? 'sm:col-span-2' : ''}`}>
-                <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                <div className="flex items-center justify-between gap-2 text-caption font-medium text-[var(--text-secondary)]">
                   <span className="break-all">
                     {key}{json && ` (${info.type === 'any' ? 'json' : info.type})`}
                     {isReq && <span className="text-[var(--bad)]"> *</span>}
@@ -237,13 +237,13 @@ export function SchemaParamForm({
           rows={5}
           value={rawJson}
           onChange={(e) => handleJsonChange(e.target.value)}
-          className="rf-input font-mono-code text-[12px]"
+          className="rf-input font-mono-code"
           aria-label="Parameters JSON"
         />
       )}
 
       {combinedErrors.length > 0 && (
-        <div className="rounded-lg border border-[var(--bad)]/40 bg-[var(--bad-soft)] px-3 py-2 text-[11.5px] text-[var(--bad)]">
+        <div className="rounded-lg border border-[var(--bad)]/40 bg-[var(--bad-soft)] px-3 py-2 text-caption text-[var(--bad)]">
           {combinedErrors.join(' · ')}
         </div>
       )}

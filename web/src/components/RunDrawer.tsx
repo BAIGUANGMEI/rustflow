@@ -255,16 +255,16 @@ export function RunDrawer() {
         aria-label="Run inspector"
       >
         {/* Drawer Header */}
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
-          <div className="min-w-0 flex-1">
+        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 border-b border-[var(--border)] px-4 py-3 sm:px-5 sm:py-4">
+          <div className="contents">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-[16px] font-semibold text-[var(--text)]">
+              <h2 className="truncate text-lg font-semibold text-[var(--text)]">
                 {flowRun?.name ?? shortId(drawerRunId)}
               </h2>
               {flowRun && flowRun.state_type !== 'paused' && <RunPhaseTag phase={classifyRunPhase(flowRun.state_type)} />}
               {flowRun && <StateBadge state={flowRun.state_type} />}
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-[11.5px] text-[var(--text-muted)]">
+            <div className="col-span-full flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-[var(--text-muted)] sm:col-span-1">
               <IdChip id={drawerRunId} />
               {flowRun && (
                 <>
@@ -286,7 +286,7 @@ export function RunDrawer() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="col-start-2 row-start-1 flex items-center gap-2 sm:row-span-2 sm:row-start-1">
             {canCancel && (
               <button
                 type="button"
@@ -328,7 +328,7 @@ export function RunDrawer() {
         </div>
 
         {/* Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-2)] px-4">
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-2)] px-2 sm:px-4">
           {tabs.map((item) => {
             const active = tab === item.id;
             return (
@@ -336,7 +336,7 @@ export function RunDrawer() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2.5 text-[12.5px] font-medium transition-colors ${
+                className={`flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${
                   active
                     ? 'border-[var(--accent)] text-[var(--text)]'
                     : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -344,7 +344,7 @@ export function RunDrawer() {
               >
                 <span>{item.label}</span>
                 {item.count != null && item.count > 0 && (
-                  <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-[10px] tnum text-[var(--text-secondary)]">
+                  <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-xs tnum text-[var(--text-secondary)]">
                     {item.count}
                   </span>
                 )}
@@ -354,7 +354,7 @@ export function RunDrawer() {
         </div>
 
         {/* Drawer Body */}
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
           {wait && !detailQ.isError && <SuspendedWait key={waitPath(wait)} target={wait} />}
           {detailQ.isLoading && !flowRun ? (
             <div className="py-12 text-center text-[var(--text-muted)]">{t('label.loading')}</div>
@@ -364,8 +364,8 @@ export function RunDrawer() {
             </div>
           ) : tab === 'tasks' ? (
             <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-caption font-medium text-[var(--text-secondary)]">
                   {taskRuns.length} task runs
                 </span>
                 <SegmentedControl
@@ -434,7 +434,7 @@ export function RunDrawer() {
                         <tr key={tr.id}>
                           <td>
                             <div className="font-medium text-[var(--text)]">{tr.name}</div>
-                            <div className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                            <div className="font-mono-code text-xs text-[var(--text-muted)]">
                               {tr.task_key}
                             </div>
                           </td>
@@ -523,14 +523,14 @@ export function RunDrawer() {
                       className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-2.5"
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        {tr.from_state ? <StateBadge state={tr.from_state} /> : <span className="text-[11px] text-[var(--text-muted)]">init</span>}
+                        {tr.from_state ? <StateBadge state={tr.from_state} /> : <span className="text-xs text-[var(--text-muted)]">init</span>}
                         <span className="text-[var(--text-muted)]">→</span>
                         <StateBadge state={tr.to_state} />
                         {tr.reason && (
-                          <span className="text-[12px] text-[var(--text-secondary)]">{tr.reason}</span>
+                          <span className="text-caption text-[var(--text-secondary)]">{tr.reason}</span>
                         )}
                       </div>
-                      <div className="flex items-center gap-2 font-mono-code text-[11px] text-[var(--text-muted)]">
+                      <div className="flex items-center gap-2 font-mono-code text-xs text-[var(--text-muted)]">
                         {delta != null && delta >= 0 && (
                           <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 tnum">
                             +{formatDurationMs(delta)}
@@ -556,10 +556,10 @@ export function RunDrawer() {
                     { label: t('time.created'), iso: flowRun.created_at },
                   ].map((item) => (
                     <div key={item.label} className="flex flex-col gap-0.5">
-                      <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                         {item.label}
                       </span>
-                      <span className="font-mono-code text-[12px] tnum text-[var(--text)]">
+                      <span className="font-mono-code text-caption tnum text-[var(--text)]">
                         {item.iso
                           ? formatIsoWithOffset(item.iso, resolvedTimeZone)
                           : '—'}
@@ -571,37 +571,37 @@ export function RunDrawer() {
 
               {flowRun?.state_message && (
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5">
-                  <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                     {t('drawer.stateMessage')}
                   </div>
-                  <div className="font-mono-code text-[12px] text-[var(--text)]">
+                  <div className="font-mono-code text-caption text-[var(--text)]">
                     {flowRun.state_message}
                   </div>
                 </div>
               )}
 
               <div>
-                <div className="mb-1.5 text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                <div className="mb-1.5 text-caption font-semibold text-[var(--text-secondary)]">
                   {t('drawer.parameters')}
                 </div>
                 <CodeBlock value={flowRun?.parameters ?? {}} maxHeight="220px" />
               </div>
 
               <div>
-                <div className="mb-1.5 text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                <div className="mb-1.5 text-caption font-semibold text-[var(--text-secondary)]">
                   {t('drawer.stateDetails')}
                 </div>
                 <CodeBlock value={flowRun?.state_details ?? {}} maxHeight="180px" />
               </div>
 
               <div>
-                <div className="mb-1.5 text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                <div className="mb-1.5 text-caption font-semibold text-[var(--text-secondary)]">
                   {t('drawer.subflows')} ({subflows.length})
                 </div>
                 {subflowsQ.error ? (
                   <QueryErrorBanner error={subflowsQ.error} onRetry={() => void subflowsQ.refetch()} />
                 ) : subflows.length === 0 ? (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3 text-[12px] text-[var(--text-muted)]">
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3 text-caption text-[var(--text-muted)]">
                     {t('drawer.noSubflows')}
                   </div>
                 ) : (
@@ -660,8 +660,8 @@ export function RunDrawer() {
         }
       >
         <div className="flex flex-col gap-2">
-          <div className="font-mono-code text-[11.5px] text-[var(--text-muted)]">{drawerRunId}</div>
-          <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+          <div className="font-mono-code text-caption text-[var(--text-muted)]">{drawerRunId}</div>
+          <label className="text-caption font-medium text-[var(--text-secondary)]">
             {t('label.reason')}
           </label>
           <input
@@ -696,7 +696,7 @@ export function RunDrawer() {
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">Kind</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">Kind</label>
               <Select
                 ariaLabel="Artifact kind"
                 className="w-full"
@@ -720,7 +720,7 @@ export function RunDrawer() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">Key</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">Key</label>
               <input
                 className="rf-input font-mono-code"
                 value={artKey}
@@ -730,7 +730,7 @@ export function RunDrawer() {
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">
               {t('label.description')}
             </label>
             <input
@@ -740,12 +740,12 @@ export function RunDrawer() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">
               {artKind === 'markdown' ? 'Markdown' : 'Data (JSON)'}
             </label>
             <textarea
               rows={6}
-              className="rf-input font-mono-code text-[12px]"
+              className="rf-input font-mono-code"
               value={artData}
               onChange={(e) => setArtData(e.target.value)}
             />

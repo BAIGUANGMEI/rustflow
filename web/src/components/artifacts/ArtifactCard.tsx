@@ -65,7 +65,7 @@ function ArtifactBody({ artifact }: { artifact: Artifact }) {
                 return (
                   <tr key={rIdx}>
                     {row.map((cell, cIdx) => (
-                      <td key={cIdx} className="font-mono-code text-[11.5px]">
+                      <td key={cIdx} className="font-mono-code text-caption">
                         {typeof cell === 'object' ? JSON.stringify(cell) : String(cell ?? '')}
                       </td>
                     ))}
@@ -77,7 +77,7 @@ function ArtifactBody({ artifact }: { artifact: Artifact }) {
               return (
                 <tr key={rIdx}>
                   {keys.map((k) => (
-                    <td key={k} className="font-mono-code text-[11.5px]">
+                    <td key={k} className="font-mono-code text-caption">
                       {typeof rec[k] === 'object' ? JSON.stringify(rec[k]) : String(rec[k] ?? '')}
                     </td>
                   ))}
@@ -100,16 +100,16 @@ function ArtifactBody({ artifact }: { artifact: Artifact }) {
         href={safeHref}
         target="_blank"
         rel="noopener noreferrer"
-        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--info)] transition-colors hover:border-[var(--info)]/50 hover:bg-[var(--surface-hover)]"
+        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-2.5 text-sm font-medium text-[var(--info)] transition-colors hover:border-[var(--info)]/50 hover:bg-[var(--surface-hover)]"
       >
         <div className="min-w-0">
           <div className="truncate font-semibold">{label}</div>
-          <div className="truncate font-mono-code text-[11px] text-[var(--text-muted)]">{rawHref}</div>
+          <div className="truncate font-mono-code text-xs text-[var(--text-muted)]">{rawHref}</div>
         </div>
         <ExternalLink className="h-4 w-4 shrink-0" />
       </a>
     ) : (
-      <div className="font-mono-code text-[12px] text-[var(--text-muted)]">{rawHref || '—'}</div>
+      <div className="font-mono-code text-caption text-[var(--text-muted)]">{rawHref || '—'}</div>
     );
   }
 
@@ -121,7 +121,7 @@ function ArtifactBody({ artifact }: { artifact: Artifact }) {
     const showInnerDesc = desc && desc !== artifact.description;
     return (
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between text-[12px]">
+        <div className="flex items-center justify-between text-caption">
           <span className="text-[var(--text-secondary)]">
             {showInnerDesc ? desc : artifact.description ? '' : 'Progress'}
           </span>
@@ -161,19 +161,19 @@ export function ArtifactCard({
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-2)] px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold uppercase tracking-wide"
             style={{ background: meta.bg, color: meta.color }}
           >
             <Icon className="h-3 w-3" />
             {artifact.kind}
           </span>
-          <span className="truncate font-mono-code text-[12.5px] font-semibold text-[var(--text)]">
+          <span className="truncate font-mono-code text-sm font-semibold text-[var(--text)]">
             {artifact.key || shortId(artifact.id)}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <span
-            className="hidden font-mono-code text-[10.5px] text-[var(--text-muted)] sm:inline"
+            className="hidden font-mono-code text-xs text-[var(--text-muted)] sm:inline"
             title={`${formatIsoShort(artifact.created_at, resolvedTimeZone)} ${timeZoneOffset}`}
           >
             {formatIsoShort(artifact.created_at, resolvedTimeZone)}
@@ -202,7 +202,7 @@ export function ArtifactCard({
 
       <div className="flex flex-col gap-2.5 p-4">
         {artifact.description && (
-          <p className="m-0 text-[12px] text-[var(--text-secondary)]">{artifact.description}</p>
+          <p className="m-0 text-caption text-[var(--text-secondary)]">{artifact.description}</p>
         )}
         <ArtifactBody artifact={artifact} />
       </div>

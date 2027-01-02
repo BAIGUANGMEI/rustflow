@@ -91,7 +91,7 @@ export function GlobalLogsView() {
           }}
         >
           <input
-            className="rf-input h-[32px] w-52 py-0 font-mono-code text-[11.5px]"
+            className="rf-input w-52 font-mono-code"
             value={runId}
             onChange={(e) => setRunId(e.target.value)}
             placeholder={t('logs.runIdPlaceholder')}

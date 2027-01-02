@@ -134,19 +134,19 @@ export function AccessView() {
       )}
       {/* Identity Banner */}
       <div className="rf-card flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
-        <div className="flex flex-wrap items-center gap-2.5 text-[12.5px]">
+        <div className="flex flex-wrap items-center gap-2.5 text-sm">
           <ShieldCheck className="h-4 w-4 text-[var(--accent)]" />
           <strong className="text-[var(--text)]">{t('access.identity')}:</strong>
           <span className="font-mono-code text-[var(--text)]">{p?.actor ?? '—'}</span>
           {p && (
             <>
-              <span className={`rounded-full px-2 py-0.5 font-mono-code text-[11px] font-semibold ${roleColor}`}>
+              <span className={`rounded-full px-2 py-0.5 font-mono-code text-xs font-semibold ${roleColor}`}>
                 {p.role}
               </span>
-              <span className="rounded-md bg-[var(--surface-3)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--text-secondary)]">
+              <span className="rounded-md bg-[var(--surface-3)] px-2 py-0.5 font-mono-code text-xs text-[var(--text-secondary)]">
                 ws: {p.workspace}
               </span>
-              <span className="rounded-md bg-[var(--surface-3)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--text-muted)]">
+              <span className="rounded-md bg-[var(--surface-3)] px-2 py-0.5 font-mono-code text-xs text-[var(--text-muted)]">
                 {p.is_anonymous ? t('label.openMode') : t('label.authenticated')}
               </span>
             </>
@@ -161,8 +161,8 @@ export function AccessView() {
       {/* Workspaces & API Keys */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <div className="rf-card overflow-hidden">
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
-            <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
+            <h2 className="text-base font-semibold text-[var(--text)]">
               {t('access.workspaces')} ({workspaces.length})
             </h2>
             <button
@@ -193,7 +193,7 @@ export function AccessView() {
                   <tr key={ws.name}>
                     <td className="font-mono-code font-semibold text-[var(--text)]">{ws.name}</td>
                     <td className="text-[var(--text-secondary)]">{ws.description || '—'}</td>
-                    <td className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                    <td className="font-mono-code text-xs text-[var(--text-muted)]">
                       {formatTimestampOrBuiltin(ws.updated_at, t('label.builtin'), resolvedTimeZone)}
                     </td>
                     <td>
@@ -229,8 +229,8 @@ export function AccessView() {
         </div>
 
         <div className="rf-card overflow-hidden">
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
-            <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
+            <h2 className="text-base font-semibold text-[var(--text)]">
               {t('access.apiKeys')} ({apiKeys.length})
             </h2>
             <button
@@ -275,20 +275,20 @@ export function AccessView() {
                   {apiKeys.map((k) => (
                     <tr key={k.id}>
                       <td className="font-medium text-[var(--text)]">{k.name}</td>
-                      <td className="font-mono-code text-[11px] text-[var(--text-secondary)]">{k.key_prefix}…</td>
+                      <td className="font-mono-code text-xs text-[var(--text-secondary)]">{k.key_prefix}…</td>
                       <td>
-                        <span className="rounded-md bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-[10.5px]">
+                        <span className="rounded-md bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-xs">
                           {k.role}
                         </span>
                       </td>
-                      <td className="font-mono-code text-[11px]">{k.workspace}</td>
+                      <td className="font-mono-code text-xs">{k.workspace}</td>
                       <td>
                         {k.revoked ? (
-                          <span className="rounded-full bg-[var(--bad-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--bad)]">
+                          <span className="rounded-full bg-[var(--bad-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--bad)]">
                             {t('label.revoked')}
                           </span>
                         ) : (
-                          <span className="rounded-full bg-[var(--ok-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ok)]">
+                          <span className="rounded-full bg-[var(--ok-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--ok)]">
                             {t('label.active')}
                           </span>
                         )}
@@ -318,12 +318,12 @@ export function AccessView() {
       {/* Audit Logs */}
       <div className="rf-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
-          <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+          <h2 className="text-base font-semibold text-[var(--text)]">
             {t('access.auditLogs')} ({auditLogs.length})
           </h2>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
-              className="rf-input h-[28px] min-h-[28px] w-40 py-0 font-mono-code text-[11.5px]"
+              className="rf-input rf-control-sm font-mono-code sm:w-40"
               value={auditActor}
               onChange={(e) => setAuditActor(e.target.value)}
               placeholder={t('col.actor')}
@@ -380,24 +380,24 @@ export function AccessView() {
                 {auditLogs.map((a) => (
                   <tr key={a.id}>
                     <td
-                      className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]"
+                      className="whitespace-nowrap font-mono-code text-xs text-[var(--text-muted)]"
                       title={`${formatIsoShort(a.occurred_at, resolvedTimeZone)} ${timeZoneOffset}`}
                     >
                       {formatIsoShort(a.occurred_at, resolvedTimeZone)}
                     </td>
-                    <td className="font-mono-code text-[11.5px]">{a.actor}</td>
+                    <td className="font-mono-code text-caption">{a.actor}</td>
                     <td>
-                      <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-[10.5px]">
+                      <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-xs">
                         {a.role}
                       </span>
                     </td>
-                    <td className="font-mono-code text-[11px]">{a.workspace}</td>
-                    <td className="max-w-[340px] truncate font-mono-code text-[11.5px]" title={a.detail || ''}>
+                    <td className="font-mono-code text-xs">{a.workspace}</td>
+                    <td className="max-w-[340px] truncate font-mono-code text-caption" title={a.detail || ''}>
                       <strong>{a.method}</strong> {a.path}
                     </td>
                     <td>
                       <span
-                        className={`rounded-md px-1.5 py-0.5 font-mono-code text-[11px] font-semibold tnum ${
+                        className={`rounded-md px-1.5 py-0.5 font-mono-code text-xs font-semibold tnum ${
                           a.status_code >= 400
                             ? 'bg-[var(--bad-soft)] text-[var(--bad)]'
                             : 'bg-[var(--ok-soft)] text-[var(--ok)]'
@@ -437,11 +437,11 @@ export function AccessView() {
       >
         <div className="flex flex-col gap-3">
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.name')}</label>
             <input className="rf-input font-mono-code" value={wsName} onChange={(e) => setWsName(e.target.value)} />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.description')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.description')}</label>
             <input className="rf-input" value={wsDesc} onChange={(e) => setWsDesc(e.target.value)} />
           </div>
         </div>
@@ -471,15 +471,15 @@ export function AccessView() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="sm:col-span-2">
             {p?.is_anonymous && (
-              <div className="mb-2 rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-2 text-[11.5px] text-[var(--warn)]">
+              <div className="mb-2 rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-2 text-caption text-[var(--warn)]">
                 {t('access.openModeAdminHint')}
               </div>
             )}
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.name')}</label>
             <input aria-label={t('label.name')} className="rf-input" value={keyName} onChange={(e) => setKeyName(e.target.value)} />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.role')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.role')}</label>
             <Select
               ariaLabel={t('label.role')}
               className="w-full"
@@ -493,7 +493,7 @@ export function AccessView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.workspace')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.workspace')}</label>
             <input className="rf-input font-mono-code" value={keyWs} onChange={(e) => setKeyWs(e.target.value)} />
           </div>
         </div>
@@ -534,11 +534,11 @@ export function AccessView() {
         }
       >
         <div className="flex flex-col gap-3">
-          <p className="m-0 text-[12px] text-[var(--text-secondary)]">{t('access.keyOnceHint')}</p>
-          <div className="break-all rounded-xl border border-[var(--accent)]/40 bg-[var(--console-bg)] p-3 font-mono-code text-[12.5px] text-orange-300">
+          <p className="m-0 text-caption text-[var(--text-secondary)]">{t('access.keyOnceHint')}</p>
+          <div className="break-all rounded-xl border border-[var(--accent)]/40 bg-[var(--console-bg)] p-3 font-mono-code text-sm text-orange-300">
             {createdKey?.apiKey}
           </div>
-          <div className="text-[12px] text-[var(--text-muted)]">
+          <div className="text-caption text-[var(--text-muted)]">
             {t('label.role')}: <strong>{createdKey?.role}</strong> · {t('label.workspace')}:{' '}
             <strong className="font-mono-code">{createdKey?.workspace}</strong>
           </div>

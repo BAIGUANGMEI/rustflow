@@ -82,7 +82,7 @@ function WaitInbox() {
   if (page.isError) return <LoadError error={page.error} retry={page.refetch} />;
   return (
     <div className="rf-card overflow-hidden text-sm">
-      <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border)] px-3 py-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] p-3 sm:p-4">
         {kinds.map((kind) => {
           const Icon = icons[kind];
           return (

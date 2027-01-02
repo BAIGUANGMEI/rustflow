@@ -25,9 +25,9 @@ export interface SelectProps {
 const EMPTY_SENTINEL = '__rf_empty__';
 
 const SIZE_CLASSES: Record<'xs' | 'sm' | 'md', string> = {
-  xs: 'h-[24px] px-2 text-[11px] rounded-[6px]',
-  sm: 'h-[28px] px-2.5 text-[12px] rounded-[7px]',
-  md: 'h-[32px] px-2.5 text-[12.5px] rounded-[8px]',
+  xs: 'rf-control-xs px-2.5 rounded-lg',
+  sm: 'rf-control-sm px-3 rounded-lg',
+  md: 'px-3 rounded-lg',
 };
 
 export function Select({
@@ -58,13 +58,13 @@ export function Select({
       <RadixSelect.Trigger
         id={id}
         aria-label={ariaLabel}
-        className={`group inline-flex min-w-0 cursor-pointer items-center justify-between gap-2 border border-[var(--border)] bg-[var(--surface-2)] text-left text-[var(--text)] transition-colors hover:border-[var(--border-strong)] focus-visible:border-[var(--accent)] focus-visible:shadow-[0_0_0_3px_var(--accent-ring)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 data-[placeholder]:text-[var(--text-muted)] ${SIZE_CLASSES[size]} ${className}`}
+        className={`rf-select-trigger group inline-flex min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 border border-[var(--border)] bg-[var(--surface-2)] text-left text-[var(--text)] transition-colors hover:border-[var(--border-strong)] focus-visible:border-[var(--accent)] focus-visible:shadow-[0_0_0_3px_var(--accent-ring)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 data-[placeholder]:text-[var(--text-muted)] ${SIZE_CLASSES[size]} ${className}`}
       >
         <span className="truncate">
           <RadixSelect.Value placeholder={placeholder} />
         </span>
         <RadixSelect.Icon asChild>
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 group-data-[state=open]:rotate-180" />
+          <ChevronDown className="size-4 shrink-0 text-[var(--text-muted)] transition-transform duration-150 group-data-[state=open]:rotate-180" />
         </RadixSelect.Icon>
       </RadixSelect.Trigger>
 
@@ -85,12 +85,12 @@ export function Select({
                   key={itemValue}
                   value={itemValue}
                   disabled={opt.disabled}
-                  className="relative flex cursor-pointer select-none items-center justify-between gap-3 rounded-lg py-1.5 pl-2.5 pr-8 text-[12px] text-[var(--text-secondary)] outline-none transition-colors data-[disabled]:pointer-events-none data-[highlighted]:bg-[var(--surface-hover)] data-[state=checked]:font-medium data-[highlighted]:text-[var(--text)] data-[state=checked]:text-[var(--text)] data-[disabled]:opacity-45"
+                  className="relative flex min-h-[var(--control-sm)] cursor-pointer select-none items-center justify-between gap-3 rounded-lg py-2 pl-3 pr-8 text-sm text-[var(--text-secondary)] outline-none transition-colors data-[disabled]:pointer-events-none data-[highlighted]:bg-[var(--surface-hover)] data-[state=checked]:font-medium data-[highlighted]:text-[var(--text)] data-[state=checked]:text-[var(--text)] data-[disabled]:opacity-45"
                 >
                   <div className="min-w-0">
                     <RadixSelect.ItemText>{opt.label}</RadixSelect.ItemText>
                     {opt.description && (
-                      <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                      <div className="truncate text-xs text-[var(--text-muted)]">
                         {opt.description}
                       </div>
                     )}

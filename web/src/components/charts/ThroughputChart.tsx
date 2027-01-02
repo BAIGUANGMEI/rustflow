@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import type { FlowRun } from '../../types/api';
 import { formatChartTick } from '../../lib/format';
 import { useI18n } from '../../i18n';
+import { useChartWidth } from './useChartWidth';
 
 export type TimeWindow = '1h' | '6h' | '24h' | '7d' | 'all';
 
@@ -31,6 +32,7 @@ export function ThroughputChart({
 }) {
   const { t } = useI18n();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const { containerRef, width: W } = useChartWidth();
 
   const buckets = useMemo<Bucket[]>(() => {
     if (!runs.length) return [];
@@ -78,13 +80,12 @@ export function ThroughputChart({
 
   if (!buckets.length || buckets.every((b) => b.total === 0)) {
     return (
-      <div className="flex h-[210px] items-center justify-center text-[12.5px] text-[var(--text-muted)]">
+      <div className="flex h-[210px] items-center justify-center text-sm text-[var(--text-muted)]">
         {t('label.noData')}
       </div>
     );
   }
 
-  const W = 680;
   const H = 210;
   const padL = 36;
   const padR = 12;
@@ -95,11 +96,12 @@ export function ThroughputChart({
   const maxVal = Math.max(2, ...buckets.map((b) => b.total));
   const yTicks = Math.min(4, maxVal);
   const slotW = innerW / buckets.length;
+  const labelStep = Math.max(1, Math.ceil(56 / slotW));
   const barW = Math.min(34, Math.max(10, slotW * 0.56));
   const hovered = hoverIdx != null ? buckets[hoverIdx] : null;
 
   return (
-    <div className="relative">
+    <div ref={containerRef} className="relative">
       <svg viewBox={`0 0 ${W} ${H}`} className="h-[210px] w-full" role="img" aria-label="Execution throughput">
         {Array.from({ length: yTicks + 1 }, (_, i) => {
           const frac = i / yTicks;
@@ -119,7 +121,7 @@ export function ThroughputChart({
                 y={y + 3.5}
                 textAnchor="end"
                 fill="var(--text-muted)"
-                fontSize={10}
+                fontSize={12}
               >
                 {Math.round(maxVal * frac)}
               </text>
@@ -135,7 +137,7 @@ export function ThroughputChart({
           const yComp = padT + innerH - hComp;
           const yFail = yComp - hFail;
           const yOther = yFail - hOther;
-          const showLabel = buckets.length <= 10 || idx % 2 === 0 || idx === buckets.length - 1;
+          const showLabel = idx % labelStep === 0;
 
           return (
             <g
@@ -168,7 +170,7 @@ export function ThroughputChart({
                   y={padT + innerH + 16}
                   textAnchor="middle"
                   fill="var(--text-muted)"
-                  fontSize={9.5}
+                  fontSize={12}
                 >
                   {b.label}
                 </text>
@@ -177,8 +179,8 @@ export function ThroughputChart({
           );
         })}
       </svg>
-      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[var(--text-muted)]">
-        <div className="flex items-center gap-3">
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-sm bg-[#10b981]" />
             Completed

@@ -321,16 +321,16 @@ export function CommandPalette() {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
             placeholder={t('cmd.placeholder')}
-            className="w-full bg-transparent text-[13.5px] text-[var(--text)] outline-none placeholder:text-[var(--text-muted)]"
+            className="w-full bg-transparent text-base text-[var(--text)] outline-none placeholder:text-[var(--text-muted)]"
           />
-          <kbd className="rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+          <kbd className="rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-xs text-[var(--text-muted)]">
             Esc
           </kbd>
         </div>
 
         <div className="max-h-[420px] overflow-y-auto p-2">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+            <div className="py-10 text-center text-sm text-[var(--text-muted)]">
               {t('cmd.empty')}
             </div>
           ) : (
@@ -341,7 +341,7 @@ export function CommandPalette() {
               return (
                 <React.Fragment key={item.id}>
                   {showHeader && (
-                    <div className="px-2.5 pb-1 pt-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    <div className="px-2.5 pb-1 pt-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
                       {item.group}
                     </div>
                   )}
@@ -349,7 +349,7 @@ export function CommandPalette() {
                     type="button"
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={item.run}
-                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors ${
+                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
                       isSelected
                         ? 'bg-[var(--accent-soft)] text-[var(--text)]'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
@@ -360,7 +360,7 @@ export function CommandPalette() {
                     </span>
                     <span className="flex-1 truncate font-medium">{item.label}</span>
                     {item.hint && (
-                      <span className="max-w-[180px] truncate font-mono-code text-[11px] text-[var(--text-muted)]">
+                      <span className="max-w-[180px] truncate font-mono-code text-xs text-[var(--text-muted)]">
                         {item.hint}
                       </span>
                     )}

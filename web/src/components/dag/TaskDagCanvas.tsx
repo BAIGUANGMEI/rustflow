@@ -62,13 +62,13 @@ function TaskNodeCard({ data }: NodeProps<TaskFlowNode>) {
         className="!h-2 !w-2 !border-[var(--surface)] !bg-[var(--border-strong)]"
       />
 
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span
             className={`mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full ${m.pulse ? 'rf-pulse' : ''}`}
             style={{ background: m.color }}
           />
-          <span className="truncate text-[12px] font-semibold text-[var(--text)]" title={task.name}>
+          <span className="truncate text-caption font-semibold text-[var(--text)]" title={task.name}>
             {task.name}
           </span>
         </div>
@@ -79,19 +79,19 @@ function TaskNodeCard({ data }: NodeProps<TaskFlowNode>) {
             onOpenLogs(task.id);
           }}
           title="Logs"
-          className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] opacity-60 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--text)] group-hover:opacity-100"
+          className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
         >
-          <ScrollText className="h-3.5 w-3.5" />
+          <ScrollText className="size-4" />
         </button>
       </div>
 
-      <div className="flex items-center justify-between text-[10.5px]">
+      <div className="flex items-center justify-between text-xs">
         <span className="font-medium" style={{ color: m.textColor }}>
           {m.label}
         </span>
         <span className="flex items-center gap-1.5 font-mono-code tnum text-[var(--text-muted)]">
           {task.attempt > 1 && (
-            <span className="rounded bg-[var(--surface-3)] px-1 text-[10px]">×{task.attempt}</span>
+            <span className="rounded bg-[var(--surface-3)] px-1 text-xs">×{task.attempt}</span>
           )}
           <span>{durLabel}</span>
         </span>
@@ -107,6 +107,8 @@ function TaskNodeCard({ data }: NodeProps<TaskFlowNode>) {
 }
 
 const NODE_TYPES = { taskNode: TaskNodeCard };
+// Keep the zoom controls clear of the last row, including after a manual fit.
+const FIT_OPTIONS = { padding: { x: 0.2, top: '24px', bottom: '76px' } } as const;
 
 function DagInner({
   taskRuns,
@@ -191,11 +193,12 @@ function DagInner({
   return (
     <div className={`${heightClass} w-full overflow-hidden rounded-xl border border-[var(--border)]`}>
       <ReactFlow
+        key={direction}
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={FIT_OPTIONS}
         minZoom={0.25}
         maxZoom={2}
         colorMode={theme}
@@ -207,7 +210,7 @@ function DagInner({
         proOptions={{ hideAttribution: true }}
       >
         <Background gap={22} size={1} />
-        <Controls showInteractive={false} />
+        <Controls showInteractive={false} orientation="horizontal" fitViewOptions={FIT_OPTIONS} />
         {taskRuns.length >= 8 && (
           <MiniMap
             pannable
@@ -230,7 +233,9 @@ export function TaskDagCanvas({
   onOpenTaskLogs: (taskId: string) => void;
 }) {
   const { t } = useI18n();
-  const [direction, setDirection] = useState<DagDirection>('LR');
+  const [direction, setDirection] = useState<DagDirection>(() =>
+    window.matchMedia('(min-width: 40rem)').matches ? 'LR' : 'TB'
+  );
   const [fullscreen, setFullscreen] = useState(false);
 
   useEffect(() => {
@@ -255,7 +260,7 @@ export function TaskDagCanvas({
 
   if (!taskRuns.length) {
     return (
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] py-10 text-center text-sm text-[var(--text-muted)]">
         {t('drawer.noTasks')}
       </div>
     );
@@ -263,8 +268,8 @@ export function TaskDagCanvas({
 
   const toolbar = (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <p className="m-0 text-[11.5px] text-[var(--text-muted)]">{t('drawer.dagHint')}</p>
-      <div className="flex items-center gap-1.5">
+      <p className="m-0 text-caption text-[var(--text-muted)]">{t('drawer.dagHint')}</p>
+      <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl
           size="xs"
           ariaLabel="DAG layout direction"
@@ -332,7 +337,7 @@ export function TaskDagCanvas({
         heightClass="h-[380px]"
       />
       {!hasEdges && (
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2 text-[11.5px] text-[var(--text-muted)]">
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2 text-caption text-[var(--text-muted)]">
           {t('drawer.noEdges')}
         </div>
       )}

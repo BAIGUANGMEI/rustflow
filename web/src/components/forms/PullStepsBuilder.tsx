@@ -88,7 +88,7 @@ function PullTextField({ label, value, placeholder, list, wide, onChange }: {
   onChange: (value: string) => void;
 }) {
   return (
-    <label className={`block text-[11px] text-[var(--text-muted)]${wide ? ' sm:col-span-2' : ''}`}>
+    <label className={`block text-xs text-[var(--text-muted)]${wide ? ' sm:col-span-2' : ''}`}>
       {label}
       <input
         className="rf-input font-mono-code"
@@ -215,7 +215,7 @@ export function PullStepsBuilder({
             rows={6}
             value={rawJson}
             onChange={(e) => handleJsonChange(e.target.value)}
-            className="rf-input font-mono-code text-[11.5px]"
+            className="rf-input font-mono-code"
             aria-label={t('pull.rawJson')}
           />
           {jsonErr && (
@@ -228,7 +228,7 @@ export function PullStepsBuilder({
           )}
         </div>
       ) : steps.length === 0 ? (
-        <p className="m-0 rounded-lg border border-dashed border-[var(--border-strong)] px-3 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
+        <p className="m-0 rounded-lg border border-dashed border-[var(--border-strong)] px-3 py-4 text-center text-caption text-[var(--text-muted)]">
           {t('pull.empty')}
         </p>
       ) : (
@@ -242,8 +242,8 @@ export function PullStepsBuilder({
                 className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3"
               >
                 <div className="mb-2 flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--text)]">
-                    <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                  <div className="flex items-center gap-2 text-caption font-semibold text-[var(--text)]">
+                    <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-code text-xs text-[var(--text-muted)]">
                       #{idx + 1}
                     </span>
                     <Icon className="h-3.5 w-3.5" style={{ color: meta.color }} />
@@ -329,7 +329,7 @@ export function PullStepsBuilder({
                 {(step.kind === 's3_pull' || step.kind === 'http_archive') && (
                   <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {(['max_bytes', 'max_files'] as const).map((field) => (
-                      <label key={field} className="text-[11px] text-[var(--text-muted)]">
+                      <label key={field} className="text-xs text-[var(--text-muted)]">
                         {t(field === 'max_bytes' ? 'pull.maxBytes' : 'pull.maxFiles')}
                         <input
                           type="number"
@@ -347,7 +347,7 @@ export function PullStepsBuilder({
                         />
                       </label>
                     ))}
-                    <p className="m-0 text-[11px] text-[var(--text-muted)] sm:col-span-2">{t('pull.limitsHint')}</p>
+                    <p className="m-0 text-xs text-[var(--text-muted)] sm:col-span-2">{t('pull.limitsHint')}</p>
                   </div>
                 )}
               </div>
@@ -356,7 +356,7 @@ export function PullStepsBuilder({
         </div>
       )}
 
-      {error && <div role="alert" className="break-words text-[11.5px] text-[var(--bad)]">{error}</div>}
+      {error && <div role="alert" className="break-words text-caption text-[var(--bad)]">{error}</div>}
       {['secret-credential', 's3-bucket', 'aws-credentials'].map((slug) => (
         <datalist key={slug} id={`${blockList}-${slug}`}>
           {blocks.filter((block) => block.block_type_slug === slug).map((block) => (

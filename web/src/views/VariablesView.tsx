@@ -140,7 +140,7 @@ export function VariablesView() {
       <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
         <div className="flex items-center gap-2">
           <VarIcon className="h-4 w-4 text-[var(--accent)]" />
-          <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+          <h2 className="text-base font-semibold text-[var(--text)]">
             {t('nav.variables')} ({vars.length})
           </h2>
         </div>
@@ -186,14 +186,14 @@ export function VariablesView() {
                         <span>{v.key}</span>
                       </div>
                     </td>
-                    <td className="max-w-[320px] truncate font-mono-code text-[11.5px] text-[var(--text-secondary)]">
+                    <td className="max-w-[320px] truncate font-mono-code text-caption text-[var(--text-secondary)]">
                       {formatted}
                     </td>
                     <td className="max-w-[200px] truncate text-[var(--text-secondary)]">
                       {v.description || '—'}
                     </td>
                     <td
-                      className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]"
+                      className="whitespace-nowrap font-mono-code text-xs text-[var(--text-muted)]"
                       title={`${formatIsoShort(v.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
                     >
                       {formatIsoShort(v.updated_at, resolvedTimeZone)}
@@ -262,7 +262,7 @@ export function VariablesView() {
       >
         <div className="flex flex-col gap-3">
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('col.key')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('col.key')}</label>
             <input
               className="rf-input font-mono-code"
               value={keyInput}
@@ -271,11 +271,11 @@ export function VariablesView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('col.value')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('col.value')}</label>
             <textarea
               rows={4}
               aria-label={t('col.value')}
-              className="rf-input font-mono-code text-[12px]"
+              className="rf-input font-mono-code"
               value={valInput}
               placeholder={editing?.is_secret ? t('vars.overwriteHint') : 'value or {"k":"v"}'}
               onChange={(e) => {
@@ -285,10 +285,10 @@ export function VariablesView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.description')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.description')}</label>
             <input className="rf-input" value={descInput} onChange={(e) => setDescInput(e.target.value)} />
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+          <label className="flex cursor-pointer items-center gap-2 text-caption text-[var(--text-secondary)]">
             <SwitchToggle checked={isSecret} onChange={setIsSecret} tone="warn" label={t('label.secret')} />
             <span>{t('vars.isSecret')}</span>
           </label>

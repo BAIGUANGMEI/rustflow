@@ -141,7 +141,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const renderSection = (section: 'monitor' | 'operate') => (
     <div className="mb-4">
-      <div className="mb-1.5 px-3 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+      <div className="mb-1.5 px-3 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
         {t(section === 'monitor' ? 'section.monitor' : 'section.operate')}
       </div>
       <div className="flex flex-col gap-0.5">
@@ -159,21 +159,21 @@ export function Layout({ children }: { children: React.ReactNode }) {
               type="button"
               aria-current={active ? 'page' : undefined}
               onClick={() => handleNav(item.id)}
-              className={`group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors ${
+              className={`group flex min-h-[var(--control-md)] w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors ${
                 active
                   ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
               }`}
             >
               <Icon
-                className={`h-4 w-4 shrink-0 ${
+                className={`size-4.5 shrink-0 ${
                   active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]'
                 }`}
               />
               <span className="flex-1 truncate">{t(item.labelKey)}</span>
               {badge != null && (
                 <span
-                  className={`rounded-md px-1.5 py-0.5 font-mono-code text-[10px] tnum ${
+                  className={`rounded-md px-1.5 py-0.5 font-mono-code text-xs tnum ${
                     active
                       ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
                       : 'bg-[var(--surface-3)] text-[var(--text-muted)]'
@@ -232,7 +232,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const sidebarContent = (mobile: boolean) => (
     <div className="flex h-full flex-col overflow-y-auto">
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
+      <div className="flex min-h-16 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
         <button
           type="button"
           onClick={() => handleNav('overview')}
@@ -252,8 +252,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
             </svg>
           </span>
           <div className="leading-tight">
-            <div className="text-[14px] font-bold tracking-tight text-[var(--text)]">rustflow</div>
-            <div className="text-[10px] font-medium text-[var(--text-muted)]">
+            <div className="text-base font-bold tracking-tight text-[var(--text)]">rustflow</div>
+            <div className="text-xs font-medium text-[var(--text-muted)]">
               {t('brand.subtitle')}
             </div>
           </div>
@@ -271,7 +271,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         )}
       </div>
 
-      <nav className="min-h-36 flex-1 overflow-y-auto px-3 py-4" aria-label={t('sidebar.navigation')}>
+      <nav className="flex-auto px-3 pt-4" aria-label={t('sidebar.navigation')}>
         {renderSection('monitor')}
         {renderSection('operate')}
       </nav>
@@ -279,11 +279,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <div className="border-t border-[var(--border-subtle)] p-3">
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               {t('sidebar.runtime')}
             </span>
             <span
-              className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+              className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold"
               style={{ background: sm.bg, color: sm.color }}
             >
               <span
@@ -293,7 +293,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               {t(`sse.${sseStatus}` as TranslationKey)}
             </span>
           </div>
-          <div className="space-y-1 text-[11.5px]">
+          <div className="space-y-1 text-caption">
             <div className="flex items-center justify-between">
               <span className="text-[var(--text-muted)]">{t('sidebar.storage')}</span>
               <span className="font-mono-code font-medium text-[var(--text-secondary)]">
@@ -307,7 +307,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--text-muted)]">{t('sidebar.timezone')}</span>
+              <span className="shrink-0 text-[var(--text-muted)]">{t('sidebar.timezone')}</span>
               <span
                 className="truncate font-mono-code font-medium text-[var(--text-secondary)]"
                 title={`${resolvedTimeZone} (${timeZoneOffset})`}
@@ -344,14 +344,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 setSidebarOpen(false);
                 setMetricsModalOpen(true);
               }}
-              className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+              className="flex min-h-[var(--control-xs)] cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-caption text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
             >
               <BarChart3 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <span>{t('sidebar.metrics')}</span>
             </button>
             <a
               href="/docs"
-              className="flex items-center gap-2 rounded-md px-2 py-1 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+              className="flex min-h-[var(--control-xs)] items-center gap-2 rounded-md px-2 py-1 text-caption text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
             >
               <FileCode2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <span>{t('sidebar.apiDocs')}</span>
@@ -365,7 +365,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex h-full overflow-hidden bg-[var(--bg)]">
       {/* Desktop Sidebar */}
-      <aside className="hidden w-[236px] shrink-0 border-r border-[var(--border)] bg-[var(--bg-sidebar)] lg:block">
+      <aside className="hidden w-64 shrink-0 border-r border-[var(--border)] bg-[var(--bg-sidebar)] lg:block">
         {sidebarContent(false)}
       </aside>
 
@@ -382,7 +382,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             style={{ background: 'var(--backdrop)' }}
             onClick={() => setSidebarOpen(false)}
           />
-          <aside className="relative z-10 h-full w-[252px] border-r border-[var(--border)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-lg)]">
+          <aside className="relative z-10 h-full w-72 max-w-[94vw] border-r border-[var(--border)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-lg)]">
             {sidebarContent(true)}
           </aside>
         </div>
@@ -391,7 +391,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {/* Main Column */}
       <div inert={sidebarOpen} className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <header
-          className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-4 backdrop-blur-md max-sm:[&_button]:min-h-[38px] max-sm:[&_button]:min-w-[38px] lg:px-6"
+          className="sticky top-0 z-20 flex min-h-16 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-3 py-2 backdrop-blur-md sm:px-4 lg:px-6"
           style={{ background: 'var(--bg-topbar)' }}
         >
           <div className="flex min-w-0 items-center gap-3">
@@ -406,10 +406,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <Menu className="h-4 w-4" />
             </button>
             <div className="min-w-0">
-              <h1 className="truncate text-[15px] font-semibold tracking-tight text-[var(--text)]">
+              <h1 className="wrap-anywhere text-base leading-tight font-semibold tracking-tight text-[var(--text)] sm:text-lg sm:leading-tight">
                 {t(titleKey)}
               </h1>
-              <p className="hidden truncate text-[11.5px] text-[var(--text-muted)] md:block">
+              <p className="hidden truncate text-caption text-[var(--text-muted)] md:block">
                 {t(subKey)}
               </p>
             </div>
@@ -420,11 +420,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
               aria-label={t('topbar.search')}
-              className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-0 text-[12px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)] xl:w-56 xl:justify-start xl:px-2.5"
+              className="rf-btn rf-btn-icon border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)] xl:w-56 xl:justify-start xl:px-3"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden flex-1 truncate text-left xl:inline">{t('topbar.search')}</span>
-              <kbd className="hidden rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] xl:inline">
+              <kbd className="hidden rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-xs xl:inline">
                 Ctrl K
               </kbd>
             </button>
@@ -456,7 +456,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className={`rf-btn max-md:w-[32px] max-md:px-0 ${
+              className={`rf-btn max-md:w-[var(--control-md)] max-md:px-0 ${
                 authActive
                   ? 'border-[var(--ok)]/40 bg-[var(--ok-soft)] text-[var(--ok)] hover:border-[var(--ok)]/60'
                   : 'rf-btn-ghost bg-[var(--surface)]'
@@ -478,7 +478,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-4 py-5 lg:px-6">
+        <main className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-4 sm:py-6 lg:px-6">
           <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5">{children}</div>
         </main>
       </div>

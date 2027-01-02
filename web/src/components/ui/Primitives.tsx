@@ -27,7 +27,7 @@ export function StateBadge({ state }: { state: string | null | undefined }) {
   const m = stateMeta(state);
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap"
+      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold tracking-tight whitespace-nowrap"
       style={{ background: m.softBg, color: m.textColor }}
     >
       <span
@@ -76,7 +76,7 @@ export function RunPhaseTag({ phase, includesPaused }: { phase: RunPhase; includ
   return (
     <span
       data-run-phase={phase}
-      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold tracking-tight whitespace-nowrap"
+      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold tracking-tight whitespace-nowrap"
       style={{ background: meta.softBg, color: meta.textColor }}
     >
       <span
@@ -139,16 +139,16 @@ export function RunTimingCell({
     <div className="min-w-[132px]" title={fullTitle}>
       <div className="flex items-center gap-1.5">
         <span
-          className="rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide whitespace-nowrap"
+          className="rounded px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide whitespace-nowrap"
           style={badgeStyle}
         >
           {isOverdue ? t('time.overdue') : label}
         </span>
-        <span className={`font-mono-code text-[11.5px] font-medium tnum whitespace-nowrap ${relColor}`}>
+        <span className={`font-mono-code text-caption font-medium tnum whitespace-nowrap ${relColor}`}>
           {formatRelTime(primary.iso, lang, currentNow)}
         </span>
       </div>
-      <div className="mt-0.5 font-mono-code text-[10.5px] tnum text-[var(--text-muted)] whitespace-nowrap">
+      <div className="mt-0.5 font-mono-code text-xs tnum text-[var(--text-muted)] whitespace-nowrap">
         {formatDateShort(primary.iso, resolvedTimeZone)}
       </div>
     </div>
@@ -184,7 +184,7 @@ export function IdChip({ id, label }: { id: string | null | undefined; label?: s
       type="button"
       onClick={handleCopy}
       title={id}
-      className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text)] cursor-pointer transition-colors"
+      className="inline-flex min-h-7 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-0.5 font-mono-code text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text)] cursor-pointer transition-colors max-sm:min-h-9"
     >
       <span>{label ?? shortId(id)}</span>
       {copied ? <Check className="h-3 w-3 text-[var(--ok)]" /> : <Copy className="h-3 w-3 opacity-70" />}
@@ -239,7 +239,7 @@ export function CodeBlock({
         </div>
       )}
       <pre
-        className="m-0 overflow-auto p-3 pr-16 font-mono-code text-[11.5px] leading-relaxed text-slate-200"
+        className="m-0 overflow-auto p-3 pr-16 font-mono-code text-caption leading-relaxed text-slate-200"
         style={{ maxHeight }}
       >
         {text}
@@ -300,19 +300,19 @@ export function Modal({
         className={`relative z-10 flex max-h-[90vh] w-full flex-col rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-[var(--shadow-lg)] ${widthClass}`}
       >
         <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
-          <h2 className="text-[14px] font-semibold text-[var(--text)]">{title}</h2>
+          <h2 className="text-base font-semibold text-[var(--text)]">{title}</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+            className="rf-btn rf-btn-icon rf-btn-sm text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
         <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] px-5 py-3">
+          <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--border)] px-5 py-4">
             {footer}
           </div>
         )}
@@ -337,7 +337,7 @@ export function EmptyState({
           {icon}
         </div>
       )}
-      <p className="max-w-md text-[12.5px] text-[var(--text-muted)]">{message}</p>
+      <p className="max-w-md text-sm text-[var(--text-muted)]">{message}</p>
       {action}
     </div>
   );
@@ -407,7 +407,7 @@ export function SegmentedControl<T extends string>({
   ariaLabel?: string;
   className?: string;
 }) {
-  const itemHeight = size === 'sm' ? 'h-[26px] px-2.5 text-[12px]' : 'h-[22px] px-2 text-[11px]';
+  const itemSize = size === 'sm' ? 'rf-control-sm px-3' : 'rf-control-xs px-2.5';
 
   return (
     <div
@@ -425,7 +425,7 @@ export function SegmentedControl<T extends string>({
             disabled={opt.disabled}
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
-            className={`rf-segmented-btn ${itemHeight} ${fullWidth ? 'flex-1' : ''} ${active ? 'rf-segmented-btn-active' : ''}`}
+            className={`rf-segmented-btn ${itemSize} ${fullWidth ? 'flex-1' : ''} ${active ? 'rf-segmented-btn-active' : ''}`}
           >
             {opt.label}
           </button>
@@ -456,11 +456,11 @@ export function QueryErrorBanner({
   return (
     <div
       role="alert"
-      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--bad)]/40 bg-[var(--bad-soft)] px-3.5 py-2.5 text-[12px] text-[var(--bad)] ${className}`}
+      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--bad)]/40 bg-[var(--bad-soft)] px-3.5 py-2.5 text-caption text-[var(--bad)] ${className}`}
     >
       <div className="min-w-0 flex-1">
         {status != null && (
-          <span className="mr-1.5 rounded bg-[var(--bad)]/15 px-1.5 py-0.5 font-mono-code text-[10.5px] font-semibold">
+          <span className="mr-1.5 rounded bg-[var(--bad)]/15 px-1.5 py-0.5 font-mono-code text-xs font-semibold">
             HTTP {status}
           </span>
         )}
@@ -531,7 +531,7 @@ export function ConfirmModal({
         </>
       }
     >
-      <p className="m-0 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">{message}</p>
+      <p className="m-0 text-sm leading-relaxed text-[var(--text-secondary)]">{message}</p>
     </Modal>
   );
 }
@@ -553,7 +553,7 @@ function ToastNotice({ item, dismiss }: { item: ToastItem; dismiss: (id: number)
     <button
       type="button"
       onClick={() => dismiss(item.id)}
-      className={`pointer-events-auto flex max-w-sm cursor-pointer items-center gap-2 rounded-xl border bg-[var(--surface)] px-3.5 py-2.5 text-left text-[12.5px] font-medium shadow-[var(--shadow-lg)] ${toastColors[item.kind]}`}
+      className={`pointer-events-auto flex max-w-sm cursor-pointer items-center gap-2 rounded-xl border bg-[var(--surface)] px-3.5 py-2.5 text-left text-sm font-medium shadow-[var(--shadow-lg)] ${toastColors[item.kind]}`}
     >
       <span className="h-2 w-2 shrink-0 rounded-full bg-current" />
       <span className="text-[var(--text)]">{item.message}</span>

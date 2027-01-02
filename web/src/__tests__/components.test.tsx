@@ -415,6 +415,31 @@ describe('WebUI interactive components', () => {
     fetchSpy.mockRestore();
   });
 
+  it('keeps run filters when the mobile panel closes and allows resetting them while closed', async () => {
+    const fetchSpy = mockJsonFetch({
+      '/api/v1/flows': { flows: [] },
+      '/api/v1/deployments': { deployments: [] },
+      '/api/v1/work-pools': { work_pools: [] },
+      '/api/v1/flow-runs': { flow_runs: [] },
+    });
+    withProviders(<FlowRunsView />);
+
+    const toggle = screen.getByRole('button', { name: 'Filters' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const failed = screen.getByRole('button', { name: 'Failed' });
+    fireEvent.click(failed);
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveAccessibleName('Filters (1)');
+    expect(failed).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(toggle).toHaveAccessibleName('Filters');
+    expect(failed).toHaveAttribute('aria-pressed', 'false');
+    fetchSpy.mockRestore();
+  });
+
   it('FlowRunsView sends deployment/pool filters and executes bulk cancel on selected active runs', async () => {
     const run1 = {
       id: 'run-1',

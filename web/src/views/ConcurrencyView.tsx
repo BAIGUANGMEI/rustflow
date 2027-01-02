@@ -73,7 +73,7 @@ export function ConcurrencyView() {
       <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
         <div className="flex items-center gap-2">
           <Gauge className="h-4 w-4 text-[var(--accent)]" />
-          <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+          <h2 className="text-base font-semibold text-[var(--text)]">
             {t('nav.concurrency')} ({limits.length})
           </h2>
         </div>
@@ -120,12 +120,12 @@ export function ConcurrencyView() {
                         <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--surface-3)]">
                           <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, background: barColor }} />
                         </div>
-                        <span className="font-mono-code text-[11.5px] tnum text-[var(--text-secondary)]">
+                        <span className="font-mono-code text-caption tnum text-[var(--text-secondary)]">
                           {lim.active_slots}/{lim.max_slots}
                         </span>
                       </div>
                     </td>
-                    <td className="font-mono-code text-[11.5px] tnum text-[var(--text-secondary)]">
+                    <td className="font-mono-code text-caption tnum text-[var(--text-secondary)]">
                       {lim.slot_decay_per_second > 0 ? `${lim.slot_decay_per_second}/s` : '—'}
                     </td>
                     <td>
@@ -138,7 +138,7 @@ export function ConcurrencyView() {
                       />
                     </td>
                     <td
-                      className="font-mono-code text-[11px] text-[var(--text-muted)]"
+                      className="font-mono-code text-xs text-[var(--text-muted)]"
                       title={`${formatIsoShort(lim.updated_at, resolvedTimeZone)} ${timeZoneOffset}`}
                     >
                       {formatIsoShort(lim.updated_at, resolvedTimeZone)}
@@ -179,7 +179,7 @@ export function ConcurrencyView() {
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('col.tag')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('col.tag')}</label>
             <input
               className="rf-input font-mono-code"
               value={tag}
@@ -188,7 +188,7 @@ export function ConcurrencyView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('conc.maxSlots')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('conc.maxSlots')}</label>
             <input
               type="number"
               min={0}
@@ -198,7 +198,7 @@ export function ConcurrencyView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('conc.decay')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('conc.decay')}</label>
             <input
               type="number"
               min={0}
@@ -208,7 +208,7 @@ export function ConcurrencyView() {
               onChange={(e) => setDecay(Number(e.target.value || 0))}
             />
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+          <label className="flex cursor-pointer items-center gap-2 text-caption">
             <SwitchToggle checked={active} onChange={setActive} tone="ok" label={t('label.active')} />
             <span>{t('label.active')}</span>
           </label>

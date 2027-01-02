@@ -288,35 +288,35 @@ export function AutomationBuilder({
       {mode === 'json' ? (
         <div className="flex flex-col gap-3">
           <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+            <label className="mb-1 block text-caption font-medium text-[var(--text-secondary)]">
               Trigger (JSON)
             </label>
             <textarea
               rows={6}
-              className="rf-input font-mono-code text-[11.5px]"
+              className="rf-input font-mono-code"
               value={rawTrigger}
               onChange={(e) => applyRawJson(e.target.value, rawActions)}
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+            <label className="mb-1 block text-caption font-medium text-[var(--text-secondary)]">
               Actions (JSON array)
             </label>
             <textarea
               rows={6}
-              className="rf-input font-mono-code text-[11.5px]"
+              className="rf-input font-mono-code"
               value={rawActions}
               onChange={(e) => applyRawJson(rawTrigger, e.target.value)}
             />
           </div>
-          {jsonErr && <div className="text-[11.5px] text-[var(--bad)]">{jsonErr}</div>}
+          {jsonErr && <div className="text-caption text-[var(--bad)]">{jsonErr}</div>}
         </div>
       ) : (
         <>
           {/* Trigger section */}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="rounded bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-[var(--accent)]">
+              <span className="rounded bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-bold uppercase tracking-wider text-[var(--accent)]">
                 {t('auto.when')}
               </span>
               <SegmentedControl
@@ -334,7 +334,7 @@ export function AutomationBuilder({
             {trigger.kind === 'reactive' ? (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className="text-[11px] text-[var(--text-muted)]">{t('auto.eventPrefix')}</label>
+                  <label className="text-xs text-[var(--text-muted)]">{t('auto.eventPrefix')}</label>
                   <input
                     className="rf-input font-mono-code"
                     value={trigger.event_name_prefix}
@@ -342,7 +342,7 @@ export function AutomationBuilder({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-[var(--text-muted)]">{t('auto.resourceKind')}</label>
+                  <label className="text-xs text-[var(--text-muted)]">{t('auto.resourceKind')}</label>
                   <input
                     className="rf-input font-mono-code"
                     value={trigger.resource_kind ?? ''}
@@ -351,7 +351,7 @@ export function AutomationBuilder({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-[var(--text-muted)]">{t('auto.threshold')}</label>
+                  <label className="text-xs text-[var(--text-muted)]">{t('auto.threshold')}</label>
                   <input
                     type="number"
                     min={1}
@@ -363,7 +363,7 @@ export function AutomationBuilder({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-[var(--text-muted)]">{t('auto.windowDuration')}</label>
+                  <label className="text-xs text-[var(--text-muted)]">{t('auto.windowDuration')}</label>
                   <div className="flex gap-1.5">
                     <input
                       type="number"
@@ -390,7 +390,7 @@ export function AutomationBuilder({
                     />
                   </div>
                 </div>
-                <label className="flex cursor-pointer items-center gap-2 self-end pb-1.5 text-[12px] text-[var(--text-secondary)]">
+                <label className="flex cursor-pointer items-center gap-2 self-end pb-1.5 text-caption text-[var(--text-secondary)]">
                   <input
                     type="checkbox"
                     checked={Boolean(trigger.group_by_resource)}
@@ -403,7 +403,7 @@ export function AutomationBuilder({
             ) : (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div>
-                  <label className="text-[11px] text-[var(--text-muted)]">{t('auto.afterPrefix')}</label>
+                  <label className="text-xs text-[var(--text-muted)]">{t('auto.afterPrefix')}</label>
                   <input
                     className="rf-input font-mono-code"
                     value={trigger.after_event_prefix}
@@ -411,7 +411,7 @@ export function AutomationBuilder({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-[var(--text-muted)]">{t('auto.expectPrefix')}</label>
+                  <label className="text-xs text-[var(--text-muted)]">{t('auto.expectPrefix')}</label>
                   <input
                     className="rf-input font-mono-code"
                     value={trigger.expect_event_prefix}
@@ -419,7 +419,7 @@ export function AutomationBuilder({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-[var(--text-muted)]">{t('auto.resourceKind')}</label>
+                  <label className="text-xs text-[var(--text-muted)]">{t('auto.resourceKind')}</label>
                   <input
                     className="rf-input font-mono-code"
                     value={trigger.resource_kind ?? ''}
@@ -428,7 +428,7 @@ export function AutomationBuilder({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-[var(--text-muted)]">{t('auto.windowDuration')}</label>
+                  <label className="text-xs text-[var(--text-muted)]">{t('auto.windowDuration')}</label>
                   <div className="flex gap-1.5">
                     <input
                       type="number"
@@ -462,7 +462,7 @@ export function AutomationBuilder({
           {/* Actions section */}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="rounded bg-[var(--ok-soft)] px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-[var(--ok)]">
+              <span className="rounded bg-[var(--ok-soft)] px-2 py-0.5 text-xs font-bold uppercase tracking-wider text-[var(--ok)]">
                 {t('auto.do')} ({actions.length})
               </span>
               <button

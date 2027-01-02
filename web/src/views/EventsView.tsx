@@ -61,7 +61,7 @@ export function EventsView() {
         <QueryErrorBanner error={historyQ.error} onRetry={() => void historyQ.refetch()} />
       )}
       <div className="rf-card flex flex-wrap items-center justify-between gap-2.5 p-4">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <SegmentedControl<'live' | 'history' | 'delivery'>
             size="xs"
             ariaLabel="Event stream mode"
@@ -76,13 +76,13 @@ export function EventsView() {
 
           {mode !== 'delivery' && <>
           <input
-            className="rf-input h-[32px] w-52 py-0 font-mono-code text-[11.5px]"
+            className="rf-input w-52 font-mono-code"
             value={prefix}
             onChange={(e) => setPrefix(e.target.value)}
             placeholder={t('events.prefixPlaceholder')}
           />
           <input
-            className="rf-input h-[32px] w-40 py-0 font-mono-code text-[11.5px]"
+            className="rf-input w-40 font-mono-code"
             value={kind}
             onChange={(e) => setKind(e.target.value)}
             placeholder={t('events.kindPlaceholder')}
@@ -100,7 +100,7 @@ export function EventsView() {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {mode === 'live' && (
             <>
               <button
@@ -152,15 +152,15 @@ export function EventsView() {
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="truncate font-mono-code text-[12px] font-medium text-[var(--text)]">
+                      <div className="truncate font-mono-code text-caption font-medium text-[var(--text)]">
                         {ev.name}
                       </div>
-                      <div className="truncate font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                      <div className="truncate font-mono-code text-xs text-[var(--text-muted)]">
                         {ev.resource_kind}:{ev.resource_id}
                       </div>
                     </div>
                     <span
-                      className="shrink-0 font-mono-code text-[11px] tnum text-[var(--text-muted)]"
+                      className="shrink-0 font-mono-code text-xs tnum text-[var(--text-muted)]"
                       title={formatIsoWithOffset(ev.occurred_at, resolvedTimeZone)}
                     >
                       {formatClock(ev.occurred_at, resolvedTimeZone)}
@@ -179,10 +179,10 @@ export function EventsView() {
             <>
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="truncate font-mono-code text-[13px] font-semibold text-[var(--text)]">
+                  <div className="truncate font-mono-code text-sm font-semibold text-[var(--text)]">
                     {selected.name}
                   </div>
-                  <div className="mt-1 font-mono-code text-[11px] text-[var(--text-muted)]">
+                  <div className="mt-1 font-mono-code text-xs text-[var(--text-muted)]">
                     {formatIsoWithOffset(selected.occurred_at, resolvedTimeZone)} · {selected.resource_kind}
                   </div>
                 </div>
@@ -196,7 +196,7 @@ export function EventsView() {
                   </button>
                 )}
               </div>
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono-code text-[11px] text-[var(--text-secondary)]">
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono-code text-xs text-[var(--text-secondary)]">
                 resource_id: {selected.resource_id}
               </div>
               <CodeBlock value={selected.payload} maxHeight="420px" />

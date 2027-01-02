@@ -91,13 +91,13 @@ export function ArtifactsView() {
 
         <div className="flex flex-wrap items-center gap-2">
           <input
-            className="rf-input h-[28px] min-h-[28px] w-40 py-0 text-[12px]"
+            className="rf-input rf-control-sm w-40"
             value={keyFilter}
             onChange={(e) => setKeyFilter(e.target.value)}
             placeholder={t('artifacts.keyFilter')}
           />
           <input
-            className="rf-input h-[28px] min-h-[28px] w-48 py-0 font-mono-code text-[11.5px]"
+            className="rf-input rf-control-sm w-48 font-mono-code"
             value={runIdFilter}
             onChange={(e) => setRunIdFilter(e.target.value)}
             placeholder={t('artifacts.runIdFilter')}
@@ -166,7 +166,7 @@ export function ArtifactsView() {
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">Kind</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">Kind</label>
               <Select
                 ariaLabel="Artifact kind"
                 className="w-full"
@@ -190,7 +190,7 @@ export function ArtifactsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">Key</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">Key</label>
               <input
                 className="rf-input font-mono-code"
                 value={newKey}
@@ -200,7 +200,7 @@ export function ArtifactsView() {
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">
               Flow Run ID ({t('label.optional')})
             </label>
             <input
@@ -210,18 +210,18 @@ export function ArtifactsView() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">
               {t('label.description')}
             </label>
             <input className="rf-input" value={newDesc} onChange={(e) => setNewDesc(e.target.value)} />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">
               {newKind === 'markdown' ? 'Markdown' : 'Data (JSON)'}
             </label>
             <textarea
               rows={6}
-              className="rf-input font-mono-code text-[12px]"
+              className="rf-input font-mono-code"
               value={newData}
               onChange={(e) => setNewData(e.target.value)}
             />

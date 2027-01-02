@@ -29,8 +29,8 @@ export function StateDonut({
   let offset = 0;
 
   return (
-    <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center">
-      <svg viewBox={`0 0 ${size} ${size}`} className="h-[132px] w-[132px] shrink-0" role="img" aria-label="State distribution">
+    <div className="flex w-full flex-wrap items-center justify-center gap-3">
+      <svg viewBox={`0 0 ${size} ${size}`} className="size-28 shrink-0" role="img" aria-label="State distribution">
         {total === 0 ? (
           <circle
             cx={cx}
@@ -79,9 +79,9 @@ export function StateDonut({
         </text>
       </svg>
 
-      <div className="flex w-full min-w-0 flex-1 flex-col gap-1.5">
+      <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-1">
         {entries.length === 0 ? (
-          <div className="text-[12.5px] text-[var(--text-muted)]">{t('label.noData')}</div>
+          <div className="text-sm text-[var(--text-muted)]">{t('label.noData')}</div>
         ) : (
           entries.map(([st, count]) => {
             const m = stateMeta(st);
@@ -91,15 +91,15 @@ export function StateDonut({
                 key={st}
                 type="button"
                 onClick={() => onSelectState?.(st as StateType)}
-                className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2 py-1 text-[12px] whitespace-nowrap transition-colors hover:bg-[var(--surface-hover)]"
+                className="flex min-h-[var(--control-sm)] cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-caption whitespace-nowrap transition-colors hover:bg-[var(--surface-hover)]"
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: m.color }} />
-                  <span className="font-medium text-[var(--text-secondary)]">{m.label}</span>
+                  <span className="truncate font-medium text-[var(--text-secondary)]" title={m.label}>{m.label}</span>
                 </span>
                 <span className="flex shrink-0 items-center gap-2.5 font-mono-code tnum">
                   <span className="font-semibold text-[var(--text)]">{count}</span>
-                  <span className="w-8 text-right text-[11px] text-[var(--text-muted)]">{p}%</span>
+                  <span className="w-8 text-right text-xs text-[var(--text-muted)]">{p}%</span>
                 </span>
               </button>
             );

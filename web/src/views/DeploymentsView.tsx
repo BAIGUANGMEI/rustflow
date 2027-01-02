@@ -390,7 +390,7 @@ export function DeploymentsView() {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-[var(--accent)]" />
-            <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+            <h2 className="text-base font-semibold text-[var(--text)]">
               Deployments ({deps.length})
             </h2>
           </div>
@@ -434,28 +434,28 @@ export function DeploymentsView() {
                         <div className="font-semibold text-[var(--text)]">{dep.name}</div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                           <IdChip id={dep.id} />
-                          <span className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                          <span className="font-mono-code text-xs text-[var(--text-muted)]">
                             v{dep.version}
                           </span>
                         </div>
                       </td>
-                      <td className="font-mono-code text-[11.5px] text-[var(--text-secondary)]">
+                      <td className="font-mono-code text-caption text-[var(--text-secondary)]">
                         {flowMap.get(dep.flow_id) ?? dep.flow_id.slice(0, 8)}
                       </td>
-                      <td className="font-mono-code text-[11.5px] text-[var(--text-muted)]">
+                      <td className="font-mono-code text-caption text-[var(--text-muted)]">
                         {dep.work_pool_id ? (poolMap.get(dep.work_pool_id) ?? dep.work_pool_id.slice(0, 8)) : '—'}
                       </td>
                       <td>
                         <div className="flex flex-wrap gap-1">
                           {scheds.length === 0 ? (
-                            <span className="rounded-md bg-[var(--neutral-soft)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
+                            <span className="rounded-md bg-[var(--neutral-soft)] px-2 py-0.5 text-xs text-[var(--text-muted)]">
                               {t('label.manual')}
                             </span>
                           ) : (
                             scheds.map((s, idx) => (
                               <span
                                 key={idx}
-                                className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[10.5px] text-[var(--info)]"
+                                className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-xs text-[var(--info)]"
                               >
                                 {formatScheduleLabel(s)}
                               </span>
@@ -469,13 +469,13 @@ export function DeploymentsView() {
                             dep.pull_steps.map((ps, idx) => (
                               <span
                                 key={idx}
-                                className="rounded-md bg-[var(--violet-soft)] px-1.5 py-0.5 font-mono-code text-[10.5px] text-[var(--violet)]"
+                                className="rounded-md bg-[var(--violet-soft)] px-1.5 py-0.5 font-mono-code text-xs text-[var(--violet)]"
                               >
                                 {formatPullStepBadge(ps)}
                               </span>
                             ))
                           ) : dep.entrypoint ? (
-                            <span className="truncate font-mono-code text-[11px] text-[var(--text-secondary)]" title={dep.entrypoint}>
+                            <span className="truncate font-mono-code text-xs text-[var(--text-secondary)]" title={dep.entrypoint}>
                               {dep.entrypoint}
                             </span>
                           ) : (
@@ -483,14 +483,14 @@ export function DeploymentsView() {
                           )}
                         </div>
                       </td>
-                      <td className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                      <td className="font-mono-code text-xs text-[var(--text-muted)]">
                         <div>
                           {dep.concurrency_limit != null
                             ? `${dep.concurrency_limit} · ${dep.collision_strategy}`
                             : t('label.unlimited')}
                         </div>
                         <div className="mt-0.5 flex flex-wrap gap-1">
-                          <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                          <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-xs text-[var(--text-secondary)]">
                             {dep.misfire_policy ?? 'catch_up_latest'}
                             {dep.catchup_window_secs != null ? ` · ${dep.catchup_window_secs}s` : ''}
                             {dep.late_run_expiration_secs != null
@@ -571,7 +571,7 @@ export function DeploymentsView() {
       {/* Flows table */}
       <div className="rf-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
-          <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+          <h2 className="text-base font-semibold text-[var(--text)]">
             {t('dep.flowsTitle')} ({flows.length})
           </h2>
           <button
@@ -613,14 +613,14 @@ export function DeploymentsView() {
                   const cnt = deps.filter((d) => d.flow_id === f.id).length;
                   return (
                     <tr key={f.id}>
-                      <td className="font-mono-code text-[11.5px] text-[var(--text-muted)]">{f.namespace}</td>
+                      <td className="font-mono-code text-caption text-[var(--text-muted)]">{f.namespace}</td>
                       <td className="font-semibold text-[var(--text)]">{f.name}</td>
                       <td className="font-mono-code tnum">{cnt}</td>
-                      <td className="max-w-[260px] truncate font-mono-code text-[11px] text-[var(--text-muted)]">
+                      <td className="max-w-[260px] truncate font-mono-code text-xs text-[var(--text-muted)]">
                         {Object.keys(f.labels || {}).length ? JSON.stringify(f.labels) : '—'}
                       </td>
                       <td
-                        className="font-mono-code text-[11px] text-[var(--text-muted)]"
+                        className="font-mono-code text-xs text-[var(--text-muted)]"
                         title={formatIsoWithOffset(f.updated_at, resolvedTimeZone)}
                       >
                         {formatIsoWithOffset(f.updated_at, resolvedTimeZone)}
@@ -671,7 +671,7 @@ export function DeploymentsView() {
           )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.flow')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.flow')}</label>
               <Select
                 ariaLabel={t('dep.flow')}
                 className="w-full"
@@ -686,7 +686,7 @@ export function DeploymentsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.name')}</label>
               <input
                 aria-label={t('label.name')}
                 className="rf-input font-mono-code disabled:opacity-60"
@@ -696,7 +696,7 @@ export function DeploymentsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.workPool')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.workPool')}</label>
               <Select
                 ariaLabel={t('dep.workPool')}
                 className="w-full"
@@ -712,7 +712,7 @@ export function DeploymentsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.workQueue')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.workQueue')}</label>
               <Select
                 ariaLabel={t('dep.workQueue')}
                 className="w-full"
@@ -732,7 +732,7 @@ export function DeploymentsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.concurrencyLimit')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.concurrencyLimit')}</label>
               <input
                 type="number"
                 min={1}
@@ -744,7 +744,7 @@ export function DeploymentsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.collisionStrategy')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.collisionStrategy')}</label>
               <Select
                 ariaLabel={t('dep.collisionStrategy')}
                 className="w-full"
@@ -758,7 +758,7 @@ export function DeploymentsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.entrypoint')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.entrypoint')}</label>
               <input
                 className="rf-input font-mono-code"
                 value={dEntrypoint}
@@ -767,7 +767,7 @@ export function DeploymentsView() {
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.workingDir')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.workingDir')}</label>
               <input
                 className="rf-input font-mono-code"
                 value={dWorkingDir}
@@ -776,7 +776,7 @@ export function DeploymentsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.misfirePolicy')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.misfirePolicy')}</label>
               <Select
                 ariaLabel={t('dep.misfirePolicy')}
                 className="w-full"
@@ -790,7 +790,7 @@ export function DeploymentsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.catchupWindow')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.catchupWindow')}</label>
               <input
                 type="number"
                 min={0}
@@ -802,7 +802,7 @@ export function DeploymentsView() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.lateExpiration')}</label>
+              <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.lateExpiration')}</label>
               <input
                 type="number"
                 min={0}
@@ -818,7 +818,7 @@ export function DeploymentsView() {
           {/* Multi-schedules + live preview */}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-[12px] font-semibold text-[var(--text)]">{t('dep.schedules')}</span>
+              <span className="text-caption font-semibold text-[var(--text)]">{t('dep.schedules')}</span>
               <button
                 type="button"
                 className="rf-btn rf-btn-ghost rf-btn-xs bg-[var(--surface)]"
@@ -890,7 +890,7 @@ export function DeploymentsView() {
               ))}
             </div>
 
-            <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[11.5px]">
+            <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-caption">
               <div className="mb-1 flex items-center gap-1.5 font-semibold text-[var(--text-secondary)]">
                 <CalendarClock className="h-3.5 w-3.5 text-[var(--info)]" />
                 <span>{t('dep.previewTitle')}</span>
@@ -910,7 +910,7 @@ export function DeploymentsView() {
                   {previewOcc.map((ts) => (
                     <span
                       key={ts}
-                      className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--info)]"
+                      className="rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-xs text-[var(--info)]"
                     >
                       {formatIsoWithOffset(ts, resolvedTimeZone)}
                     </span>
@@ -922,7 +922,7 @@ export function DeploymentsView() {
 
           {/* Pull Steps Visual Builder */}
           <div>
-            <label className="mb-1.5 block text-[12px] font-semibold text-[var(--text)]">
+            <label className="mb-1.5 block text-caption font-semibold text-[var(--text)]">
               {t('dep.pullSteps')}
             </label>
             <PullStepsBuilder
@@ -935,18 +935,18 @@ export function DeploymentsView() {
 
           {/* Default Params */}
           <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+            <label className="mb-1 block text-caption font-medium text-[var(--text-secondary)]">
               {t('dep.defaultParams')}
             </label>
             <textarea
               rows={4}
-              className="rf-input font-mono-code text-[12px]"
+              className="rf-input font-mono-code"
               value={dParamsRaw}
               onChange={(e) => setDParamsRaw(e.target.value)}
             />
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
+          <label className="flex cursor-pointer items-center gap-2 text-sm text-[var(--text-secondary)]">
             <SwitchToggle
               checked={!dPaused}
               onChange={(active) => setDPaused(!active)}
@@ -983,7 +983,7 @@ export function DeploymentsView() {
       >
         <div className="flex flex-col gap-3">
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">
               Run Name ({t('label.optional')})
             </label>
             <input
@@ -1025,15 +1025,15 @@ export function DeploymentsView() {
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.backfillStart')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.backfillStart')}</label>
             <input className="rf-input font-mono-code" value={bfStart} onChange={(e) => setBfStart(e.target.value)} />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.backfillEnd')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.backfillEnd')}</label>
             <input className="rf-input font-mono-code" value={bfEnd} onChange={(e) => setBfEnd(e.target.value)} />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.backfillMax')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.backfillMax')}</label>
             <input
               type="number"
               min={1}
@@ -1044,7 +1044,7 @@ export function DeploymentsView() {
             />
           </div>
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('dep.defaultParams')}</label>
+            <label className="mb-1 block text-caption text-[var(--text-secondary)]">{t('dep.defaultParams')}</label>
             <textarea
               rows={4}
               className="rf-input font-mono-code"
@@ -1079,16 +1079,16 @@ export function DeploymentsView() {
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="flow-namespace" className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.namespace')}</label>
+              <label htmlFor="flow-namespace" className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.namespace')}</label>
               <input id="flow-namespace" className="rf-input font-mono-code" value={fNs} onChange={(e) => setFNs(e.target.value)} />
             </div>
             <div>
-              <label htmlFor="flow-name" className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.name')}</label>
+              <label htmlFor="flow-name" className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.name')}</label>
               <input id="flow-name" className="rf-input font-mono-code" value={fName} onChange={(e) => setFName(e.target.value)} />
             </div>
           </div>
           <div>
-            <label htmlFor="flow-labels" className="mb-1 block text-[11.5px] text-[var(--text-secondary)]">{t('label.labels')} (JSON)</label>
+            <label htmlFor="flow-labels" className="mb-1 block text-caption text-[var(--text-secondary)]">{t('label.labels')} (JSON)</label>
             <textarea
               id="flow-labels"
               aria-describedby="flow-labels-hint"
@@ -1097,7 +1097,7 @@ export function DeploymentsView() {
               value={fLabels}
               onChange={(e) => setFLabels(e.target.value)}
             />
-            <p id="flow-labels-hint" className="mt-1 text-[11.5px] text-[var(--text-secondary)]">
+            <p id="flow-labels-hint" className="mt-1 text-caption text-[var(--text-secondary)]">
               {t('dep.flowLabelsHint')}
             </p>
           </div>

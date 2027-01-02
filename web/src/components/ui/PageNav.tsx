@@ -11,7 +11,7 @@ export function PageNav({ offset, pageSize, hasNext, onChange }: PageNavProps) {
   const { t } = useI18n();
   if (offset === 0 && !hasNext) return null;
   return (
-    <nav className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]" aria-label={t('label.pages')}>
+    <nav className="flex items-center gap-2 text-caption text-[var(--text-muted)]" aria-label={t('label.pages')}>
       <button
         type="button"
         className="rf-btn rf-btn-ghost rf-btn-sm"

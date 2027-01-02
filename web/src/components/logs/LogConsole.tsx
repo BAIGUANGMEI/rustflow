@@ -145,7 +145,7 @@ export function LogConsole({
     <div className="flex flex-col gap-2.5">
       {/* Controls bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {onLevelFilter && (
             <SegmentedControl
               size="xs"
@@ -182,12 +182,12 @@ export function LogConsole({
                 }
               }}
               placeholder={t('logs.searchPlaceholder')}
-              className="rf-input h-[28px] min-h-[28px] w-48 py-0 text-[11.5px]"
+              className="rf-input rf-control-sm w-48"
             />
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {onToggleLive && (
             <button
               type="button"
@@ -245,10 +245,10 @@ export function LogConsole({
       {/* Terminal viewport */}
       <div
         ref={scrollRef}
-        className={`${heightClass} overflow-auto rounded-xl border border-[var(--console-border)] bg-[var(--console-bg)] p-2 font-mono-code text-[11.5px] leading-[1.6] text-slate-200`}
+        className={`${heightClass} overflow-auto rounded-xl border border-[var(--console-border)] bg-[var(--console-bg)] p-2 font-mono-code text-caption leading-[1.6] text-slate-200`}
       >
         {filtered.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-[12px] text-slate-400">
+          <div className="flex h-full items-center justify-center text-caption text-slate-400">
             {liveActive ? t('logs.waitingStream') : t('logs.empty')}
           </div>
         ) : (
@@ -259,22 +259,22 @@ export function LogConsole({
             return (
               <div
                 key={entry.id}
-                className="group flex items-start gap-2 rounded px-2 py-0.5 hover:bg-slate-800/60"
+                className="group flex items-start gap-2 rounded px-2 py-1 hover:bg-slate-800/60 max-sm:flex-wrap max-sm:border-b max-sm:border-slate-800 max-sm:py-2"
               >
                 <span
-                  className="w-[82px] shrink-0 select-none text-[10.5px] text-slate-500 tnum"
+                  className="shrink-0 select-none text-xs text-slate-400 tnum"
                   title={`${formatIsoShort(entry.timestamp, resolvedTimeZone)} ${timeZoneOffset}`}
                 >
                   {formatClock(entry.timestamp, resolvedTimeZone)}
                 </span>
                 <span
-                  className="w-[54px] shrink-0 rounded px-1 text-center text-[10px] font-semibold uppercase"
+                  className="w-[54px] shrink-0 rounded px-1 text-center text-xs font-semibold uppercase"
                   style={{ color: lc.text, background: lc.bg }}
                 >
                   {entry.level.slice(0, 5)}
                 </span>
                 <span
-                  className="max-w-[140px] shrink-0 truncate text-[11px]"
+                  className="max-w-[140px] shrink-0 truncate text-xs"
                   style={{ color: loggerColor(entry.logger_name) }}
                   title={entry.logger_name}
                 >
@@ -284,13 +284,13 @@ export function LogConsole({
                   <button
                     type="button"
                     onClick={() => onOpenRun?.(entry.flow_run_id!)}
-                    className="shrink-0 cursor-pointer rounded bg-slate-800 px-1.5 text-[10px] text-sky-400 hover:bg-slate-700"
+                    className="shrink-0 cursor-pointer rounded bg-slate-800 px-1.5 text-xs text-sky-400 hover:bg-slate-700"
                     title={entry.flow_run_id}
                   >
                     {entry.flow_run_id.slice(0, 8)}
                   </button>
                 )}
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 max-sm:order-last max-sm:basis-full">
                   {multiline ? (
                     <button
                       type="button"
@@ -325,10 +325,10 @@ export function LogConsole({
                 <button
                   type="button"
                   onClick={() => void copyText(entry.message)}
-                  className="hidden shrink-0 cursor-pointer rounded p-0.5 text-slate-500 hover:text-slate-200 group-hover:block"
+                  className="ml-auto flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-slate-400 hover:text-slate-200 sm:-my-1 sm:opacity-0 sm:focus-visible:opacity-100 sm:group-hover:opacity-100"
                   title="Copy line"
                 >
-                  <Copy className="h-3 w-3" />
+                  <Copy className="size-4" />
                 </button>
               </div>
             );
@@ -336,7 +336,7 @@ export function LogConsole({
         )}
       </div>
 
-      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+      <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
         <span className="font-mono-code tnum">
           {filtered.length} / {logs.length} {t('label.lines')}
         </span>

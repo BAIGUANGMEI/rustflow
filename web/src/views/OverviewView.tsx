@@ -134,7 +134,7 @@ export function OverviewView() {
       )}
       {/* KPI Bar + Window switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center gap-1.5 text-caption text-[var(--text-muted)]">
           <span>{t('ov.window')}:</span>
           <SegmentedControl
             size="xs"
@@ -160,7 +160,7 @@ export function OverviewView() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rf-card flex flex-col gap-2 p-4">
           <div className="flex items-center justify-between">
-            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
+            <span className="text-caption font-medium text-[var(--text-muted)]">
               {t('ov.kpiFlowRuns')}
             </span>
             <Layers className="h-4 w-4 text-[var(--accent)]" />
@@ -170,7 +170,7 @@ export function OverviewView() {
               ? Math.max(metrics?.flow_runs_created ?? 0, allRuns.length)
               : filteredRuns.length}
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center gap-2 text-caption text-[var(--text-muted)]">
             <span className="font-semibold text-[var(--ok)]">{successRate} {t('ov.successRate')}</span>
             <span>·</span>
             <span>{activeCount} {t('ov.active')}</span>
@@ -187,7 +187,7 @@ export function OverviewView() {
 
         <div className="rf-card flex flex-col gap-2 p-4">
           <div className="flex items-center justify-between">
-            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
+            <span className="text-caption font-medium text-[var(--text-muted)]">
               {t('ov.kpiTaskRuns')}
             </span>
             <CheckCircle2 className="h-4 w-4 text-[var(--ok)]" />
@@ -195,7 +195,7 @@ export function OverviewView() {
           <div className="text-[28px] font-bold leading-none tracking-tight tnum text-[var(--text)]">
             {metrics?.task_runs_created ?? 0}
           </div>
-          <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
+          <div className="flex items-center gap-2 text-caption text-[var(--text-muted)]">
             <span className="text-[var(--ok)]">{metrics?.task_runs_completed ?? 0} {t('ov.completed')}</span>
             <span>·</span>
             <span className="text-[var(--bad)]">{metrics?.task_runs_failed ?? 0} {t('ov.failed')}</span>
@@ -204,7 +204,7 @@ export function OverviewView() {
 
         <div className="rf-card flex flex-col gap-2 p-4">
           <div className="flex items-center justify-between">
-            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
+            <span className="text-caption font-medium text-[var(--text-muted)]">
               {t('ov.kpiEvents')}
             </span>
             <Activity className="h-4 w-4 text-[var(--info)]" />
@@ -212,7 +212,7 @@ export function OverviewView() {
           <div className="text-[28px] font-bold leading-none tracking-tight tnum text-[var(--text)]">
             {Math.max(metrics?.events_ingested ?? 0, liveEvents.length)}
           </div>
-          <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
+          <div className="flex items-center gap-2 text-caption text-[var(--text-muted)]">
             <span>{metrics?.webhook_requests ?? 0} {t('ov.webhooks')}</span>
             <span>·</span>
             <span>{liveEvents.length} buffered</span>
@@ -221,7 +221,7 @@ export function OverviewView() {
 
         <div className="rf-card flex flex-col gap-2 p-4">
           <div className="flex items-center justify-between">
-            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
+            <span className="text-caption font-medium text-[var(--text-muted)]">
               {t('ov.kpiAutomations')}
             </span>
             <Zap className="h-4 w-4 text-[var(--violet)]" />
@@ -229,7 +229,7 @@ export function OverviewView() {
           <div className="text-[28px] font-bold leading-none tracking-tight tnum text-[var(--text)]">
             {metrics?.automations_triggered ?? 0}
           </div>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-[var(--text-muted)]">
             <span>{overview?.enabled_automation_count ?? '—'} {t('ov.enabledRules')}</span>
             <span>·</span>
             <span>
@@ -244,16 +244,16 @@ export function OverviewView() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div className="rf-card flex flex-col gap-3 p-4 xl:col-span-8">
           <div>
-            <h2 className="text-[13.5px] font-semibold text-[var(--text)]">{t('ov.throughputTitle')}</h2>
-            <p className="text-[11.5px] text-[var(--text-muted)]">{t('ov.throughputSub')}</p>
+            <h2 className="text-base font-semibold text-[var(--text)]">{t('ov.throughputTitle')}</h2>
+            <p className="text-caption text-[var(--text-muted)]">{t('ov.throughputSub')}</p>
           </div>
           <ThroughputChart runs={filteredRuns} window={windowKey} timeZone={resolvedTimeZone} />
         </div>
 
         <div className="rf-card flex flex-col gap-3 p-4 xl:col-span-4">
           <div>
-            <h2 className="text-[13.5px] font-semibold text-[var(--text)]">{t('ov.distTitle')}</h2>
-            <p className="text-[11.5px] text-[var(--text-muted)]">{t('ov.distSub')}</p>
+            <h2 className="text-base font-semibold text-[var(--text)]">{t('ov.distTitle')}</h2>
+            <p className="text-caption text-[var(--text-muted)]">{t('ov.distSub')}</p>
           </div>
           <div className="flex flex-1 items-center">
             <StateDonut
@@ -267,8 +267,8 @@ export function OverviewView() {
       {/* Duration timeline */}
       <div className="rf-card flex flex-col gap-3 p-4">
         <div>
-          <h2 className="text-[13.5px] font-semibold text-[var(--text)]">{t('ov.durationTitle')}</h2>
-          <p className="text-[11.5px] text-[var(--text-muted)]">{t('ov.durationSub')}</p>
+          <h2 className="text-base font-semibold text-[var(--text)]">{t('ov.durationTitle')}</h2>
+          <p className="text-caption text-[var(--text-muted)]">{t('ov.durationSub')}</p>
         </div>
         <DurationChart
           runs={filteredRuns}
@@ -282,27 +282,27 @@ export function OverviewView() {
         <div className="rf-card overflow-hidden xl:col-span-8">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-[13.5px] font-semibold text-[var(--text)]">{t('ov.recentRuns')}</h2>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold tnum text-[var(--accent)]">
+              <h2 className="text-base font-semibold text-[var(--text)]">{t('ov.recentRuns')}</h2>
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono-code text-xs font-semibold tnum text-[var(--accent)]">
                 {activeCount} {t('phase.active')}
               </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold tnum text-[var(--info)]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-xs font-semibold tnum text-[var(--info)]">
                 {upcomingCount} {t(filteredRuns.some((r) => r.state_type === 'paused') ? 'phase.queuedOrPaused' : 'phase.upcoming')}
               </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--neutral-soft)] px-2 py-0.5 font-mono-code text-[10.5px] font-semibold tnum text-[var(--text-secondary)]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--neutral-soft)] px-2 py-0.5 font-mono-code text-xs font-semibold tnum text-[var(--text-secondary)]">
                 {pastCount} {t('phase.past')}
               </span>
-              <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+              <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-xs text-[var(--text-muted)]">
                 {t('ov.latestRunsScope')}
               </span>
-              <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+              <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-code text-xs text-[var(--text-muted)]">
                 {timeZoneOffset}
               </span>
             </div>
             <button
               type="button"
               onClick={() => navigate('runs')}
-              className="cursor-pointer text-[12px] font-medium text-[var(--accent)] hover:underline"
+              className="cursor-pointer text-caption font-medium text-[var(--accent)] hover:underline"
             >
               {t('btn.viewAll')}
             </button>
@@ -361,7 +361,7 @@ export function OverviewView() {
                             <IdChip id={r.id} />
                           </div>
                         </td>
-                        <td className="font-mono-code text-[11.5px] text-[var(--text-secondary)]">
+                        <td className="font-mono-code text-caption text-[var(--text-secondary)]">
                           {flowNameById.get(r.flow_id) ?? r.flow_id.slice(0, 8)}
                         </td>
                         <td>
@@ -396,21 +396,21 @@ export function OverviewView() {
             <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <CalendarClock className="h-4 w-4 text-[var(--info)]" />
-                <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+                <h2 className="text-base font-semibold text-[var(--text)]">
                   {t('ov.upcomingTitle')}
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => navigate('deployments')}
-                className="cursor-pointer text-[11.5px] text-[var(--accent)] hover:underline"
+                className="cursor-pointer text-caption text-[var(--accent)] hover:underline"
               >
                 {t('nav.deployments')}
               </button>
             </div>
             <div className="divide-y divide-[var(--border-subtle)]">
               {upcoming.length === 0 ? (
-                <div className="px-4 py-5 text-center text-[12px] text-[var(--text-muted)]">
+                <div className="px-4 py-5 text-center text-caption text-[var(--text-muted)]">
                   {t('ov.noUpcoming')}
                 </div>
               ) : (
@@ -420,10 +420,10 @@ export function OverviewView() {
                     className="flex items-center justify-between gap-2 px-4 py-2.5"
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-[12.5px] font-medium text-[var(--text)]">
+                      <div className="truncate text-sm font-medium text-[var(--text)]">
                         {u.deployment_name}
                       </div>
-                      <div className="truncate font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                      <div className="truncate font-mono-code text-xs text-[var(--text-muted)]">
                         {formatScheduleLabel(u.schedule)}
                       </div>
                     </div>
@@ -431,10 +431,10 @@ export function OverviewView() {
                       className="shrink-0 text-right"
                       title={formatIsoWithOffset(u.scheduled_time, resolvedTimeZone)}
                     >
-                      <span className="inline-block rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-[11px] font-medium text-[var(--info)]">
+                      <span className="inline-block rounded-md bg-[var(--info-soft)] px-2 py-0.5 font-mono-code text-xs font-medium text-[var(--info)]">
                         {formatRelTime(u.scheduled_time, lang)}
                       </span>
-                      <div className="mt-0.5 font-mono-code text-[10px] tnum text-[var(--text-muted)]">
+                      <div className="mt-0.5 font-mono-code text-xs tnum text-[var(--text-muted)]">
                         {formatDateShort(u.scheduled_time, resolvedTimeZone)}
                       </div>
                     </div>
@@ -449,21 +449,21 @@ export function OverviewView() {
             <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <Server className="h-4 w-4 text-[var(--ok)]" />
-                <h2 className="text-[13.5px] font-semibold text-[var(--text)]">
+                <h2 className="text-base font-semibold text-[var(--text)]">
                   {t('ov.workerHealth')}
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => navigate('pools')}
-                className="cursor-pointer text-[11.5px] text-[var(--accent)] hover:underline"
+                className="cursor-pointer text-caption text-[var(--accent)] hover:underline"
               >
                 {t('nav.pools')}
               </button>
             </div>
             <div className="divide-y divide-[var(--border-subtle)]">
               {pools.length === 0 ? (
-                <div className="px-4 py-5 text-center text-[12px] text-[var(--text-muted)]">
+                <div className="px-4 py-5 text-center text-caption text-[var(--text-muted)]">
                   {overview ? t('pools.empty') : overviewQ.error ? t('ov.healthUnavailable') : t('label.loading')}
                 </div>
               ) : (
@@ -477,11 +477,11 @@ export function OverviewView() {
                     <div key={p.id} className="flex items-center justify-between px-4 py-2.5">
                       <div className="min-w-0">
                         <div className="truncate font-medium text-[var(--text)]">{p.name}</div>
-                        <div className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                        <div className="font-mono-code text-xs text-[var(--text-muted)]">
                           {p.pool_type}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px]">
+                      <div className="flex items-center gap-1.5 text-xs">
                         {p.paused ? (
                           <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-semibold text-[var(--warn)]">
                             {t('label.paused')}
@@ -511,18 +511,18 @@ export function OverviewView() {
           {/* Live event mini-feed */}
           <div className="rf-card overflow-hidden">
             <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
-              <h2 className="text-[13.5px] font-semibold text-[var(--text)]">{t('ov.liveFeed')}</h2>
+              <h2 className="text-base font-semibold text-[var(--text)]">{t('ov.liveFeed')}</h2>
               <button
                 type="button"
                 onClick={() => navigate('events')}
-                className="cursor-pointer text-[11.5px] text-[var(--accent)] hover:underline"
+                className="cursor-pointer text-caption text-[var(--accent)] hover:underline"
               >
                 {t('ov.fullStream')}
               </button>
             </div>
             <div className="divide-y divide-[var(--border-subtle)]">
               {liveEvents.length === 0 ? (
-                <div className="px-4 py-5 text-center text-[12px] text-[var(--text-muted)]">
+                <div className="px-4 py-5 text-center text-caption text-[var(--text-muted)]">
                   {t('events.empty')}
                 </div>
               ) : (
@@ -536,11 +536,11 @@ export function OverviewView() {
                     }}
                     className="flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2 text-left hover:bg-[var(--surface-hover)]"
                   >
-                    <span className="truncate font-mono-code text-[11.5px] text-[var(--text-secondary)]">
+                    <span className="truncate font-mono-code text-caption text-[var(--text-secondary)]">
                       {ev.name}
                     </span>
                     <span
-                      className="shrink-0 font-mono-code text-[10.5px] text-[var(--text-muted)] tnum"
+                      className="shrink-0 font-mono-code text-xs text-[var(--text-muted)] tnum"
                       title={formatIsoWithOffset(ev.occurred_at, resolvedTimeZone)}
                     >
                       {formatClock(ev.occurred_at, resolvedTimeZone)}
