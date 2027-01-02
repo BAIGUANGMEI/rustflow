@@ -17,6 +17,7 @@ import {
 import { api } from '../lib/api';
 import { lookupQueries } from '../lib/lookupQueries';
 import { usePoolSummaries } from '../lib/workPools';
+import { useDialogFocus } from '../lib/useDialogFocus';
 import { useRunSearch } from '../lib/runSearch';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -48,7 +49,8 @@ export function CommandPalette() {
 
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const panel = useDialogFocus<HTMLDivElement>(commandPaletteOpen);
+  const selected = useRef<HTMLButtonElement>(null);
 
   const flowsQ = useQuery({
     ...lookupQueries.flows,
@@ -78,7 +80,6 @@ export function CommandPalette() {
     if (commandPaletteOpen) {
       setQuery('');
       setActiveIdx(0);
-      window.setTimeout(() => inputRef.current?.focus(), 10);
     }
   }, [commandPaletteOpen]);
 
@@ -283,12 +284,19 @@ export function CommandPalette() {
     setActiveIdx(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!commandPaletteOpen) return;
+    if (activeIdx >= filtered.length && activeIdx > 0) setActiveIdx(0);
+    else selected.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [commandPaletteOpen, activeIdx, filtered.length]);
+
   if (!commandPaletteOpen) return null;
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveIdx((i) => Math.min(filtered.length - 1, i + 1));
+      setActiveIdx((i) => Math.max(0, Math.min(filtered.length - 1, i + 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIdx((i) => Math.max(0, i - 1));
@@ -306,9 +314,11 @@ export function CommandPalette() {
   return (
     <div
       className="fixed inset-0 z-[70] flex items-start justify-center px-4 pt-[12vh]"
+      ref={panel}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label="Command palette"
+      aria-label={t('a11y.palette')}
     >
       <div
         className="absolute inset-0 backdrop-blur-[2px]"
@@ -319,7 +329,8 @@ export function CommandPalette() {
         <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--text-muted)]" />
           <input
-            ref={inputRef}
+            data-initial-focus
+            aria-label={t('cmd.placeholder')}
             type="text"
             value={query}
             maxLength={256}
@@ -333,7 +344,10 @@ export function CommandPalette() {
           </kbd>
         </div>
 
-        <div className="max-h-[420px] overflow-y-auto p-2">
+        <span role="status" className="sr-only">
+          {filtered[activeIdx] && `${activeIdx + 1} / ${filtered.length} · ${filtered[activeIdx].label}`}
+        </span>
+        <div className="max-h-[min(58dvh,420px)] overflow-y-auto p-2">
           {filtered.length === 0 ? (
             <div className="py-10 text-center text-sm text-[var(--text-muted)]">
               {t('cmd.empty')}
@@ -352,9 +366,11 @@ export function CommandPalette() {
                   )}
                   <button
                     type="button"
+                    ref={isSelected ? selected : undefined}
+                    aria-current={isSelected ? 'true' : undefined}
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={item.run}
-                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
+                    className={`flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
                       isSelected
                         ? 'bg-[var(--accent-soft)] text-[var(--text)]'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'

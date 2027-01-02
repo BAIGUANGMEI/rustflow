@@ -25,6 +25,7 @@ import {
   shortId,
   TERMINAL_STATES,
 } from '../lib/format';
+import { useDialogFocus } from '../lib/useDialogFocus';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { ArtifactKind, LogEntry } from '../types/api';
@@ -57,6 +58,7 @@ export function RunDrawer() {
   const { drawerRunId, closeRunDrawer, openRunDrawer, auth, authModalOpen, toast, resolvedTimeZone } =
     useWorkbench();
 
+  const panel = useDialogFocus<HTMLElement>(Boolean(drawerRunId));
   const [tab, setTab] = useState<DrawerTab>('tasks');
   const [tasksMode, setTasksMode] = useState<'dag' | 'gantt' | 'table'>('dag');
   const [expanded, setExpanded] = useState(false);
@@ -253,12 +255,14 @@ export function RunDrawer() {
       />
 
       <aside
+        ref={panel}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         className={`rf-drawer-enter relative z-10 flex h-full flex-col border-l border-[var(--border-strong)] bg-[var(--surface)] shadow-[var(--shadow-lg)] transition-[width] duration-200 ${
           expanded ? 'w-[94vw] max-w-[1380px]' : 'w-full max-w-[820px]'
         }`}
-        aria-label="Run inspector"
+        aria-label={t('a11y.inspector')}
       >
         {/* Drawer Header */}
         <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 border-b border-[var(--border)] px-4 py-3 sm:px-5 sm:py-4">
@@ -324,7 +328,8 @@ export function RunDrawer() {
             <button
               type="button"
               onClick={closeRunDrawer}
-              aria-label="Close drawer"
+              data-initial-focus
+              aria-label={t('a11y.closeDrawer')}
               title={t('btn.close')}
               className="rf-btn rf-btn-ghost rf-btn-sm rf-btn-icon border-transparent"
             >
@@ -341,6 +346,7 @@ export function RunDrawer() {
               <button
                 key={item.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => setTab(item.id)}
                 className={`flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${
                   active

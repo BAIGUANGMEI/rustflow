@@ -8,6 +8,9 @@ export const stateNames: Record<StateType, string> = {
 };
 
 export const zh: Record<TranslationKey, string> = {
+  'a11y.palette': '命令面板',
+  'a11y.inspector': '运行详情',
+  'a11y.closeDrawer': '关闭运行详情',
   'runs.selectRun': '选择运行 {name}',
   'runs.selectAll': '选择本页全部运行',
   'ops.unavailable': '状态暂不可用',

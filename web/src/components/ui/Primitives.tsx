@@ -12,6 +12,7 @@ import {
   type RunPhase,
 } from '../../lib/format';
 import type { FlowRun } from '../../types/api';
+import { useDialogFocus } from '../../lib/useDialogFocus';
 import { useI18n } from '../../i18n';
 import { type ToastItem, useWorkbench } from '../../context/WorkbenchContext';
 
@@ -266,11 +267,13 @@ export function Modal({
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  const { t } = useI18n();
+  const panel = useDialogFocus<HTMLDivElement>(open);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
-        if (hasOpenRadixPopup()) return;
+        if (hasOpenRadixPopup() || Array.from(document.querySelectorAll('[role="dialog"]')).at(-1) !== panel.current) return;
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
@@ -288,6 +291,8 @@ export function Modal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      ref={panel}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -305,7 +310,7 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={t('btn.close')}
             className="rf-btn rf-btn-icon rf-btn-sm text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
           >
             <X className="h-4 w-4" />

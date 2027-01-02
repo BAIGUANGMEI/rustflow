@@ -1,4 +1,7 @@
 export const en = {
+  'a11y.palette': 'Command palette',
+  'a11y.inspector': 'Run inspector',
+  'a11y.closeDrawer': 'Close drawer',
   'runs.selectRun': 'Select run {name}',
   'runs.selectAll': 'Select all runs',
   'ops.unavailable': 'Status unavailable',

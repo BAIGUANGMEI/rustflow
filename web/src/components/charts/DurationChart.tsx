@@ -43,7 +43,7 @@ export function DurationChart({
 
   return (
     <div ref={containerRef} className="relative">
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-[200px] w-full" role="img" aria-label="Recent run durations">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[200px] w-full" role="group" aria-label={t('ov.durationTitle')}>
         {[0, 0.25, 0.5, 0.75, 1].map((frac, i) => {
           const y = padT + innerH * (1 - frac);
           return (
@@ -68,12 +68,23 @@ export function DurationChart({
           const barH = dMs > 0 ? Math.max(6, (dMs / maxVal) * innerH) : 4;
           const x = padL + idx * slotW + (slotW - barW) / 2;
           const y = padT + innerH - barH;
-          const m = stateMeta(r.state_type);
+          const m = stateMeta(r.state_type, lang);
           const lbl = r.name.length > 9 ? `${r.name.slice(0, 8)}…` : r.name;
           return (
             <g
               key={r.id}
               className="cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label={`${r.name} · ${m.label} · ${formatDurationMs(dMs)}`}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onInspect(r.id);
+                }
+              }}
+              onFocus={() => setHoverIdx(idx)}
+              onBlur={() => setHoverIdx(null)}
               onClick={() => onInspect(r.id)}
               onMouseEnter={() => setHoverIdx(idx)}
               onMouseLeave={() => setHoverIdx(null)}
