@@ -21,8 +21,42 @@ export interface LineageResult {
   edges: Set<string>;
 }
 
-const NODE_W = 216;
-const NODE_H = 74;
+// Only fold successful siblings. Sequential loop iterations have distinct parents,
+// and failed or active tasks must stay available for individual inspection.
+export type DisplayTask = TaskRun & { foldedCount?: number };
+
+export function foldParallelTasks(tasks: TaskRun[], expanded: ReadonlySet<string>) {
+  const peers = new Map<string, TaskRun[]>();
+  for (const task of tasks) {
+    if (task.state_type !== 'completed' || !task.task_key) continue;
+    const key = JSON.stringify([task.task_key, [...(task.upstream_task_run_ids ?? [])].sort()]);
+    if (!peers.has(key)) peers.set(key, []);
+    peers.get(key)!.push(task);
+  }
+  const groups = new Map<string, DisplayTask>();
+  const destinations = new Map<string, string>();
+  let groupCount = 0;
+  for (const members of peers.values()) {
+    if (members.length < 4) continue;
+    groupCount++;
+    const first = members[0];
+    const id = 'group-' + first.id;
+    if (expanded.has(id) || expanded.has('*')) continue;
+    groups.set(first.id, { ...first, id, name: first.task_key, foldedCount: members.length });
+    for (const item of members) destinations.set(item.id, id);
+  }
+  const visible: DisplayTask[] = [];
+  for (const task of tasks) {
+    const group = groups.get(task.id);
+    if (!group && destinations.has(task.id)) continue;
+    const upstream = new Set((task.upstream_task_run_ids ?? []).map((id) => destinations.get(id) ?? id));
+    visible.push({ ...(group ?? task), upstream_task_run_ids: [...upstream] });
+  }
+  return { visible, groupCount, folded: groups.size };
+}
+
+const NODE_W = 236;
+const NODE_H = 84;
 const LAYER_GAP_LR = 76;
 const ROW_GAP_LR = 26;
 const LAYER_GAP_TB = 64;

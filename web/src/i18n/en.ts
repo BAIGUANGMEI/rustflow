@@ -1,4 +1,10 @@
 export const en = {
+  'graph.members': '{n} tasks',
+  'graph.expand': 'Expand parallel tasks',
+  'graph.groupHint': 'Groups of four or more completed tasks with the same key and upstream tasks',
+  'graph.expandAll': 'Expand groups ({n})',
+  'graph.fold': 'Group parallel tasks',
+  'graph.direction': 'Graph direction',
   'diag.failed': 'Task failures · {n}',
   'diag.runLogs': 'Run logs',
   'diag.taskLogs': 'Logs for {name}',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeDagLayout, traceLineage } from '../lib/dagLayout';
+import { computeDagLayout, foldParallelTasks, traceLineage } from '../lib/dagLayout';
 import type { TaskRun } from '../types/api';
 
 function makeTask(id: string, name: string, upstreams: string[] = []): TaskRun {
@@ -25,6 +25,22 @@ function makeTask(id: string, name: string, upstreams: string[] = []): TaskRun {
 }
 
 describe('dagLayout', () => {
+  it('folds successful siblings while retaining failures, sequential steps and downstream links', () => {
+    const children = Array.from({ length: 250 }, (_, i) => makeTask(String(i), 'map', ['source']));
+    const failed = makeTask('broken', 'map', ['source']);
+    failed.state_type = 'failed';
+    const tasks = [makeTask('source', 'seed'), ...children, failed, makeTask('next', 'map', ['0']),
+      makeTask('join', 'reduce', [...children.map((t) => t.id), 'broken'])];
+    const { visible, folded } = foldParallelTasks(tasks, new Set());
+    expect(folded).toBe(1);
+    expect(visible.map((task) => task.id)).toEqual(['source', 'group-0', 'broken', 'next', 'join']);
+    expect(visible[1].foldedCount).toBe(250);
+    expect(visible.at(-1)?.upstream_task_run_ids).toEqual(['group-0', 'broken']);
+    expect(visible[3].upstream_task_run_ids).toEqual(['group-0']);
+    expect(foldParallelTasks(tasks, new Set(['group-0'])).visible).toEqual(tasks);
+    expect(traceLineage(visible, 'join').ancestors).toEqual(new Set(['source', 'group-0', 'broken']));
+  });
+
   it('computes diamond graph topological depths and coordinates for LR and TB', () => {
     const tasks = [
       makeTask('a', 'extract'),

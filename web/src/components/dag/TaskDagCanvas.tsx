@@ -11,10 +11,12 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { ArrowDown, ArrowRight, Maximize2, Minimize2, ScrollText } from 'lucide-react';
+import { ArrowDown, ArrowRight, Maximize2, Minimize2, ScrollText, UnfoldVertical } from 'lucide-react';
 import type { TaskRun } from '../../types/api';
 import {
   computeDagLayout,
+  foldParallelTasks,
+  type DisplayTask,
   DAG_NODE_HEIGHT,
   DAG_NODE_WIDTH,
   traceLineage,
@@ -26,7 +28,7 @@ import { useWorkbench } from '../../context/WorkbenchContext';
 import { hasOpenRadixPopup, SegmentedControl } from '../ui/Primitives';
 
 interface TaskNodeData extends Record<string, unknown> {
-  task: TaskRun;
+  task: DisplayTask;
   direction: DagDirection;
   dimmed: boolean;
   highlighted: boolean;
@@ -37,7 +39,7 @@ type TaskFlowNode = Node<TaskNodeData, 'taskNode'>;
 
 function TaskNodeCard({ data }: NodeProps<TaskFlowNode>) {
   const { task, direction, dimmed, highlighted, onOpenLogs } = data;
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const m = stateMeta(task.state_type, lang);
   const dur = runDurationMs(task);
   const durLabel =
@@ -79,10 +81,11 @@ function TaskNodeCard({ data }: NodeProps<TaskFlowNode>) {
             e.stopPropagation();
             onOpenLogs(task.id);
           }}
-          title="Logs"
+          title={t(task.foldedCount ? 'graph.expand' : 'drawer.tabLogs')}
+          aria-label={task.foldedCount ? t('graph.expand') : t('diag.taskLogs', { name: task.name })}
           className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
         >
-          <ScrollText className="size-4" />
+          {task.foldedCount ? <UnfoldVertical size={16} /> : <ScrollText size={16} />}
         </button>
       </div>
 
@@ -91,10 +94,10 @@ function TaskNodeCard({ data }: NodeProps<TaskFlowNode>) {
           {m.label}
         </span>
         <span className="flex items-center gap-1.5 font-mono-code tnum text-[var(--text-muted)]">
-          {task.attempt > 1 && (
+          {!task.foldedCount && task.attempt > 1 && (
             <span className="rounded bg-[var(--surface-3)] px-1 text-xs">×{task.attempt}</span>
           )}
-          <span>{durLabel}</span>
+          <span>{task.foldedCount ? t('graph.members', { n: String(task.foldedCount) }) : durLabel}</span>
         </span>
       </div>
 
@@ -117,7 +120,7 @@ function DagInner({
   onOpenTaskLogs,
   heightClass,
 }: {
-  taskRuns: TaskRun[];
+  taskRuns: DisplayTask[];
   direction: DagDirection;
   onOpenTaskLogs: (taskId: string) => void;
   heightClass: string;
@@ -238,6 +241,18 @@ export function TaskDagCanvas({
     window.matchMedia('(min-width: 40rem)').matches ? 'LR' : 'TB'
   );
   const [fullscreen, setFullscreen] = useState(false);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const { visible, groupCount, folded } = useMemo(
+    () => foldParallelTasks(taskRuns, expanded), [taskRuns, expanded]
+  );
+  const activate = (id: string) => {
+    if (visible.some((task) => task.id === id && task.foldedCount)) {
+      setExpanded((previous) => new Set([...previous, id]));
+      return;
+    }
+    setFullscreen(false);
+    onOpenTaskLogs(id);
+  };
 
   useEffect(() => {
     if (!fullscreen) return;
@@ -271,9 +286,17 @@ export function TaskDagCanvas({
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p className="m-0 text-caption text-[var(--text-muted)]">{t('drawer.dagHint')}</p>
       <div className="flex flex-wrap items-center gap-2">
+        {groupCount > 0 && (
+          <button type="button" className="rf-btn rf-btn-ghost rf-btn-xs"
+            title={t('graph.groupHint')}
+            onClick={() => setExpanded(folded ? new Set(['*']) : new Set())}>
+            <UnfoldVertical size={15} />
+            {t(folded ? 'graph.expandAll' : 'graph.fold', { n: String(folded) })}
+          </button>
+        )}
         <SegmentedControl
           size="xs"
-          ariaLabel="DAG layout direction"
+          ariaLabel={t('graph.direction')}
           value={direction}
           onChange={setDirection}
           options={[
@@ -315,12 +338,10 @@ export function TaskDagCanvas({
         {toolbar}
         <div className="min-h-0 flex-1">
           <DagInner
-            taskRuns={taskRuns}
+            key={folded}
+            taskRuns={visible}
             direction={direction}
-            onOpenTaskLogs={(id) => {
-              setFullscreen(false);
-              onOpenTaskLogs(id);
-            }}
+            onOpenTaskLogs={activate}
             heightClass="h-full"
           />
         </div>
@@ -332,9 +353,10 @@ export function TaskDagCanvas({
     <div className="flex flex-col gap-2.5">
       {toolbar}
       <DagInner
-        taskRuns={taskRuns}
+        key={folded}
+        taskRuns={visible}
         direction={direction}
-        onOpenTaskLogs={onOpenTaskLogs}
+        onOpenTaskLogs={activate}
         heightClass="h-[380px]"
       />
       {!hasEdges && (

@@ -8,6 +8,12 @@ export const stateNames: Record<StateType, string> = {
 };
 
 export const zh: Record<TranslationKey, string> = {
+  'graph.members': '{n} 个任务',
+  'graph.expand': '展开并行任务',
+  'graph.groupHint': '合并具有相同任务键和上游依赖的 4 个及以上已完成任务',
+  'graph.expandAll': '展开分组（{n}）',
+  'graph.fold': '合并并行任务',
+  'graph.direction': '图形方向',
   'diag.failed': '失败或崩溃的任务 · {n}',
   'diag.runLogs': '运行日志',
   'diag.taskLogs': '查看 {name} 日志',
