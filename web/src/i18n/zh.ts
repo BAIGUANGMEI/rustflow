@@ -8,6 +8,16 @@ export const stateNames: Record<StateType, string> = {
 };
 
 export const zh: Record<TranslationKey, string> = {
+  'diag.failed': '失败或崩溃的任务 · {n}',
+  'diag.runLogs': '运行日志',
+  'diag.taskLogs': '查看 {name} 日志',
+  'diag.more': '展开全部失败任务',
+  'diag.less': '收起',
+  'diag.checkpoints': '检查点',
+  'diag.empty': '此执行暂无已保存的步骤。',
+  'diag.resume': '从检查点恢复',
+  'diag.openAttempt': '查看恢复运行',
+  'diag.explain': '恢复执行 {execution}？将另行调度一次运行，已有恢复记录时直接返回该记录。原失败记录保留，未保存结果的步骤可能再次执行。',
   'ov.rateScope': '完成数 ÷（完成数 + 失败数 + 崩溃数）',
   'ov.metricScope': '时间范围仅影响流程运行。任务、事件和自动化计数从服务启动时累计。',
   'runs.clearWindow': '清除时间范围',

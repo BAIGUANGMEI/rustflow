@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { suspendedWait, waitPath } from '../lib/waits';
+import { RunDiagnostics } from './RunDiagnostics';
 import { SuspendedWait } from './SuspendedWait';
 import { api, buildAuthHeaders, shouldPausePoll } from '../lib/api';
 import { streamSse } from '../lib/sse';
@@ -74,6 +75,9 @@ export function RunDrawer() {
   const [artData, setArtData] = useState('# Report\n\n- status: ok');
 
   useEffect(() => {
+    setTab('tasks');
+    setLogSearch('');
+    setLogLevel('ALL');
     setLogTaskId('');
     setLiveLogsActive(false);
     setStreamedLogs([]);
@@ -100,8 +104,8 @@ export function RunDrawer() {
   });
 
   const logsQ = useQuery({
-    queryKey: ['flow-run-logs', drawerRunId],
-    queryFn: () => api.getFlowRunLogs(drawerRunId!, { limit: 500 }),
+    queryKey: ['flow-run-logs', drawerRunId, logTaskId],
+    queryFn: () => api.getFlowRunLogs(drawerRunId!, { limit: 500, task_run_id: logTaskId || undefined }),
     enabled: Boolean(drawerRunId) && tab === 'logs',
     refetchInterval: (query) => {
       if (shouldPausePoll(authModalOpen, query.state.error)) return false;
@@ -223,6 +227,8 @@ export function RunDrawer() {
   })();
 
   const handleOpenTaskLogs = (taskId: string) => {
+    setLogSearch('');
+    setLogLevel('ALL');
     setLogTaskId(taskId);
     setTab('logs');
   };
@@ -355,6 +361,9 @@ export function RunDrawer() {
 
         {/* Drawer Body */}
         <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+          {flowRun && !detailQ.isError && tab === 'tasks' && (
+            <RunDiagnostics key={flowRun.id} run={flowRun} tasks={taskRuns} openLogs={handleOpenTaskLogs} />
+          )}
           {wait && !detailQ.isError && <SuspendedWait key={waitPath(wait)} target={wait} />}
           {detailQ.isLoading && !flowRun ? (
             <div className="py-12 text-center text-[var(--text-muted)]">{t('label.loading')}</div>

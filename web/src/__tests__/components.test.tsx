@@ -24,7 +24,8 @@ import { VariablesView } from '../views/VariablesView';
 import { BlocksView } from '../views/BlocksView';
 import { AccessView } from '../views/AccessView';
 import { SchemaParamForm } from '../components/forms/SchemaParamForm';
-import type { ActionSpec, Artifact, PullStep, TriggerSpec } from '../types/api';
+import { RunDiagnostics } from '../components/RunDiagnostics';
+import type { ActionSpec, Artifact, FlowRun, TaskRun, PullStep, TriggerSpec } from '../types/api';
 
 async function selectRadixOption(trigger: HTMLElement, optionName: string | RegExp) {
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
@@ -136,6 +137,40 @@ describe('WebUI interactive components', () => {
     } finally {
       fetchSpy.mockRestore();
       window.history.replaceState(null, '', '#overview');
+    }
+  });
+
+  it('shows failed tasks and fetches checkpoint metadata only on demand before confirming recovery', async () => {
+    const fetchSpy = mockJsonFetch({
+      '/checkpoints/exec-1?': { checkpoints: [{ step: 'prepare', revision: 2, updated_at_ms: 1000 }] },
+      '/flow-runs/run-1/resume': { flow_run: { id: 'attempt' }, resumed_from: 'run-1' },
+    });
+    const openLogs = vi.fn();
+    const run = {
+      id: 'run-1', deployment_id: 'dep', state_type: 'failed', parameters: { execution_id: 'exec-1' },
+      flow_id: 'flow', work_pool_id: 'pool', work_queue_id: null, parent_task_run_id: null,
+      root_flow_run_id: null, name: 'run', state_name: 'Failed', state_message: 'timeout',
+      state_details: {}, state_data_ref: null, idempotency_key: null, scheduled_start_time: null,
+      start_time: null, end_time: null, version: 1, created_at: '', updated_at: '',
+    } satisfies FlowRun;
+    const tasks = [{ id: 'task-7', name: 'validate', state_type: 'crashed', attempt: 3 }] as TaskRun[];
+    try {
+      withProviders(<RunDiagnostics run={run} tasks={tasks} openLogs={openLogs} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Logs for validate' }));
+      expect(openLogs).toHaveBeenCalledWith('task-7');
+      expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('/checkpoints/'))).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: /Checkpoints/ }));
+      expect(await screen.findByText('prepare')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Resume from checkpoints' }));
+      expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('/resume'))).toBe(false);
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Resume from checkpoints' }));
+      expect(await screen.findByText('Open recovery run')).toBeInTheDocument();
+      const calls = fetchSpy.mock.calls.filter(([url]) => String(url).endsWith('/resume'));
+      expect(calls).toHaveLength(1);
+      expect(calls[0][1]?.body).toBe('{"execution_id":"exec-1"}');
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 

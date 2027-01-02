@@ -315,6 +315,18 @@ export const api = {
     if (params.q) qs.set('q', params.q);
     return apiRequest<{ logs: LogEntry[] }>(`/api/v1/flow-runs/${encodeURIComponent(id)}/logs?${qs.toString()}`);
   },
+  listCheckpoints: (execution: string, limit: number, after?: string) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (after) qs.set('after', after);
+    return apiRequest<{ checkpoints: { step: string; revision: number; updated_at_ms: number }[] }>(
+      `/api/v1/checkpoints/${encodeURIComponent(execution)}?${qs}`
+    );
+  },
+  resumeFlowRun: (id: string, execution_id: string) =>
+    apiRequest<{ flow_run: FlowRun; resumed_from: string }>(
+      `/api/v1/flow-runs/${encodeURIComponent(id)}/resume`,
+      { method: 'POST', body: { execution_id } }
+    ),
   cancelFlowRun: (id: string, reason: string) =>
     apiRequest<{ flow_run: FlowRun }>(`/api/v1/flow-runs/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
