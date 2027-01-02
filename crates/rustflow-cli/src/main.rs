@@ -194,6 +194,11 @@ async fn find_paginated_item(
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Inspect native GPU devices without starting a worker or contacting a server.
+    Gpu {
+        #[command(subcommand)]
+        command: GpuCommands,
+    },
     /// Writes a default annotated TOML configuration file (or prints to stdout).
     InitConfig {
         /// Output file path. Prints to stdout if omitted.
@@ -1038,6 +1043,12 @@ async fn set_work_pool_paused(api: &ApiOpts, name: &str, paused: bool) -> Result
         .await?;
     print_output(&updated, api.json);
     Ok(())
+}
+
+#[derive(Debug, Subcommand)]
+enum GpuCommands {
+    /// Read local full-device inventory and current telemetry as JSON.
+    List,
 }
 
 async fn run() -> Result<()> {
@@ -2025,6 +2036,13 @@ async fn run() -> Result<()> {
                 Ok(())
             }
         },
+        Commands::Gpu {
+            command: GpuCommands::List,
+        } => {
+            let devices = rustflow_gpu::discover()?;
+            print_output(&json!({"devices": devices}), true);
+            Ok(())
+        }
         Commands::Version => {
             println!(
                 "rustflow {} (storage: sqlite, postgres | brokers: in_memory, redis, nats[opt] | drivers: process, docker, kubernetes[opt])",
