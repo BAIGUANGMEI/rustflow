@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.11.2] — 2027-01-02
+
+### Search run history
+- Find run names, flow and deployment names, run IDs and execution IDs across pages in the workbench and command palette. Run links retain filters, grouping and pagination and clear the selection on a workspace change.
+
 ## [0.11.1] — 2027-01-02
 
 ### Run activity and drill-downs
