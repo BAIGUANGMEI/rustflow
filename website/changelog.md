@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.11.0] — 2027-01-02
+
+### Roomier workbench controls
+- Increase button targets, type sizes, spacing and table row heights across the workbench. Collapse filters on phones, lay out narrow task graphs vertically and translate run states in both the inspector and charts.
+
 ## [0.10.6] — 2027-01-01
 
 ### Wake recovery and release verification
