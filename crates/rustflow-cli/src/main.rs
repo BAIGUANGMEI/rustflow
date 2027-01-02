@@ -856,6 +856,19 @@ enum ServerCommands {
 
 #[derive(Debug, Subcommand)]
 enum DbCommands {
+    /// Inspect a retained GPU lease. Reclaim only after verifying exit on the host.
+    ReconcileGpu {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        run_id: rustflow_core::FlowRunId,
+        #[arg(long, requires = "confirm_stopped")]
+        claim_version: Option<i64>,
+        #[arg(long, requires = "confirm_stopped")]
+        reason: Option<String>,
+        #[arg(long, requires_all = ["claim_version", "reason"])]
+        confirm_stopped: bool,
+    },
     /// Export finished run records as JSON Lines without changing the database.
     ArchiveRuns(archive::Export),
     /// Export one bounded batch of old logs. Clearing payloads requires --prune.
@@ -1098,6 +1111,29 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Commands::Db { command } => match command {
+            DbCommands::ReconcileGpu {
+                config,
+                run_id,
+                claim_version,
+                reason,
+                confirm_stopped,
+            } => {
+                let cfg = RustflowConfig::load(config.as_deref())?;
+                let storage = open_storage(&cfg.storage, false).await?;
+                let repo = storage.workers();
+                if let (true, Some(version), Some(message)) =
+                    (confirm_stopped, claim_version, reason)
+                {
+                    let released = repo.reconcile_gpus(run_id, version, &message).await?;
+                    print_output(&json!({"released":released,"run_id":run_id}), true);
+                } else {
+                    print_output(
+                        &json!({"leases":repo.run_gpu_leases(run_id).await?,"dry_run":true}),
+                        true,
+                    );
+                }
+                Ok(())
+            }
             DbCommands::ArchiveRuns(export) => export.runs().await,
             DbCommands::ArchiveLogs {
                 export,

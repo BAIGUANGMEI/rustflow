@@ -110,6 +110,12 @@ pub(super) async fn leases(backend: Arc<dyn StorageBackend>) {
     })
     .await
     .unwrap();
+    assert!(
+        workers
+            .reconcile_gpus(run.id, run.version, "still running")
+            .await
+            .is_err()
+    );
     assert_eq!(workers.release_gpus(stale).await.unwrap(), 0);
     assert!(
         runs.claim_native_work(claims[0], now, profile.clone())
@@ -141,4 +147,71 @@ pub(super) async fn leases(backend: Arc<dyn StorageBackend>) {
             .unwrap()
             .is_empty()
     );
+
+    let retry = runs
+        .claim_native_work(claims[0], now, profile)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let second = GpuOwner {
+        worker_id: retry.worker_id.unwrap(),
+        session_id: retry.worker_session_id.unwrap(),
+        run_id: retry.id,
+        claim_version: retry.version,
+    };
+    assert_eq!(workers.activate_gpus(second).await.unwrap().len(), 2);
+    runs.apply_flow_run_state(ApplyFlowRunState {
+        flow_run_id: retry.id,
+        expected_version: retry.version,
+        state: RunState::scheduled(Some(now)),
+        reason: Some("owner lost".into()),
+    })
+    .await
+    .unwrap();
+    assert!(
+        workers
+            .reconcile_gpus(retry.id, retry.version, "live worker")
+            .await
+            .is_err()
+    );
+    workers
+        .register_worker(RegisterWorker::new(pool.id, "alpha"), now)
+        .await
+        .unwrap();
+    assert!(
+        workers
+            .reconcile_gpus(retry.id, next.version, "old version")
+            .await
+            .is_err()
+    );
+    assert_eq!(workers.run_gpu_leases(retry.id).await.unwrap().len(), 2);
+    assert_eq!(
+        workers
+            .reconcile_gpus(retry.id, retry.version, "exit verified")
+            .await
+            .unwrap(),
+        2
+    );
+    assert!(workers.run_gpu_leases(retry.id).await.unwrap().is_empty());
+    let audits = backend
+        .governance()
+        .list_audit_logs(
+            &rustflow_core::AuditLogFilter {
+                actor: Some("local-db".into()),
+                method: Some("CLI".into()),
+                ..Default::default()
+            },
+            Pagination::new(10, 0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].resource_id, Some(retry.id.to_string()));
+    assert_eq!(audits[0].path, "db/reconcile-gpu");
+    let details: serde_json::Value =
+        serde_json::from_str(audits[0].detail.as_deref().unwrap()).unwrap();
+    assert_eq!(details["claim_version"], retry.version);
+    assert_eq!(details["reason"], "exit verified");
+    assert_eq!(details["devices"].as_array().unwrap().len(), 2);
 }

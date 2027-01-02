@@ -38,6 +38,9 @@ pub trait GpuRepo: Send + Sync {
         pool: rustflow_core::WorkPoolId,
         devices: Vec<String>,
     ) -> Result<Vec<GpuLease>>;
+    async fn run_gpu_leases(&self, run: FlowRunId) -> Result<Vec<GpuLease>>;
+    /// Operator verified the original foreground process and children have stopped.
+    async fn reconcile_gpus(&self, run: FlowRunId, version: i64, reason: &str) -> Result<u64>;
     /// One-shot pre-launch gate. A replay returns no devices.
     async fn activate_gpus(&self, owner: GpuOwner) -> Result<Vec<String>>;
     /// Called only after the driver has confirmed exit or non-launch.
@@ -62,29 +65,121 @@ pub(crate) fn available(
 
 // Identical text keys, integer timestamps and parameter order on both backends.
 macro_rules! gpu_repo {
-    ($storage:ty,$db:ty,$pool:ident,$held:literal,$visible:literal,$ids:expr) => {
+    ($storage:ty, $db:ty, $pool:ident, $held:literal, $visible:literal,
+     $ids:expr, $native_run:expr, $audit_id:expr, $audit_time:expr) => {
         #[async_trait]
         impl GpuRepo for $storage {
-            async fn pool_gpu_leases(&self,pool:rustflow_core::WorkPoolId,devices: Vec<String>)->Result<Vec<GpuLease>>{
+            async fn pool_gpu_leases(
+                &self,
+                pool: rustflow_core::WorkPoolId,
+                devices: Vec<String>,
+            ) -> Result<Vec<GpuLease>> {
                 sqlx::query_as($visible)
-                    .bind(($ids)(&devices)).bind(pool.to_string())
-                    .fetch_all(self.$pool()).await.map_err(db_error)
+                    .bind(($ids)(&devices))
+                    .bind(pool.to_string())
+                    .fetch_all(self.$pool())
+                    .await
+                    .map_err(db_error)
             }
             async fn gpu_leases(&self, worker: WorkerId) -> Result<Vec<GpuLease>> {
-                sqlx::query_as("SELECT device_uuid,run_id,worker_id,claim_version,reserved_at_us,active FROM gpu_leases WHERE worker_id=$1 ORDER BY device_uuid")
-                            .bind(worker.to_string()).fetch_all(self.$pool()).await.map_err(db_error)
+                sqlx::query_as(
+                    "SELECT device_uuid,run_id,worker_id,claim_version,reserved_at_us,active
+                     FROM gpu_leases WHERE worker_id=$1 ORDER BY device_uuid",
+                )
+                .bind(worker.to_string())
+                .fetch_all(self.$pool())
+                .await
+                .map_err(db_error)
             }
+            async fn run_gpu_leases(&self, run: FlowRunId) -> Result<Vec<GpuLease>> {
+                sqlx::query_as(
+                    "SELECT device_uuid,run_id,worker_id,claim_version,reserved_at_us,active
+                     FROM gpu_leases WHERE run_id=$1 ORDER BY device_uuid",
+                )
+                .bind(run.to_string())
+                .fetch_all(self.$pool())
+                .await
+                .map_err(db_error)
+            }
+
+            async fn reconcile_gpus(&self, run: FlowRunId, version: i64, reason: &str) -> Result<u64> {
+                if reason.trim().is_empty() || reason.len() > 512 || reason.chars().any(char::is_control) {
+                    return Err(RustflowError::InvalidInput(
+                        "provide a short reconciliation reason (1-512 bytes)".into(),
+                    ));
+                }
+                let mut tx = self.$pool().begin().await.map_err(db_error)?;
+                let devices: Vec<String> = sqlx::query_scalar(
+                    "DELETE FROM gpu_leases
+                     WHERE run_id=$1 AND claim_version=$2 AND active
+                       AND NOT EXISTS (SELECT 1 FROM workers w
+                           WHERE CAST(w.id AS TEXT)=gpu_leases.worker_id
+                             AND CAST(w.session_id AS TEXT)=gpu_leases.session_id
+                             AND w.status <> 'offline')
+                       AND NOT EXISTS (SELECT 1 FROM flow_runs f
+                           WHERE f.id=$3 AND f.state_type IN ('pending','running','cancelling'))
+                     RETURNING device_uuid",
+                )
+                .bind(run.to_string())
+                .bind(version)
+                .bind(($native_run)(run))
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_error)?;
+                if devices.is_empty() {
+                    return Err(RustflowError::Conflict(
+                        "no matching abandoned GPU lease: check run state, registration and claim version"
+                            .into(),
+                    ));
+                }
+                let detail = serde_json::json!({
+                    "devices": devices, "claim_version": version, "reason": reason
+                });
+                sqlx::query(
+                    "INSERT INTO audit_logs(id,actor,role,workspace,method,path,status_code,
+                                            resource_kind,resource_id,detail,occurred_at)
+                     VALUES($1,'local-db','admin','default','CLI','db/reconcile-gpu',200,'flow_run',$2,$3,$4)",
+                )
+                .bind($audit_id)
+                .bind(run.to_string())
+                .bind(detail.to_string())
+                .bind($audit_time)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+                tx.commit().await.map_err(db_error)?;
+                Ok(devices.len() as u64)
+            }
+
             async fn activate_gpus(&self, owner: GpuOwner) -> Result<Vec<String>> {
-                let mut ids:Vec<String>=sqlx::query_scalar("UPDATE gpu_leases SET active=TRUE WHERE run_id=$1 AND worker_id=$2 AND session_id=$3 AND claim_version=$4 AND NOT active RETURNING device_uuid")
-                            .bind(owner.run_id.to_string()).bind(owner.worker_id.to_string()).bind(owner.session_id.to_string()).bind(owner.claim_version)
-                            .fetch_all(self.$pool()).await.map_err(db_error)?;
+                let mut ids: Vec<String> = sqlx::query_scalar(
+                    "UPDATE gpu_leases SET active=TRUE
+                     WHERE run_id=$1 AND worker_id=$2 AND session_id=$3 AND claim_version=$4
+                       AND NOT active RETURNING device_uuid",
+                )
+                .bind(owner.run_id.to_string())
+                .bind(owner.worker_id.to_string())
+                .bind(owner.session_id.to_string())
+                .bind(owner.claim_version)
+                .fetch_all(self.$pool())
+                .await
+                .map_err(db_error)?;
                 ids.sort_unstable();
                 Ok(ids)
             }
             async fn release_gpus(&self, owner: GpuOwner) -> Result<u64> {
-                Ok(sqlx::query("DELETE FROM gpu_leases WHERE run_id=$1 AND worker_id=$2 AND session_id=$3 AND claim_version=$4")
-                            .bind(owner.run_id.to_string()).bind(owner.worker_id.to_string()).bind(owner.session_id.to_string()).bind(owner.claim_version)
-                            .execute(self.$pool()).await.map_err(db_error)?.rows_affected())
+                Ok(sqlx::query(
+                    "DELETE FROM gpu_leases
+                     WHERE run_id=$1 AND worker_id=$2 AND session_id=$3 AND claim_version=$4",
+                )
+                .bind(owner.run_id.to_string())
+                .bind(owner.worker_id.to_string())
+                .bind(owner.session_id.to_string())
+                .bind(owner.claim_version)
+                .execute(self.$pool())
+                .await
+                .map_err(db_error)?
+                .rows_affected())
             }
         }
         impl $storage {
@@ -95,7 +190,7 @@ macro_rules! gpu_repo {
                 devices: Vec<GpuDevice>,
                 now: DateTime<Utc>,
             ) -> Result<bool> {
-                let ids:Vec<_>=devices.iter().map(|d|d.uuid.clone()).collect();
+                let ids: Vec<_> = devices.iter().map(|d| d.uuid.clone()).collect();
                 if ids.len() < request.count as usize {
                     return Ok(false);
                 }
@@ -104,9 +199,8 @@ macro_rules! gpu_repo {
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(db_error)?;
-                let mut selected = rustflow_gpu_scheduler::plan(
-                    &devices, &held.into_iter().collect(), &request,
-                )?.selected;
+                let mut selected =
+                    rustflow_gpu_scheduler::plan(&devices, &held.into_iter().collect(), &request)?.selected;
                 if selected.is_empty() {
                     return Ok(false);
                 }
@@ -123,9 +217,20 @@ macro_rules! gpu_repo {
                     return Ok(false);
                 }
                 for id in selected {
-                    let inserted=sqlx::query("INSERT INTO gpu_leases(device_uuid,run_id,worker_id,session_id,claim_version,reserved_at_us) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(device_uuid) DO NOTHING")
-                                .bind(id).bind(owner.run_id.to_string()).bind(owner.worker_id.to_string()).bind(owner.session_id.to_string()).bind(owner.claim_version).bind(now.timestamp_micros())
-                                .execute(&mut **tx).await.map_err(db_error)?.rows_affected();
+                    let inserted = sqlx::query(
+                        "INSERT INTO gpu_leases(device_uuid,run_id,worker_id,session_id,claim_version,reserved_at_us)
+                         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(device_uuid) DO NOTHING",
+                    )
+                    .bind(id)
+                    .bind(owner.run_id.to_string())
+                    .bind(owner.worker_id.to_string())
+                    .bind(owner.session_id.to_string())
+                    .bind(owner.claim_version)
+                    .bind(now.timestamp_micros())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(db_error)?
+                    .rows_affected();
                     if inserted == 0 {
                         return Ok(false);
                     }
@@ -147,7 +252,10 @@ gpu_repo!(
     "SELECT device_uuid,run_id,worker_id,claim_version,reserved_at_us,active FROM gpu_leases
      WHERE device_uuid = ANY($1) OR worker_id IN (SELECT id::text FROM workers WHERE work_pool_id=$2::text::uuid)
      ORDER BY device_uuid",
-    |ids: &Vec<String>| ids.clone()
+    |ids: &Vec<String>| ids.clone(),
+    |run: FlowRunId| run.into_uuid(),
+    Uuid::now_v7(),
+    rustflow_core::now_utc()
 );
 gpu_repo!(
     crate::SqliteStorage,
@@ -157,5 +265,8 @@ gpu_repo!(
     "SELECT device_uuid,run_id,worker_id,claim_version,reserved_at_us,active FROM gpu_leases
      WHERE device_uuid IN (SELECT value FROM json_each($1)) OR worker_id IN (SELECT id FROM workers WHERE work_pool_id=$2)
      ORDER BY device_uuid",
-    |ids: &Vec<String>| serde_json::json!(ids).to_string()
+    |ids: &Vec<String>| serde_json::json!(ids).to_string(),
+    |run: FlowRunId| run.to_string(),
+    Uuid::now_v7().to_string(),
+    rustflow_core::now_utc().timestamp_micros()
 );
