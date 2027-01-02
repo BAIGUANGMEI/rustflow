@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, History } from 'lucide-react';
+import { validKey } from '../lib/waits';
 import { api } from '../lib/api';
 import { formatIsoWithOffset } from '../lib/format';
 import { useI18n } from '../i18n';
@@ -21,7 +22,7 @@ export function RunDiagnostics({ run, tasks, openLogs }: {
   const errors = tasks.filter(failed);
   const execution = run.parameters?.execution_id;
   const [showAll, setShowAll] = useState(false);
-  const canInspect = typeof execution === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/.test(execution);
+  const canInspect = validKey(execution);
 
   return (
     <>

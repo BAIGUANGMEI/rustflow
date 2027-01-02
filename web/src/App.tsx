@@ -4,13 +4,15 @@ import { ApiError } from './lib/api';
 import { I18nProvider } from './i18n';
 import { WorkbenchProvider, useWorkbench } from './context/WorkbenchContext';
 import { Layout } from './components/Layout';
-import { CommandPalette } from './components/CommandPalette';
-import { AuthModal, MetricsModal, WebhookModal } from './components/GlobalModals';
 import { Deferred } from './components/ui/Deferred';
 import type { RouteId } from './types/api';
 import { ToastStack } from './components/ui/Primitives';
 import { OverviewView } from './views/OverviewView';
 
+const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const AuthModal = lazy(() => import('./components/GlobalModals').then((m) => ({ default: m.AuthModal })));
+const MetricsModal = lazy(() => import('./components/GlobalModals').then((m) => ({ default: m.MetricsModal })));
+const WebhookModal = lazy(() => import('./components/GlobalModals').then((m) => ({ default: m.WebhookModal })));
 const RunDrawer = lazy(() => import('./components/RunDrawer').then((m) => ({ default: m.RunDrawer })));
 const views = {
   overview: OverviewView,
@@ -60,6 +62,25 @@ function ActiveDrawer() {
   );
 }
 
+function ActiveDialogs() {
+  const {
+    commandPaletteOpen, setCommandPaletteOpen,
+    authModalOpen, setAuthModalOpen,
+    metricsModalOpen, setMetricsModalOpen,
+    webhookModalOpen, setWebhookModalOpen,
+  } = useWorkbench();
+  return (
+    <>
+      {commandPaletteOpen && (
+        <Deferred onClose={() => setCommandPaletteOpen(false)}><CommandPalette /></Deferred>
+      )}
+      {authModalOpen && <Deferred onClose={() => setAuthModalOpen(false)}><AuthModal /></Deferred>}
+      {metricsModalOpen && <Deferred onClose={() => setMetricsModalOpen(false)}><MetricsModal /></Deferred>}
+      {webhookModalOpen && <Deferred onClose={() => setWebhookModalOpen(false)}><WebhookModal /></Deferred>}
+    </>
+  );
+}
+
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -69,10 +90,7 @@ export function App() {
             <ActiveView />
           </Layout>
           <ActiveDrawer />
-          <CommandPalette />
-          <AuthModal />
-          <MetricsModal />
-          <WebhookModal />
+          <ActiveDialogs />
           <ToastStack />
         </WorkbenchProvider>
       </I18nProvider>

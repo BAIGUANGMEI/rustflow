@@ -65,7 +65,7 @@ export function ThroughputChart({
 
   return (
     <div ref={containerRef} className="relative">
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-[210px] w-full" role="img" aria-label="Execution throughput">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[210px] w-full" role="img" aria-label={t('ov.throughputTitle')}>
         {Array.from({ length: yTicks + 1 }, (_, i) => {
           const frac = i / yTicks;
           const y = padT + innerH * (1 - frac);
@@ -159,7 +159,7 @@ export function ThroughputChart({
         </div>
         {hovered && (
           <span className="font-mono-code text-[var(--text-secondary)]">
-            {hovered.label}: {hovered.completed} ok · {hovered.failed} err · {hovered.other} other
+            {hovered.label} · {hovered.completed} {t('ov.completed')} · {hovered.failed} {t('ov.failureSeries')} · {hovered.other} {t('ov.activeSeries')}
           </span>
         )}
       </div>
