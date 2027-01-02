@@ -3,7 +3,8 @@
 </h1>
 
 <p align="center">
-  <strong>用 Python 或 Rust 编写工作流，一个可执行文件就能启动调度器、API 和 Web 工作台。</strong>
+  <strong>用 Python 或 Rust 编写工作流，交给 CPU 或 NVIDIA GPU Worker 执行。</strong><br />
+  一个 Rust 可执行文件就能启动调度器、API 和 Web 工作台。
 </p>
 
 <p align="center">
@@ -13,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="#项目优势">项目优势</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#系统架构">系统架构</a> ·
   <a href="#性能对比与基准图表">性能实测</a> ·
@@ -28,6 +30,13 @@
   首次读取模拟超时，重试成功后，两个任务并行统计 120 笔订单的数量和销售额。<br />
   <a href="examples/orders.py">示例代码</a> · <a href="docs/assets/orders-zh.gif">录屏（15 秒）</a> · <a href="https://baiguangmei.github.io/rustflow/zh/demo">在线体验</a>
 </p>
+
+## 项目优势
+
+- **按部署选择算力。** 短任务可以交给 CPU 工作池，密集计算可以合并成批交给 GPU 工作池。即使两个 Worker 上报同一张卡，共用数据库的实例也只会发放一份[整卡租约](docs/gpu.md)。[查看 CPU 与 GPU 实测](#cpu-与-gpu-worker-实测)
+- **中断后复用已有结果。** 用[检查点和持久化步骤](docs/durable-execution.md)保存进度，重试时复用已确认的结果。对于执行结果未知的操作，先核对再用 `rustflow run resume` 恢复。
+- **等待期间释放 Worker 槽位。** 部署的流程设置 `suspend_on_wait=True` 后，可以等待[定时器、外部信号或人工审批](docs/durable-waits.md)，再用同一运行 ID 继续执行。在工作台的「等待中心」或用 `rustflow wait list --kind approval` 查看待办。
+- **按运行结果构建任务图。** 用[动态 DAG](docs/dynamic-dag.md)根据上游结果选择分支、展开并行任务或执行有上限的循环。不同阶段可以导出 [Mermaid 快照](docs/dynamic-dag.md#diagram-snapshots)。
 
 ## 快速开始
 
@@ -105,19 +114,12 @@ print(daily_revenue())
 
 ## 系统架构
 
-**[持久化等待、外部信号与人工审批](docs/durable-waits.md)** · 部署流程可以设置 `suspend_on_wait=True`，等待期间释放 Worker 槽位。在工作台的**等待中心**或运行详情中确认审批、发送 JSON 信号，也可以用 `rustflow wait list --kind approval` 查看待办。等待结束后，Worker 在同一运行 ID 上重新进入流程，复用已确认的步骤。通过[等待监控与健康探针](docs/api.md#probe-behavior)排查阻塞的部署。
-
-**[动态 DAG](docs/dynamic-dag.md)** · 根据上游结果选择分支、执行有上限的循环、动态展开任务并分组汇总。子工作流会记录父任务和根运行，也可以在各阶段间导出 [Mermaid 图](docs/dynamic-dag.md#diagram-snapshots)。
-
-**断点恢复** · [持久化步骤和检查点](docs/durable-execution.md)支持在新的运行中复用已确认的结果。
-先核对结果未知的操作，再用 `rustflow run resume` 恢复。原始运行记录仍可查看。
-
 ![SDK、工作台和 Webhook 共用一个端口。Worker 通过 gRPC 接收任务，服务端把状态写入数据库，通过消息代理分发实时事件。](docs/assets/architecture-zh.svg)
 
 - 用 Cron、固定间隔或 RRULE **安排定时运行**。可以设置并发上限，指定服务恢复后补跑哪些任务。
 - 用 **Webhook 触发工作流**。服务端在同一事务中保存事件、发件箱记录和自动化收件箱记录，提交后才返回 `202`。消息代理中断时，服务端仍能从数据库读取事件并执行规则。[事件投递与恢复](docs/event-recovery.md)
 - 将工作流**分配给 Worker**。Worker 通过 gRPC 接收任务，以本地进程、Docker 容器或 Kubernetes Job 执行。部署多个服务端副本时，使用 PostgreSQL 和共享消息代理。[部署指南](docs/deployment.md) · [Helm 部署](deploy/helm/rustflow/)
-- **调度原生 GPU 作业**。Process 和本机 Docker Worker 支持按型号和显存独占分配设备。使用 `rustflow gpu list` 检查硬件，使用 `rustflow gpu plan` 预览选卡，并在[管理界面](docs/gpu.md)查看租约和等待原因。
+- **调度原生 GPU 作业**。Process 和本机 Docker Worker 支持按型号和显存独占分配设备。用 `rustflow gpu list` 检查硬件，用 `rustflow gpu plan` 预览选卡。Worker 失联时，系统会保留已激活的租约，确认原作业退出后才能[安全回收设备](docs/gpu.md#recover-a-held-device-after-worker-loss)。
 
 同一实例的工作区共享业务数据。需要数据隔离的团队应使用独立实例。
 
@@ -201,7 +203,7 @@ Windows 上的原生基准使用 release 构建，分别连接本地 SQLite 文�
 ## 文档
 
 - [在线文档](https://baiguangmei.github.io/rustflow/zh/) · [Python SDK](https://baiguangmei.github.io/rustflow/zh/guide/sdk-python) · [Rust SDK 与 CLI](https://baiguangmei.github.io/rustflow/zh/guide/sdk-rust-cli) · [API 参考](docs/api.md)
-- [架构设计](docs/architecture.md) · [Docker Compose](docker-compose.yml) · [故障演练与稳定性测试](docs/soak.md)
+- [架构设计](docs/architecture.md) · [Docker Compose](docker-compose.yml) · [健康探针](docs/api.md#probe-behavior) · [故障演练与稳定性测试](docs/soak.md)
 - [变更日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/BAIGUANGMEI/rustflow/issues)
 
 ## 开源协议

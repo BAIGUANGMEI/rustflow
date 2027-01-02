@@ -3,7 +3,8 @@
 </h1>
 
 <p align="center">
-  <strong>Run Python and Rust workflows with a scheduler, API and dashboard in one binary.</strong>
+  <strong>Orchestrate Python and Rust workflows on CPU and NVIDIA GPU workers.</strong><br />
+  One Rust binary serves the scheduler, API and web dashboard.
 </p>
 
 <p align="center">
@@ -13,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="#why-rustflow">Why rustflow</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#performance--benchmarks">Benchmarks</a> ·
@@ -28,6 +30,23 @@
   After a retry, two tasks calculate sales and order counts in parallel for 120 sample orders.<br />
   <a href="examples/orders.py">Source code</a> · <a href="docs/assets/orders-en.gif">Recording (15s)</a> · <a href="https://baiguangmei.github.io/rustflow/demo">Playground</a>
 </p>
+
+## Why rustflow
+
+- **Choose compute per deployment.** Send short jobs to a CPU pool and batch
+  GPU work in another. Even if two workers report the same card, a shared
+  database grants only one [whole-device lease](docs/gpu.md) at a time.
+  [Compare CPU and GPU timings](#cpu-and-gpu-workers).
+- **Keep completed work after a failure.** Save a cursor or record a
+  [durable step](docs/durable-execution.md). A new attempt can reuse confirmed
+  results. Check any uncertain side effects before `rustflow run resume`.
+- **Free a worker while waiting.** With `suspend_on_wait=True`, deployed flows
+  can wait for a [timer, signal or approval](docs/durable-waits.md) and resume
+  under the same run ID. See pending decisions in **Waits** or run
+  `rustflow wait list --kind approval`.
+- **Build the graph as data arrives.** Use upstream results to choose branches,
+  fan out tasks and run bounded loops in a [dynamic DAG](docs/dynamic-dag.md).
+  Export a [Mermaid snapshot](docs/dynamic-dag.md#diagram-snapshots) between stages.
 
 ## Quickstart
 
@@ -115,22 +134,6 @@ To reproduce the recording, save [orders.py](examples/orders.py) and run
 
 ## Architecture
 
-**[Wait for a timer, signal or human decision](docs/durable-waits.md).**
-Deployed flows can release their worker slot with `suspend_on_wait=True`.
-Open **Waits** in the workbench or use `rustflow wait list --kind approval`.
-Inspect a suspended run in place, confirm a decision or send a JSON signal. When
-the wait resolves, a worker re-enters the same run and can reuse confirmed steps.
-[Wait monitoring and probes](docs/api.md#probe-behavior) help identify blocked deployments.
-
-**Build [dynamic DAGs](docs/dynamic-dag.md).** Use upstream results to select
-branches, run bounded loops, expand maps and reduce results. Each child flow
-retains its parent task and root run in the execution history. Export a
-[Mermaid diagram](docs/dynamic-dag.md#diagram-snapshots) between stages.
-
-**Recover interrupted work.** [Durable steps and checkpoints](docs/durable-execution.md)
-let a new attempt reuse confirmed results. Reconcile uncertain operations before
-running `rustflow run resume`. The original run remains available for inspection.
-
 ![The SDKs, web UI and webhooks share one server port. Workers receive work over gRPC. The server persists state in a database and distributes live events through a broker.](docs/assets/architecture-en.svg)
 
 - **Schedule runs** with cron, intervals or recurrence rules. Set concurrency
@@ -141,7 +144,10 @@ running `rustflow run resume`. The original run remains available for inspection
 - **Distribute work** across workers that launch processes, Docker containers
   or Kubernetes Jobs. Use PostgreSQL and a shared broker for
   multiple server replicas. [Deployment guide](docs/deployment.md) · [Helm chart](deploy/helm/rustflow/)
-- **Schedule native GPU runs** on Process and local Docker workers. Inspect devices with `rustflow gpu list`, preview placement with `rustflow gpu plan` and follow exclusive leases in the [GPU workbench](docs/gpu.md).
+- **Schedule native GPU runs** on Process and local Docker workers. Inspect
+  devices with `rustflow gpu list` and preview placement with `rustflow gpu plan`.
+  If a worker disappears, its active lease stays in place until the original
+  job is confirmed stopped. [Inspect and recover a lease](docs/gpu.md#recover-a-held-device-after-worker-loss)
 
 Workspaces share operational data. Use separate instances for teams that require data isolation.
 
@@ -255,7 +261,7 @@ traffic.
 ## Documentation
 
 - [Documentation site](https://baiguangmei.github.io/rustflow/) · [Python SDK](https://baiguangmei.github.io/rustflow/guide/sdk-python) · [Rust SDK and CLI](https://baiguangmei.github.io/rustflow/guide/sdk-rust-cli) · [API reference](docs/api.md)
-- [Architecture](docs/architecture.md) · [Docker Compose](docker-compose.yml) · [Recovery drills and soak tests](docs/soak.md)
+- [Architecture](docs/architecture.md) · [Docker Compose](docker-compose.yml) · [Health probes](docs/api.md#probe-behavior) · [Recovery drills and soak tests](docs/soak.md)
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Report an issue](https://github.com/BAIGUANGMEI/rustflow/issues)
 
 ## License
