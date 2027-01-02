@@ -1135,6 +1135,78 @@ async fn upsert_work_pool(
     }
 }
 
+async fn gpu_diagnostics(
+    storage: &dyn rustflow_storage::StorageBackend,
+    pool_id: WorkPoolId,
+    workers: &[rustflow_core::Worker],
+) -> rustflow_core::Result<serde_json::Value> {
+    use rustflow_core::gpu::{GpuRequest, GpuSnapshot};
+    if workers.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    let pool = storage.work_pools().get_work_pool(pool_id).await?;
+    let request = GpuRequest::from_template(&pool.base_job_template)?;
+    if request.is_none()
+        && workers
+            .iter()
+            .all(|w| w.metadata.get("gpu_inventory").is_none())
+    {
+        return Ok(serde_json::Value::Null);
+    }
+    let now = now_utc();
+    let samples = workers
+        .iter()
+        .map(|w| {
+            w.metadata
+                .get("gpu_inventory")
+                .and_then(|raw| serde_json::from_value::<GpuSnapshot>(raw.clone()).ok())
+        })
+        .collect::<Vec<_>>();
+    let ids = samples
+        .iter()
+        .flatten()
+        .flat_map(|s| s.devices.iter().map(|d| d.uuid.clone()))
+        .collect();
+    let leases = storage.workers().pool_gpu_leases(pool_id, ids).await?;
+    let held = leases.iter().map(|l| l.device_uuid.clone()).collect();
+    let mut reports = serde_json::Map::new();
+    for (worker, sample) in workers.iter().zip(samples) {
+        let devices = sample
+            .as_ref()
+            .map(|s| s.devices.as_slice())
+            .unwrap_or_default();
+        let placement = request
+            .as_ref()
+            .map(|req| rustflow_gpu_scheduler::plan(devices, &held, req))
+            .transpose()?;
+        let reason = if pool.paused {
+            "paused"
+        } else if worker.status != "online" {
+            "offline"
+        } else if sample
+            .as_ref()
+            .is_some_and(|s| (now - s.sampled_at).num_seconds().abs() >= 15)
+        {
+            "stale"
+        } else if devices.is_empty() {
+            "unavailable"
+        } else if request.is_none() {
+            "monitor"
+        } else if worker.metadata["driver"] != pool.pool_type {
+            "driver"
+        } else if placement.as_ref().is_some_and(|p| p.selected.is_empty()) {
+            "waiting"
+        } else {
+            "fits"
+        };
+        reports.insert(
+            worker.id.to_string(),
+            json!({"reason":reason,"placement":placement}),
+        );
+    }
+    Ok(json!({"request":request,"workers":reports,"leases":leases}))
+}
+
 async fn list_workers(State(state): State<HttpState>, Path(id): Path<String>) -> Response {
     let pool_id = match WorkPoolId::from_str(&id) {
         Ok(id) => id,
@@ -1151,7 +1223,26 @@ async fn list_workers(State(state): State<HttpState>, Path(id): Path<String>) ->
         .list_workers_by_pool(pool_id)
         .await
     {
-        Ok(workers) => (StatusCode::OK, Json(json!({ "workers": workers }))).into_response(),
+        Ok(mut workers) => {
+            let reports = match gpu_diagnostics(
+                state.coordinator.storage().as_ref(),
+                pool_id,
+                &workers,
+            )
+            .await
+            {
+                Ok(reports) => reports,
+                Err(err) => return error_response(err),
+            };
+            for worker in &mut workers {
+                worker.session_id = None;
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "workers": workers, "gpu":reports })),
+            )
+                .into_response()
+        }
         Err(err) => error_response(err),
     }
 }

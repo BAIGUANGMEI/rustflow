@@ -1825,7 +1825,8 @@ fn build_paths(
                             "type": "object",
                             "required": ["workers"],
                             "properties": {
-                                "workers": { "type": "array", "items": schema_ref("Worker") }
+                                "workers": { "type": "array", "items": schema_ref("Worker") },
+                                "gpu": {"type":["object","null"],"description":"Optional native GPU requirement, per-worker admission reports and physical device leases."}
                             }
                         }))
                     }),

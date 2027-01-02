@@ -3009,6 +3009,7 @@ dependencies = [
  "ring",
  "rustflow-core",
  "rustflow-events",
+ "rustflow-gpu-scheduler",
  "rustflow-messaging",
  "rustflow-orchestration",
  "rustflow-proto",

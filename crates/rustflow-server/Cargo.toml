@@ -20,6 +20,7 @@ futures-util.workspace = true
 http.workspace = true
 ring.workspace = true
 rustflow-core.workspace = true
+rustflow-gpu-scheduler.workspace = true
 rustflow-events.workspace = true
 rustflow-messaging.workspace = true
 rustflow-orchestration.workspace = true

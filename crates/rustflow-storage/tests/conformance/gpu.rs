@@ -78,6 +78,22 @@ pub(super) async fn leases(backend: Arc<dyn StorageBackend>) {
         run_id: run.id,
         claim_version: run.version,
     };
+    assert_eq!(
+        workers
+            .pool_gpu_leases(pool.id, vec![])
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        workers
+            .pool_gpu_leases(WorkPoolId::new(), vec![devices[0].uuid.clone()])
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     let stale = GpuOwner {
         claim_version: run.version - 1,
         ..owner

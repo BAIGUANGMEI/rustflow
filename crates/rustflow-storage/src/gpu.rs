@@ -32,6 +32,12 @@ pub struct GpuLease {
 #[async_trait]
 pub trait GpuRepo: Send + Sync {
     async fn gpu_leases(&self, worker: WorkerId) -> Result<Vec<GpuLease>>;
+    /// Includes boards held by another pool and leases whose devices are no longer reporting.
+    async fn pool_gpu_leases(
+        &self,
+        pool: rustflow_core::WorkPoolId,
+        devices: Vec<String>,
+    ) -> Result<Vec<GpuLease>>;
     /// One-shot pre-launch gate. A replay returns no devices.
     async fn activate_gpus(&self, owner: GpuOwner) -> Result<Vec<String>>;
     /// Called only after the driver has confirmed exit or non-launch.
@@ -56,9 +62,14 @@ pub(crate) fn available(
 
 // Identical text keys, integer timestamps and parameter order on both backends.
 macro_rules! gpu_repo {
-    ($storage:ty,$db:ty,$pool:ident,$held:literal,$ids:expr) => {
+    ($storage:ty,$db:ty,$pool:ident,$held:literal,$visible:literal,$ids:expr) => {
         #[async_trait]
         impl GpuRepo for $storage {
+            async fn pool_gpu_leases(&self,pool:rustflow_core::WorkPoolId,devices: Vec<String>)->Result<Vec<GpuLease>>{
+                sqlx::query_as($visible)
+                    .bind(($ids)(&devices)).bind(pool.to_string())
+                    .fetch_all(self.$pool()).await.map_err(db_error)
+            }
             async fn gpu_leases(&self, worker: WorkerId) -> Result<Vec<GpuLease>> {
                 sqlx::query_as("SELECT device_uuid,run_id,worker_id,claim_version,reserved_at_us,active FROM gpu_leases WHERE worker_id=$1 ORDER BY device_uuid")
                             .bind(worker.to_string()).fetch_all(self.$pool()).await.map_err(db_error)
@@ -133,6 +144,9 @@ gpu_repo!(
     sqlx::Postgres,
     pool,
     "SELECT device_uuid FROM gpu_leases WHERE device_uuid = ANY($1)",
+    "SELECT device_uuid,run_id,worker_id,claim_version,reserved_at_us,active FROM gpu_leases
+     WHERE device_uuid = ANY($1) OR worker_id IN (SELECT id::text FROM workers WHERE work_pool_id=$2::text::uuid)
+     ORDER BY device_uuid",
     |ids: &Vec<String>| ids.clone()
 );
 gpu_repo!(
@@ -140,5 +154,8 @@ gpu_repo!(
     sqlx::Sqlite,
     write_pool,
     "SELECT device_uuid FROM gpu_leases WHERE device_uuid IN (SELECT value FROM json_each($1))",
+    "SELECT device_uuid,run_id,worker_id,claim_version,reserved_at_us,active FROM gpu_leases
+     WHERE device_uuid IN (SELECT value FROM json_each($1)) OR worker_id IN (SELECT id FROM workers WHERE work_pool_id=$2)
+     ORDER BY device_uuid",
     |ids: &Vec<String>| serde_json::json!(ids).to_string()
 );
