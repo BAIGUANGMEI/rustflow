@@ -19,6 +19,8 @@ pub use delivery::{DeadLetter, ReplayRequest};
 pub use delivery::{DeliveryJob, DeliveryRepo, Lane, QueueDepth};
 pub use delivery::{PendingAction, TransitionOrigin};
 pub mod factory;
+mod gpu;
+pub use gpu::{GpuLease, GpuOwner, GpuRepo};
 mod lease_policy;
 mod migrations;
 mod overview;

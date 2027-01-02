@@ -762,6 +762,23 @@ impl FlowRunRepo for SqliteStorage {
     }
 
     async fn claim_work(&self, claim: WorkClaim, now: DateTime<Utc>) -> Result<Vec<FlowRun>> {
+        self.claim_native_work(claim, now, None).await
+    }
+
+    async fn claim_native_work(
+        &self,
+        claim: WorkClaim,
+        now: DateTime<Utc>,
+        gpu: Option<rustflow_core::gpu::GpuRequest>,
+    ) -> Result<Vec<FlowRun>> {
+        if gpu.is_some()
+            && (claim.worker_id.is_none() || claim.session_id.is_none() || claim.limit != 1)
+        {
+            return Err(RustflowError::InvalidInput(
+                "GPU claims require one run and a registered session".into(),
+            ));
+        }
+        let mut devices = Vec::new();
         let WorkClaim {
             work_pool_id,
             deployment_id,
@@ -787,12 +804,13 @@ impl FlowRunRepo for SqliteStorage {
 
         let (resolved_worker_id, resolved_session_id) = if let Some(wid) = worker_id {
             let wid_str = encode_uuid(wid.into_uuid());
-            let row =
-                sqlx::query("SELECT work_pool_id, status, session_id FROM workers WHERE id = ?1")
-                    .bind(&wid_str)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_err)?;
+            let row = sqlx::query(
+                "SELECT work_pool_id, status, session_id, metadata_json FROM workers WHERE id = ?1",
+            )
+            .bind(&wid_str)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
             match row {
                 Some(r) => {
                     if r.get::<&str, _>("work_pool_id") != pool_id_str {
@@ -808,6 +826,14 @@ impl FlowRunRepo for SqliteStorage {
                             return Err(RustflowError::Conflict(
                                 "worker session superseded".to_string(),
                             ));
+                        }
+                    }
+                    if let Some(request) = gpu {
+                        let metadata: serde_json::Value =
+                            decode_json(r.get("metadata_json"), "workers.metadata_json")?;
+                        devices = crate::gpu::available(&metadata, now)?;
+                        if devices.len() < request.count as usize {
+                            return Ok(Vec::new());
                         }
                     }
                     if status != "online" {
@@ -1082,6 +1108,33 @@ impl FlowRunRepo for SqliteStorage {
             offset += skipped_in_page;
         }
 
+        if let Some(run) = claimed.first() {
+            let raw: String =
+                sqlx::query_scalar("SELECT base_job_template_json FROM work_pools WHERE id = ?1")
+                    .bind(&pool_id_str)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_err)?;
+            let template = decode_json(&raw, "work_pools.base_job_template_json")?;
+            // Guard all legacy pollers and races with concurrent template edits.
+            if rustflow_core::gpu::GpuRequest::from_template(&template)? != gpu {
+                tx.rollback().await.map_err(map_sqlx_err)?;
+                return Ok(Vec::new());
+            }
+            if let (Some(request), Some(worker_id), Some(session_id)) = (gpu, worker_id, session_id)
+            {
+                let owner = crate::GpuOwner {
+                    run_id: run.id,
+                    worker_id,
+                    session_id,
+                    claim_version: run.version,
+                };
+                if !Self::reserve_gpus(&mut tx, owner, request, devices, now).await? {
+                    tx.rollback().await.map_err(map_sqlx_err)?;
+                    return Ok(Vec::new());
+                }
+            }
+        }
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(claimed)
     }

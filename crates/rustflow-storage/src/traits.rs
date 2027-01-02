@@ -515,6 +515,22 @@ pub trait FlowRunRepo: Send + Sync {
         .await
     }
 
+    /// Dispatch from a native worker with the exact pool requirement. Other
+    /// backends fail closed instead of handing an unbound job to a CPU worker.
+    async fn claim_native_work(
+        &self,
+        claim: WorkClaim,
+        now: DateTime<Utc>,
+        gpu: Option<rustflow_core::gpu::GpuRequest>,
+    ) -> Result<Vec<FlowRun>> {
+        if gpu.is_some() {
+            return Err(rustflow_core::RustflowError::Config(
+                "backend does not support GPU reservations".into(),
+            ));
+        }
+        self.claim_work(claim, now).await
+    }
+
     /// Counts active (`pending`, `running`, or `cancelling`) flow runs assigned to `worker_id`.
     async fn count_active_runs_for_worker(&self, worker_id: WorkerId) -> Result<u32>;
 
@@ -703,7 +719,7 @@ pub(crate) fn gpu_sample(
 
 /// Worker registration and heartbeat tracking.
 #[async_trait]
-pub trait WorkerRepo: Send + Sync {
+pub trait WorkerRepo: Send + Sync + crate::GpuRepo {
     /// Registers or refreshes a worker keyed by `(work_pool_id, name)`.
     async fn register_worker(&self, cmd: RegisterWorker, now: DateTime<Utc>) -> Result<Worker>;
 

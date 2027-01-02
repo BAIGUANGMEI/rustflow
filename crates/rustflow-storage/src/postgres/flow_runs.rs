@@ -776,6 +776,23 @@ impl FlowRunRepo for PostgresStorage {
     }
 
     async fn claim_work(&self, claim: WorkClaim, now: DateTime<Utc>) -> Result<Vec<FlowRun>> {
+        self.claim_native_work(claim, now, None).await
+    }
+
+    async fn claim_native_work(
+        &self,
+        claim: WorkClaim,
+        now: DateTime<Utc>,
+        gpu: Option<rustflow_core::gpu::GpuRequest>,
+    ) -> Result<Vec<FlowRun>> {
+        if gpu.is_some()
+            && (claim.worker_id.is_none() || claim.session_id.is_none() || claim.limit != 1)
+        {
+            return Err(RustflowError::InvalidInput(
+                "GPU claims require one run and a registered session".into(),
+            ));
+        }
+        let mut devices = Vec::new();
         let WorkClaim {
             work_pool_id,
             deployment_id,
@@ -802,7 +819,7 @@ impl FlowRunRepo for PostgresStorage {
         let (resolved_worker_id, resolved_session_id) = if let Some(wid) = worker_id {
             let wid_uuid = wid.into_uuid();
             let row = sqlx::query(
-                "SELECT work_pool_id, status, session_id FROM workers WHERE id = $1 FOR NO KEY UPDATE",
+                "SELECT work_pool_id, status, session_id, metadata FROM workers WHERE id = $1 FOR NO KEY UPDATE",
             )
             .bind(wid_uuid)
             .fetch_optional(&mut *tx)
@@ -823,6 +840,13 @@ impl FlowRunRepo for PostgresStorage {
                         return Err(RustflowError::Conflict(
                             "worker session superseded".to_string(),
                         ));
+                    }
+                    if let Some(request) = gpu {
+                        let metadata: serde_json::Value = r.get("metadata");
+                        devices = crate::gpu::available(&metadata, now)?;
+                        if devices.len() < request.count as usize {
+                            return Ok(Vec::new());
+                        }
                     }
                     if status != "online" {
                         tx.commit().await.map_err(map_pg_err)?;
@@ -1106,6 +1130,34 @@ impl FlowRunRepo for PostgresStorage {
             }
         }
 
+        if let Some(run) = claimed.first() {
+            let raw: serde_json::Value = sqlx::query_scalar(
+                "SELECT base_job_template FROM work_pools WHERE id = $1 FOR SHARE",
+            )
+            .bind(pool_uuid)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_pg_err)?;
+            let template = raw;
+            // Guard all legacy pollers and races with concurrent template edits.
+            if rustflow_core::gpu::GpuRequest::from_template(&template)? != gpu {
+                tx.rollback().await.map_err(map_pg_err)?;
+                return Ok(Vec::new());
+            }
+            if let (Some(request), Some(worker_id), Some(session_id)) = (gpu, worker_id, session_id)
+            {
+                let owner = crate::GpuOwner {
+                    run_id: run.id,
+                    worker_id,
+                    session_id,
+                    claim_version: run.version,
+                };
+                if !Self::reserve_gpus(&mut tx, owner, request, devices, now).await? {
+                    tx.rollback().await.map_err(map_pg_err)?;
+                    return Ok(Vec::new());
+                }
+            }
+        }
         tx.commit().await.map_err(map_pg_err)?;
         Ok(claimed)
     }

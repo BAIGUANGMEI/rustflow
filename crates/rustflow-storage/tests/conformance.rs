@@ -31,6 +31,8 @@ use uuid::Uuid;
 
 #[path = "conformance/claim_contention.rs"]
 mod claim_contention;
+#[path = "conformance/gpu.rs"]
+mod gpu;
 
 #[path = "conformance/checkpoints.rs"]
 mod checkpoints;
@@ -62,6 +64,7 @@ async fn run_full_conformance_suite(backend: Arc<dyn StorageBackend>) {
     conformance_artifacts_dag_logs_blocks_governance(backend.clone()).await;
     conformance_resilience_recovery_queries(backend.clone()).await;
     conformance_gpu_heartbeat(backend.clone()).await;
+    gpu::leases(backend.clone()).await;
     conformance_worker_capacity_across_streams(backend.clone()).await;
     conformance_deployment_claim(backend.clone()).await;
     conformance_deployment_collisions(backend.clone()).await;
