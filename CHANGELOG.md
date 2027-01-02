@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.12.4] - 2027-01-02
+
+### Native GPU execution
+- GPU workers activate leases once, recheck the selected boards and bind Process and Docker jobs by UUID. Unknown exits keep their leases. Includes opt-in hardware tests for both drivers.
+
 ## [0.12.3] - 2027-01-02
 
 ### Memory-aware GPU placement
