@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.11.3] — 2027-01-02
+
+### Failure diagnosis and recovery
+- Inspect failed tasks and request their logs directly. On demand, browse checkpoint step names, revisions and timestamps. Eligible failed or crashed deployments can request a separate recovery run after confirmation, subject to the existing server checks.
+
 ## [0.11.2] — 2027-01-02
 
 ### Search run history

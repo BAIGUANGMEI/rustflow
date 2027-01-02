@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-core"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "chrono",
  "figment",
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-proto"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "chrono",
  "prost",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-sdk-core"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "futures-util",
  "rustflow-core",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "rustflow-sdk-python"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "chrono",
  "pyo3",
