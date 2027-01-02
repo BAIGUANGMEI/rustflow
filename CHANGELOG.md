@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.11.6] - 2027-01-02
+
+### Mobile run history and keyboard navigation
+- Run history adapts to phone widths with labeled fields and larger touch targets. Dialogs keep keyboard focus and return it to the trigger. Charts support keyboard inspection and reduced motion. The palette and global dialogs load on demand. A reproducible browser smoke test covers filters, task logs and recovery against the embedded console.
+
 ## [0.11.5] - 2027-01-02
 
 ### Worker and operations views
