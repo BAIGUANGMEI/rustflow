@@ -3,6 +3,24 @@
 See [Endurance and recovery verification](soak.md) for the separate timed
 Webhook-to-Worker workload and failure drills.
 
+## v0.12.6 CPU and GPU Process workers
+
+One deployment used a Ryzen 9 9950X with 16 BLAS threads. The other reserved
+one RTX 5080. Each run started a fresh Python process on Windows with a local
+PostgreSQL 17.12 container. With one FP32 matrix multiplication per run, the
+CPU finished sooner in all 30 pairs. With 8 or 32 calls, the GPU finished
+sooner in all 30 pairs at each batch size.
+
+![Observed flow completion and synchronized matrix loop timings in milliseconds](assets/workers-0126.svg)
+
+At 32 calls the ratio of CPU to GPU medians was **7.16** for the multiplication
+loop and **2.71** from submission to confirmed completion. The latter includes
+Python startup, library setup, data transfers, hashing and polling. The no-op
+control still launches a process and the GPU worker still reserves a board.
+This serial, single-host experiment does not measure concurrent scheduling capacity.
+
+[Method and reproduction](../benchmarks/workers/README.md) · [Raw records including warmups](performance/0.12.6-workers/runs.json) · [P50 and P95 table](../README.md#cpu-and-gpu-workers)
+
 ## v0.8.6 dynamic DAGs
 
 These checks ran on Windows x86-64 with an AMD Ryzen 9 9950X (32 logical

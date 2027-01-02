@@ -147,7 +147,47 @@ Workspaces share operational data. Use separate instances for teams that require
 
 ## Performance & Benchmarks
 
-### Order processing on five workflow services
+### CPU and GPU workers
+
+**One matrix multiplication finished sooner on the CPU. Batches of 8 and 32
+finished sooner on the GPU.** With 32 calls in one flow, median time from
+submission to confirmed completion fell **63%**, from **1,812.8 ms** on a
+Ryzen 9 9950X to **669.9 ms** on a GeForce RTX 5080.
+
+![CPU and GPU Process workers on rustflow v0.12.6. Median end-to-end time for one multiplication was 474.9 ms on CPU and 621.2 ms on GPU. At eight calls it was 765.5 and 623.7 ms.](docs/assets/workers-0126.svg)
+
+The **v0.12.6** CLI and Python SDK ran the same flow on two Process pools on
+one Windows host with PostgreSQL 17. Each run started a fresh Python process.
+The flow used MKL (16 threads) or cuBLAS to multiply the same 3,072 × 3,072 FP32
+matrices. Rustflow reserved the GPU, bound the process to its UUID and released
+it after exit. All 240 measured runs passed, with no GPU leases left behind.
+
+<details>
+<summary>Worker timings in milliseconds, including the no-op control</summary>
+
+Each combination has 30 measured runs after two warmups. The end-to-end timer
+includes startup, data transfers and observing completion. The loop timer
+includes the first library call and GPU synchronization. The no-op control
+exercises dispatch and process startup without calling either math library.
+
+<!-- workers:v0.12.6 -->
+
+| Calls per flow | CPU total P50 / P95 | GPU total P50 / P95 | CPU loop P50 | GPU loop P50 |
+| --- | ---: | ---: | ---: | ---: |
+| No-op | 197.4 / 230.2 | 229.9 / 254.8 | — | — |
+| 1 | 474.9 / 575.7 | 621.2 / 677.6 | 48.6 | 145.6 |
+| 8 | 765.5 / 798.1 | 623.7 / 652.2 | 347.8 | 156.4 |
+| 32 | 1,812.8 / 1,905.7 | 669.9 / 779.7 | 1,384.0 | 193.4 |
+
+The client submitted one flow at a time. These timings describe this workload
+and hardware. They include the cost of the application and its libraries, so
+they cannot isolate scheduler overhead or predict cluster throughput.
+
+</details>
+
+[Reproduce the worker benchmark](benchmarks/workers/README.md) · [Raw timings and output digests](docs/performance/0.12.6-workers/runs.json) · [GPU setup](docs/gpu.md)
+
+### Order processing on five workflow services (rustflow v0.6.6)
 
 Each service ran **1,008 workflows** on one Linux Docker host with a fresh
 PostgreSQL 17 database. Each workflow processed 1,000 synthetic orders in five
