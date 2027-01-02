@@ -26,6 +26,19 @@ cargo test --workspace
 cargo test --workspace --all-features
 ```
 
+### Workbench browser smoke test
+
+Build the embedded console with `npm --prefix web run build`, then run
+`cargo build --locked -p rustflow-cli`. With Python 3.11+, pytest and Playwright
+installed, run `python scripts/smoke_workbench.py` using Playwright Chromium,
+or add `--channel msedge` to use Edge. Set `RUSTFLOW_CLI_BIN` for a custom target
+directory and use `--screenshots target/workbench` for optional UI captures.
+
+The script starts a temporary loopback server and seeds its SQLite database
+with 120 runs. It checks keyboard navigation, cross-page search, task logs,
+checkpoint recovery and the Chinese phone layout. The recovery attempt stays
+scheduled because the test starts no workers.
+
 ### Live Infrastructure Tests
 
 ```bash
