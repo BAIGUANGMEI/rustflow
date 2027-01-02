@@ -74,6 +74,7 @@ Use a dedicated test host with one eligible board and the Python SDK installed. 
 cargo build --locked -p rustflow-cli
 python scripts/test_gpu.py target/debug/rustflow --drill
 python scripts/test_gpu.py target/debug/rustflow --drill --postgres
+python scripts/test_gpu.py target/debug/rustflow --drill --docker
 ```
 
 Observed on Windows with one NVIDIA GeForce RTX 5080 (16,303 MiB reported, WDDM driver 621.47).
@@ -85,5 +86,6 @@ Observed on Windows with one NVIDIA GeForce RTX 5080 (16,303 MiB reported, WDDM 
 | Two workers reporting the same UUID | One active lease. The second run stayed scheduled during the hold and completed after cancellation. An exit code of 23 also released the board. |
 | Worker terminated while its child survived | The lease persisted through re-registration and child exit. A stale release failed. A version-matched operator release allowed queued work to run. |
 | Local Docker driver test | An NVIDIA DeviceRequest bound the expected UUID. CUDA returned the same 128 values and checksum. |
+| Docker and Process pools sharing one board | A Docker worker returned the CUDA checksum while a Process job waited in another pool. Cancelling the container let that job run. Both pool views cleared the lease. |
 
-The Docker check exercises the driver directly. The full contention and recovery drills use Process workers. These are functional checks on one board. They do not measure throughput, validate multi-host or physical multi-GPU execution, or enforce a hard memory quota.
+The optional `--docker` check requires an NVIDIA-enabled local Docker engine with `python:3.12-slim` already pulled. It runs through the server and both workers. The worker-loss drill uses Process workers. These are functional checks on one board. They do not measure throughput, validate multi-host or physical multi-GPU execution, or enforce a hard memory quota.

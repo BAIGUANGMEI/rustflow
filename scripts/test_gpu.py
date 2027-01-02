@@ -1,5 +1,6 @@
 """Opt-in native GPU smoke test. Uses a disposable local server and a real CUDA kernel."""
 import argparse
+import base64
 import ctypes as c
 from contextlib import ExitStack
 import json
@@ -129,7 +130,7 @@ def gone(pid):
         kernel.CloseHandle(c.c_void_p(handle))
 
 
-def smoke(binary, drill=False, postgres=False):
+def smoke(binary, drill=False, postgres=False, docker=False):
     binary = Path(binary).resolve(strict=True)
     inventory = json.loads(subprocess.check_output([binary, "gpu", "list"]))["devices"]
     assert inventory
@@ -210,6 +211,40 @@ def smoke(binary, drill=False, postgres=False):
         if not drill:
             return
         assert len(inventory) == 1, "the contention drill requires a single full device"
+        if docker:
+            # Reuse the kernel-only check in the container without a host mount or SDK.
+            # Encoding keeps the Python source out of the template language.
+            source = base64.b64encode(Path(__file__).read_bytes()).decode("ascii")
+            command = f"import base64, time; exec(base64.b64decode('{source}')); time.sleep(45)"
+            container = {"image": "python:3.12-slim", "gpu": {"count": 1, "min_free_mib": 128},
+                         "command": ["python", "-u", "-c", command, "--kernel-only"],
+                         "env": {"CUDA_VISIBLE_DEVICES": "invalid"}}
+            other = api("work-pools", {"name": "containers", "pool_type": "docker",
+                                       "base_job_template": container})["work_pool"]
+            other_dep = api("deployments", {"name": "container", "flow_id": flow["id"],
+                                            "work_pool_id": other["id"], "paused": False})["deployment"]
+            other_roster = "work-pools/" + other["id"] + "/workers"
+            start("worker", "start", "--api-url", host, "--pool", "containers",
+                  "--gpu", "--name", "local-docker", "--driver", "docker")
+            eventually(lambda: api(other_roster)["workers"][0]["metadata"]["gpu_inventory"]["devices"])
+            held = api("deployments/" + other_dep["id"] + "/run", {"parameters": {}})["flow_run"]["id"]
+            try:
+                eventually(lambda: '"25280"' in json.dumps(api("flow-runs/" + held + "/logs")), 20)
+                lease, = api(other_roster)["gpu"]["leases"]
+                assert lease["active"] and lease["run_id"] == held and lease["device_uuid"] == inventory[0]["uuid"]
+                queued = submit("normal")
+                time.sleep(2)
+                assert state(queued) == "scheduled" and leases() == [lease]
+            finally:
+                if state(held) in ("pending", "running"):
+                    api("flow-runs/" + held + "/cancel", {"reason": "end cross-pool GPU test"})
+                    eventually(lambda: all(item["run_id"] != held for item in leases()))
+            done(held, "cancelled")
+            done(queued)
+            pid_of(queued)
+            eventually(lambda: not leases() and not api(other_roster)["gpu"]["leases"])
+            print("Docker CUDA checksum, cross-pool exclusion and Process handoff passed", flush=True)
+
         agents["peer"] = agent("peer")
         eventually(lambda: len(api(roster)["workers"]) == 2 and
                    all(w["metadata"].get("gpu_inventory") for w in api(roster)["workers"]))
@@ -274,15 +309,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?")
     parser.add_argument("--drill", action="store_true", help="single GPU contention and worker loss")
+    parser.add_argument("--docker", action="store_true", help="also test cross-pool Docker contention with --drill")
     parser.add_argument("--postgres", action="store_true", help="use a disposable PostgreSQL 17 container")
     parser.add_argument("--workload", action="store_true")
     parser.add_argument("--kernel-only", action="store_true")
     options = parser.parse_args()
+    if options.docker and not options.drill:
+        parser.error("--docker requires --drill")
     if options.kernel_only:
         print(compute())
     elif options.workload:
         workload()
     elif options.binary:
-        smoke(options.binary, options.drill, options.postgres)
+        smoke(options.binary, options.drill, options.postgres, options.docker)
     else:
         parser.error("specify a rustflow binary")
