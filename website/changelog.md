@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.12.2] — 2027-01-02
+
+### Exclusive GPU reservations
+- Add whole-device pool requirements and transactional SQLite and PostgreSQL leases. Duplicate agents cannot allocate the same UUID. Unlaunched claims release on invalidation while active devices stay reserved until confirmed exit. Native launch support follows separately.
+
 ## [0.12.1] — 2027-01-02
 
 ### GPU worker telemetry

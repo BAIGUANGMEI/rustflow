@@ -33,16 +33,16 @@
 
 ### 启动服务
 
-从 [v0.12.1 发布页](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.12.1) 下载对应平台的命令行工具压缩包和 Python wheel。压缩包内置 Web 工作台和 SQLite，安装 wheel 需要 Python 3.11 或更新版本。
+从 [v0.12.2 发布页](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.12.2) 下载对应平台的命令行工具压缩包和 Python wheel。压缩包内置 Web 工作台和 SQLite，安装 wheel 需要 Python 3.11 或更新版本。
 
 <details>
 <summary>Linux、macOS 和 Windows 下载链接及 SHA-256 校验文件</summary>
 
 | 平台 | 命令行工具及工作台 | Python SDK |
 | --- | --- | --- |
-| Linux x86_64 | [tar.gz](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-v0.12.1-x86_64-unknown-linux-gnu.tar.gz) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-v0.12.1-x86_64-unknown-linux-gnu.tar.gz.sha256) | [wheel](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-0.12.1-cp311-abi3-manylinux_2_28_x86_64.whl) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-0.12.1-cp311-abi3-manylinux_2_28_x86_64.whl.sha256) |
-| macOS arm64 | [tar.gz](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-v0.12.1-aarch64-apple-darwin.tar.gz) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-v0.12.1-aarch64-apple-darwin.tar.gz.sha256) | [wheel](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-0.12.1-cp311-abi3-macosx_11_0_arm64.whl) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-0.12.1-cp311-abi3-macosx_11_0_arm64.whl.sha256) |
-| Windows x64 | [ZIP](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-v0.12.1-x86_64-pc-windows-msvc.zip) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-v0.12.1-x86_64-pc-windows-msvc.zip.sha256) | [wheel](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-0.12.1-cp311-abi3-win_amd64.whl) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.1/rustflow-0.12.1-cp311-abi3-win_amd64.whl.sha256) |
+| Linux x86_64 | [tar.gz](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-v0.12.2-x86_64-unknown-linux-gnu.tar.gz) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-v0.12.2-x86_64-unknown-linux-gnu.tar.gz.sha256) | [wheel](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-0.12.2-cp311-abi3-manylinux_2_28_x86_64.whl) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-0.12.2-cp311-abi3-manylinux_2_28_x86_64.whl.sha256) |
+| macOS arm64 | [tar.gz](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-v0.12.2-aarch64-apple-darwin.tar.gz) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-v0.12.2-aarch64-apple-darwin.tar.gz.sha256) | [wheel](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-0.12.2-cp311-abi3-macosx_11_0_arm64.whl) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-0.12.2-cp311-abi3-macosx_11_0_arm64.whl.sha256) |
+| Windows x64 | [ZIP](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-v0.12.2-x86_64-pc-windows-msvc.zip) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-v0.12.2-x86_64-pc-windows-msvc.zip.sha256) | [wheel](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-0.12.2-cp311-abi3-win_amd64.whl) · [SHA256](https://github.com/BAIGUANGMEI/rustflow/releases/download/v0.12.2/rustflow-0.12.2-cp311-abi3-win_amd64.whl.sha256) |
 
 [安装指南](https://baiguangmei.github.io/rustflow/zh/guide/quickstart)提供校验文件、配置 PATH 和从源码构建的命令。
 
@@ -63,7 +63,7 @@ Windows PowerShell 用户运行 `.\rustflow.exe server start`。打开[本地工
 ```sh
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install ./rustflow-0.12.1-cp311-abi3-*.whl
+python -m pip install ./rustflow-0.12.2-cp311-abi3-*.whl
 ```
 
 <details>
@@ -72,7 +72,7 @@ python -m pip install ./rustflow-0.12.1-cp311-abi3-*.whl
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install .\rustflow-0.12.1-cp311-abi3-win_amd64.whl
+python -m pip install .\rustflow-0.12.2-cp311-abi3-win_amd64.whl
 ```
 
 </details>

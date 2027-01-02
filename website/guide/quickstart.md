@@ -2,12 +2,12 @@
 
 ## 1. Install rustflow
 
-Choose your platform to download and verify v0.12.1 from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.12.1). The binary includes SQLite and the dashboard. You can skip installing Rust.
+Choose your platform to download and verify v0.12.2 from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.12.2). The binary includes SQLite and the dashboard. You can skip installing Rust.
 
 ::: code-group
 
 ```bash [Linux x64]
-VERSION=v0.12.1
+VERSION=v0.12.2
 TARGET=x86_64-unknown-linux-gnu
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -17,7 +17,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 ```
 
 ```bash [macOS arm64]
-VERSION=v0.12.1
+VERSION=v0.12.2
 TARGET=aarch64-apple-darwin
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz"
 curl -fsSLO "https://github.com/BAIGUANGMEI/rustflow/releases/download/${VERSION}/rustflow-${VERSION}-${TARGET}.tar.gz.sha256"
@@ -27,7 +27,7 @@ sudo install -m 0755 rustflow /usr/local/bin/rustflow
 ```
 
 ```powershell [Windows x64]
-$Version = "v0.12.1"
+$Version = "v0.12.2"
 $Zip = "rustflow-$Version-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip" -OutFile $Zip
 Invoke-WebRequest "https://github.com/BAIGUANGMEI/rustflow/releases/download/$Version/$Zip.sha256" -OutFile "$Zip.sha256"
@@ -75,19 +75,19 @@ cargo run -p rustflow-cli -- server start --config rustflow.toml
 
 ## 2. Run a Python workflow
 
-Use Python 3.11 or later. Download the `.whl` file for your platform from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.12.1). Run these commands from the download directory.
+Use Python 3.11 or later. Download the `.whl` file for your platform from [GitHub Releases](https://github.com/BAIGUANGMEI/rustflow/releases/tag/v0.12.2). Run these commands from the download directory.
 
 ::: code-group
 
 ```bash [Linux / macOS]
 python -m venv .venv
 source .venv/bin/activate
-pip install ./rustflow-0.12.1-cp311-abi3-*.whl
+pip install ./rustflow-0.12.2-cp311-abi3-*.whl
 ```
 
 ```powershell [Windows]
 python -m venv .venv
-$Wheel = Get-Item .\rustflow-0.12.1-cp311-abi3-win_amd64.whl
+$Wheel = Get-Item .\rustflow-0.12.2-cp311-abi3-win_amd64.whl
 .\.venv\Scripts\python.exe -m pip install $Wheel.FullName
 .\.venv\Scripts\Activate.ps1
 ```
