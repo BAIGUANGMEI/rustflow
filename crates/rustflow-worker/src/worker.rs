@@ -365,7 +365,11 @@ impl RustflowWorker {
 
             let request = auth_req(
                 v1::StreamWorkRequest {
-                    native_gpu_driver: String::new(),
+                    native_gpu_driver: if gpu {
+                        self.driver.driver_type().into()
+                    } else {
+                        String::new()
+                    },
                     worker_id: worker_id.clone(),
                     work_pool_id: work_pool_id.clone(),
                     max_concurrent: u32::try_from(self.config.max_concurrent.max(1))
@@ -453,6 +457,7 @@ impl RustflowWorker {
                                     job_workspace,
                                     job_headers,
                                     assignment,
+                                    gpu,
                                     job_cancel,
                                 )
                                 .await;
@@ -572,6 +577,7 @@ async fn execute_assignment(
     workspace: Option<String>,
     headers: RequestHeaders,
     assignment: v1::WorkAssignment,
+    gpu_enabled: bool,
     cancel: CancellationToken,
 ) {
     let Some(flow_run) = assignment.flow_run else {
@@ -675,6 +681,22 @@ async fn execute_assignment(
         return;
     }
 
+    let native = rendered.gpu.is_some();
+    if let Some(binding) = rendered.gpu.as_mut() {
+        let result = if gpu_enabled {
+            reporter.activate(binding).await
+        } else {
+            Err(RustflowError::Config(
+                "GPU assignment requires --gpu".into(),
+            ))
+        };
+        if let Err(err) = result {
+            reporter
+                .report("process_failed", err.to_string(), Some(flow_run.version))
+                .await;
+            return;
+        }
+    }
     let signal_flag = cancelled_by_signal.clone();
     let signal_cancel = cancel.clone();
     let signal_stop = CancellationToken::new();
@@ -761,6 +783,14 @@ async fn execute_assignment(
     let exec_result = driver
         .execute_with_logs(rendered, cancel, Some(log_tx))
         .await;
+    if native {
+        match &exec_result {
+            Ok(_) | Err(RustflowError::InvalidInput(_)) => reporter.release().await,
+            Err(e) => {
+                tracing::error!(%flow_run_id,error=%e,"GPU exit uncertain; retaining lease for reconciliation")
+            }
+        }
+    }
     signal_stop.cancel();
     signal_handle.abort();
     let _ = signal_handle.await;
@@ -860,6 +890,62 @@ struct AssignmentReporter<'a> {
 }
 
 impl AssignmentReporter<'_> {
+    fn claim_request(&self) -> Request<v1::GpuClaimRequest> {
+        auth_req(
+            v1::GpuClaimRequest {
+                worker_id: self.worker_id.clone(),
+                session_id: self.session_id.clone(),
+                flow_run_id: self.flow_run_id.to_string(),
+                claim_version: self.claim_version,
+            },
+            self.headers,
+        )
+    }
+
+    async fn activate(&mut self, binding: &mut crate::driver::GpuBinding) -> Result<()> {
+        let req = self.claim_request();
+        // Activation is not retryable: a lost reply is an uncertain outcome.
+        let ids = rpc_with_timeout(self.client.activate_gpus(req))
+            .await
+            .map_err(|err| RustflowError::Internal(format!("GPU activation not confirmed: {err}")))?
+            .into_inner()
+            .device_uuids;
+        let verified = async {
+            let mut local = crate::gpu_agent::sample().await?;
+            local.retain(|d| ids.contains(&d.uuid));
+            let plan = rustflow_gpu_scheduler::plan(
+                &local,
+                &std::collections::HashSet::new(),
+                &binding.request,
+            )?;
+            if ids.len() != binding.request.count as usize || plan.selected.len() != ids.len() {
+                return Err(RustflowError::InvalidInput(
+                    "allocated GPUs no longer satisfy request".into(),
+                ));
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(err) = verified {
+            self.release().await;
+            return Err(err);
+        }
+        binding.ids = ids;
+        Ok(())
+    }
+
+    async fn release(&self) {
+        let result = retry_idempotent_rpc(|| {
+            let mut client = self.client.clone();
+            let req = self.claim_request();
+            async move { client.release_gpus(req).await }
+        })
+        .await;
+        if let Err(err) = result {
+            tracing::error!(run=%self.flow_run_id,error=%err,"GPU release unconfirmed; check retained lease");
+        }
+    }
+
     async fn report(
         &mut self,
         event_kind: &str,

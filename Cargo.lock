@@ -3078,6 +3078,7 @@ dependencies = [
  "minijinja",
  "rustflow-core",
  "rustflow-gpu",
+ "rustflow-gpu-scheduler",
  "rustflow-proto",
  "rustix",
  "serde",

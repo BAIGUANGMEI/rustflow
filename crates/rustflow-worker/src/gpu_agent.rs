@@ -8,10 +8,10 @@ pub(super) async fn sample() -> Result<Vec<GpuDevice>> {
     // A wedged driver call must not spawn unbounded blocking threads on each tick.
     static PROBE: std::sync::LazyLock<Arc<Semaphore>> =
         std::sync::LazyLock::new(|| Arc::new(Semaphore::new(1)));
-    let permit = PROBE
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| RustflowError::Internal("GPU probe already active".into()))?;
+    let permit = tokio::time::timeout(Duration::from_secs(1), PROBE.clone().acquire_owned())
+        .await
+        .map_err(|_| RustflowError::Internal("GPU probe already active".into()))?
+        .map_err(|_| RustflowError::Internal("GPU probe stopped".into()))?;
     tokio::time::timeout(
         Duration::from_secs(2),
         tokio::task::spawn_blocking(move || {

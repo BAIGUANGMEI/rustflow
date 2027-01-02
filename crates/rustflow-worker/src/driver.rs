@@ -122,7 +122,6 @@ pub trait InfraDriver: Send + Sync + Debug {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[test]
     fn template_cannot_choose_its_own_devices() {
         let mut job=crate::render_job_template(r#"{"command":["test"],"env":{"cuda_visible_devices":"all","NVIDIA_VISIBLE_DEVICES":"all"},"gpu":{"count":1}}"#, &rustflow_proto::v1::FlowRunMessage::default(),"http://localhost").unwrap();

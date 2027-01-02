@@ -24,6 +24,7 @@ kube = { workspace = true, optional = true }
 minijinja.workspace = true
 rustflow-core.workspace = true
 rustflow-gpu.workspace = true
+rustflow-gpu-scheduler.workspace = true
 rustflow-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
