@@ -90,7 +90,16 @@ pub fn render_job_template_with_context(
         })?,
         None => json!([]),
     };
-    let raw_template: JobTemplate = serde_json::from_str(template_json).map_err(|err| {
+    let raw: Value = serde_json::from_str(template_json).map_err(|err| {
+        RustflowError::InvalidInput(format!("invalid base_job_template JSON: {err}"))
+    })?;
+    let gpu = rustflow_core::gpu::GpuRequest::from_template(&raw)?.map(|request| {
+        crate::driver::GpuBinding {
+            request,
+            ids: Vec::new(),
+        }
+    });
+    let raw_template: JobTemplate = serde_json::from_value(raw).map_err(|err| {
         RustflowError::InvalidInput(format!("invalid base_job_template JSON: {err}"))
     })?;
 
@@ -235,6 +244,7 @@ pub fn render_job_template_with_context(
     }
 
     Ok(RenderedJob {
+        gpu,
         command,
         working_dir,
         env,

@@ -74,7 +74,7 @@ fn is_allowed_baseline_env(name: &std::ffi::OsStr) -> bool {
     })
 }
 
-async fn kill_process_tree(child: &mut tokio::process::Child) {
+async fn kill_process_tree(child: &mut tokio::process::Child) -> Result<()> {
     if let Some(pid) = child.id() {
         #[cfg(unix)]
         {
@@ -102,7 +102,11 @@ async fn kill_process_tree(child: &mut tokio::process::Child) {
         }
     }
     let _ = child.kill().await;
-    let _ = child.wait().await;
+    child
+        .wait()
+        .await
+        .map_err(|err| RustflowError::Internal(format!("cannot confirm process exit: {err}")))?;
+    Ok(())
 }
 
 // Tokio backs anonymous Windows stdout/stderr with blocking reads. Dropping
@@ -161,6 +165,8 @@ impl InfraDriver for ProcessDriver {
                 success: false,
             });
         }
+        let mut job = job;
+        job.apply_gpu_binding()?;
         let Some((program, args)) = job.command.split_first() else {
             return Err(RustflowError::InvalidInput(
                 "cannot execute job with empty command".to_string(),
@@ -194,7 +200,7 @@ impl InfraDriver for ProcessDriver {
         #[cfg(not(windows))]
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|err| {
-            RustflowError::Internal(format!("failed to spawn process `{program}`: {err}"))
+            RustflowError::InvalidInput(format!("failed to spawn process `{program}`: {err}"))
         })?;
 
         drop(cmd); // Close our copies of the Windows write handles.
@@ -208,7 +214,7 @@ impl InfraDriver for ProcessDriver {
         let wait = async {
             tokio::select! {
                 () = cancel.cancelled() => {
-                    kill_process_tree(&mut child).await;
+                    kill_process_tree(&mut child).await?;
                     Ok(None)
                 }
                 res = child.wait() => res.map(Some).map_err(|err| {
@@ -249,6 +255,7 @@ mod tests {
 
     fn job(command: Vec<String>) -> RenderedJob {
         RenderedJob {
+            gpu: None,
             command,
             working_dir: None,
             env: HashMap::new(),
@@ -518,6 +525,7 @@ mod tests {
         let report = ProcessDriver
             .execute_with_logs(
                 RenderedJob {
+                    gpu: None,
                     command,
                     working_dir: None,
                     env: child_env,
@@ -572,6 +580,7 @@ mod tests {
         let report = ProcessDriver
             .execute_with_logs(
                 RenderedJob {
+                    gpu: None,
                     command,
                     working_dir: None,
                     env: HashMap::new(),

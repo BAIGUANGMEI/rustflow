@@ -81,6 +81,11 @@ pub fn build_job_manifest(
     config: &KubernetesDriverConfig,
     job_name: &str,
 ) -> Result<Job> {
+    if job.gpu.is_some() {
+        return Err(RustflowError::InvalidInput(
+            "native GPU binding is not supported for Kubernetes".into(),
+        ));
+    }
     let image = job
         .image
         .clone()
@@ -443,6 +448,7 @@ mod tests {
 
     fn sample_job() -> RenderedJob {
         RenderedJob {
+            gpu: None,
             command: vec!["python".to_string(), "flow.py".to_string()],
             working_dir: Some(PathBuf::from("/app")),
             env: HashMap::from([

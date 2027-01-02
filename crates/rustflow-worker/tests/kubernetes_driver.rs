@@ -58,6 +58,7 @@ fn driver(api: Router) -> KubernetesDriver {
 
 fn job() -> RenderedJob {
     RenderedJob {
+        gpu: None,
         command: vec!["test".into()],
         working_dir: None,
         env: HashMap::new(),

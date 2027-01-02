@@ -6,7 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bollard::Docker;
 use bollard::container::{AttachContainerResults, LogOutput};
-use bollard::models::{ContainerCreateBody, HostConfig};
+use bollard::models::{ContainerCreateBody, DeviceRequest, HostConfig};
 use bollard::query_parameters::{
     AttachContainerOptions, CreateContainerOptions, LogsOptions, RemoveContainerOptions,
     StartContainerOptions, WaitContainerOptions,
@@ -59,14 +59,16 @@ impl DockerDriver {
         }
     }
 
-    async fn remove_container_best_effort(&self, container_id: &str) {
+    async fn remove_container_best_effort(&self, container_id: &str) -> bool {
         let opts = RemoveContainerOptions {
             force: true,
             ..Default::default()
         };
         if let Err(err) = self.docker.remove_container(container_id, Some(opts)).await {
             tracing::warn!(%container_id, error = %err, "failed to remove docker job container");
+            return false;
         }
+        true
     }
 
     // Read raw stdout/stderr before the logging driver can transcode them.
@@ -153,6 +155,9 @@ impl InfraDriver for DockerDriver {
                 success: false,
             });
         }
+        let mut job = job;
+        let gpu = job.apply_gpu_binding()?;
+        let native = gpu.is_some();
         let image = job
             .image
             .or_else(|| self.default_image.clone())
@@ -179,6 +184,14 @@ impl InfraDriver for DockerDriver {
             // before explicit force removal.
             host_config: Some(HostConfig {
                 auto_remove: Some(false),
+                device_requests: gpu.map(|ids| {
+                    vec![DeviceRequest {
+                        driver: Some("nvidia".into()),
+                        device_ids: Some(ids),
+                        capabilities: Some(vec![vec!["gpu".into()]]),
+                        ..Default::default()
+                    }]
+                }),
                 network_mode: job.network_mode,
                 ..Default::default()
             }),
@@ -195,7 +208,7 @@ impl InfraDriver for DockerDriver {
             .create_container(Some(create_opts), body)
             .await
             .map_err(|err| {
-                RustflowError::Internal(format!("docker create_container failed: {err}"))
+                RustflowError::InvalidInput(format!("docker create_container failed: {err}"))
             })?;
         let container_id = created.id;
 
@@ -222,13 +235,20 @@ impl InfraDriver for DockerDriver {
         let attached = match start {
             Some(Ok(attached)) => attached,
             Some(Err(err)) => {
-                self.remove_container_best_effort(&container_id).await;
-                return Err(RustflowError::Internal(format!(
-                    "docker start_container failed: {err}"
-                )));
+                let removed = self.remove_container_best_effort(&container_id).await;
+                let detail = format!("docker start_container failed: {err}");
+                return Err(if removed && native {
+                    RustflowError::InvalidInput(detail)
+                } else {
+                    RustflowError::Internal(detail)
+                });
             }
             None => {
-                self.remove_container_best_effort(&container_id).await;
+                if !self.remove_container_best_effort(&container_id).await && native {
+                    return Err(RustflowError::Internal(
+                        "GPU container startup cancellation unconfirmed".into(),
+                    ));
+                }
                 return Ok(ExecutionReport {
                     exit_code: None,
                     stdout_tail: String::new(),
@@ -253,7 +273,20 @@ impl InfraDriver for DockerDriver {
         };
         let stdout_tail = stdout.finish();
         let mut stderr_tail = stderr.finish();
-        self.remove_container_best_effort(&container_id).await;
+        let removed = self.remove_container_best_effort(&container_id).await;
+        if native
+            && !removed
+            && !matches!(
+                &outcome,
+                Some(Some(
+                    Ok(_) | Err(bollard::errors::Error::DockerContainerWaitError { .. })
+                ))
+            )
+        {
+            return Err(RustflowError::Internal(
+                "GPU container exit unconfirmed".into(),
+            ));
+        }
         let Some(exit_code_result) = outcome else {
             return Ok(ExecutionReport {
                 exit_code: None,

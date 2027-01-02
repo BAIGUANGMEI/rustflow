@@ -16,6 +16,7 @@ async fn docker_driver_runs_container_captures_logs_and_cleans_up() {
     env.insert("TEST_VAR".to_string(), "m3".to_string());
 
     let ok_job = RenderedJob {
+        gpu: None,
         command: vec![
             "python".to_string(),
             "-c".to_string(),
@@ -48,6 +49,7 @@ async fn docker_driver_runs_container_captures_logs_and_cleans_up() {
     );
 
     let fail_job = RenderedJob {
+        gpu: None,
         command: vec![
             "python".to_string(),
             "-c".to_string(),
@@ -76,6 +78,7 @@ async fn docker_streams_large_records_without_losing_fragment_boundaries() {
     use rustflow_worker::LogStream;
     let driver = DockerDriver::connect_local(None).unwrap();
     let job = RenderedJob {
+        gpu: None,
         command: vec![
             "python".into(),
             "-c".into(),
@@ -132,6 +135,7 @@ async fn docker_cancel_closes_the_follow_stream_and_removes_the_running_containe
     let daemon = bollard::Docker::connect_with_local_defaults().unwrap();
     let driver = DockerDriver::new(daemon.clone(), None);
     let job = RenderedJob {
+        gpu: None,
         command: vec![
             "python".into(),
             "-c".into(),
@@ -247,6 +251,7 @@ async fn exercise_startup(mode: Startup) {
     }));
     let driver = DockerDriver::new(docker, Some("test".into()));
     let job = RenderedJob {
+        gpu: None,
         command: vec!["test".into()],
         working_dir: None,
         env: HashMap::new(),
