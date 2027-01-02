@@ -17,6 +17,7 @@ import {
 import { api } from '../lib/api';
 import { lookupQueries } from '../lib/lookupQueries';
 import { usePoolSummaries } from '../lib/workPools';
+import { useRunSearch } from '../lib/runSearch';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { NAV_ITEMS } from './Layout';
@@ -59,9 +60,10 @@ export function CommandPalette() {
     enabled: commandPaletteOpen,
     staleTime: 15_000,
   });
+  const runQuery = useRunSearch(query);
   const runsQ = useQuery({
-    queryKey: ['flow-runs', 'palette'],
-    queryFn: () => api.listFlowRuns({ limit: 25, offset: 0 }),
+    queryKey: ['flow-runs', 'palette', runQuery],
+    queryFn: () => api.listFlowRuns({ limit: 25, offset: 0, q: runQuery }),
     enabled: commandPaletteOpen,
     staleTime: 10_000,
   });
@@ -212,7 +214,7 @@ export function CommandPalette() {
           navigate('runs');
           openRunDrawer(r.id);
         },
-        keywords: `${r.name} ${r.id} ${r.state_type}`,
+        keywords: `${r.name} ${r.id} ${r.state_type} ${runQuery}`,
       });
     }
 
@@ -255,6 +257,7 @@ export function CommandPalette() {
     openRunDrawer,
     poolsQ.data,
     runsQ.data,
+    runQuery,
     setAuthModalOpen,
     setCommandPaletteOpen,
     setMetricsModalOpen,
@@ -319,6 +322,7 @@ export function CommandPalette() {
             ref={inputRef}
             type="text"
             value={query}
+            maxLength={256}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
             placeholder={t('cmd.placeholder')}

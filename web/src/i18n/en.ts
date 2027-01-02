@@ -335,7 +335,7 @@ export const en = {
   'runs.empty': 'No flow runs match the current filters.',
   'runs.filters': 'Filters',
   'runs.page': 'Page',
-  'runs.searchPlaceholder': 'Filter this page by name or ID',
+  'runs.searchPlaceholder': 'Search all runs by name or ID',
   'runs.bulkCancelTitle': 'Cancel Selected Flow Runs',
   'runs.bulkCancelDesc': 'Non-terminal runs selected below will be cancelled with this reason.',
   'runs.bulkResult': 'Cancellation summary',

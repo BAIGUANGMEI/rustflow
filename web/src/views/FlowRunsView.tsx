@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, ChevronLeft, ChevronRight, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { api, getConnectionSignal, shouldPausePoll } from '../lib/api';
 import { lookupQueries } from '../lib/lookupQueries';
@@ -13,6 +13,7 @@ import {
   TERMINAL_STATES,
   type RunPhase,
 } from '../lib/format';
+import { readRunSearch, runSearchSuffix, useRunSearch } from '../lib/runSearch';
 import { usePoolSummaries } from '../lib/workPools';
 import { useI18n } from '../i18n';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -79,6 +80,8 @@ export function FlowRunsView() {
   const { t, lang } = useI18n();
   const queryClient = useQueryClient();
   const {
+    route,
+    drawerRunId,
     refreshMs,
     authModalOpen,
     openRunDrawer,
@@ -89,21 +92,25 @@ export function FlowRunsView() {
     resolvedTimeZone,
   } = useWorkbench();
 
-  const [phaseFilter, setPhaseFilter] = useState<'all' | RunPhase>('all');
-  const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
-  const [stateType, setStateType] = useState<StateType | ''>('');
-  const [flowId, setFlowId] = useState('');
-  const [deploymentId, setDeploymentId] = useState('');
-  const [workPoolId, setWorkPoolId] = useState('');
-  const [workQueueId, setWorkQueueId] = useState('');
-  const [search, setSearch] = useState('');
-  const [scope, setScope] = useState<{ created_from?: string; created_before?: string }>({});
+  const [initial] = useState(() => runsPreset ?? readRunSearch(window.location.hash));
+  const [phaseFilter, setPhaseFilter] = useState<'all' | RunPhase>(initial.phase ?? 'all');
+  const [viewMode, setViewMode] = useState<'grouped' | 'flat'>(initial.view ?? 'grouped');
+  const [stateType, setStateType] = useState<StateType | ''>(initial.state_type ?? '');
+  const [flowId, setFlowId] = useState(initial.flow_id ?? '');
+  const [deploymentId, setDeploymentId] = useState(initial.deployment_id ?? '');
+  const [workPoolId, setWorkPoolId] = useState(initial.work_pool_id ?? '');
+  const [workQueueId, setWorkQueueId] = useState(initial.work_queue_id ?? '');
+  const [search, setSearch] = useState(initial.q ?? '');
+  const q = useRunSearch(search);
+  const [scope, setScope] = useState<{ created_from?: string; created_before?: string }>({
+    created_from: initial.created_from, created_before: initial.created_before,
+  });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filterCount = [
     phaseFilter !== 'all', stateType, flowId, deploymentId, workPoolId, workQueueId,
   ].filter(Boolean).length;
-  const [limit, setLimit] = useState(50);
-  const [offset, setOffset] = useState(0);
+  const [limit, setLimit] = useState(initial.limit ?? 50);
+  const [offset, setOffset] = useState(initial.offset ?? 0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkReason, setBulkReason] = useState('bulk cancelled via Web UI');
@@ -113,15 +120,16 @@ export function FlowRunsView() {
   useEffect(() => {
     if (!runsPreset) return;
     setScope({ created_from: runsPreset.created_from, created_before: runsPreset.created_before });
-    if (runsPreset.state_type !== undefined) {
-      setStateType(runsPreset.state_type);
-      setPhaseFilter('all');
-    }
-    if (runsPreset.flow_id !== undefined) setFlowId(runsPreset.flow_id);
-    if (runsPreset.deployment_id !== undefined) setDeploymentId(runsPreset.deployment_id);
-    if (runsPreset.work_pool_id !== undefined) setWorkPoolId(runsPreset.work_pool_id);
-    if (runsPreset.work_queue_id !== undefined) setWorkQueueId(runsPreset.work_queue_id);
-    setOffset(0);
+    setStateType(runsPreset.state_type ?? '');
+    setPhaseFilter(runsPreset.phase ?? 'all');
+    setViewMode(runsPreset.view ?? 'grouped');
+    setFlowId(runsPreset.flow_id ?? '');
+    setDeploymentId(runsPreset.deployment_id ?? '');
+    setWorkPoolId(runsPreset.work_pool_id ?? '');
+    setWorkQueueId(runsPreset.work_queue_id ?? '');
+    setSearch(runsPreset.q ?? '');
+    setLimit(runsPreset.limit ?? 50);
+    setOffset(runsPreset.offset ?? 0);
     clearRunsPreset();
   }, [clearRunsPreset, runsPreset]);
 
@@ -138,36 +146,30 @@ export function FlowRunsView() {
     staleTime: 15_000,
   });
 
+  const params = {
+    ...scope, q: q || undefined,
+    state_type: stateType || undefined,
+    phase: phaseFilter !== 'all' && !stateType ? phaseFilter : undefined,
+    flow_id: flowId || undefined,
+    deployment_id: deploymentId || undefined,
+    work_pool_id: workPoolId || undefined,
+    work_queue_id: workQueueId || undefined,
+    limit, offset,
+  };
+  const suffix = runSearchSuffix({ ...params, view: viewMode });
+  const searching = q !== search.trim();
+  useEffect(() => {
+    if (route !== 'runs' || runsPreset || searching || drawerRunId) return;
+    const hash = `#runs${suffix}`;
+    if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
+  }, [route, drawerRunId, runsPreset, searching, suffix]);
+
   const runsQ = useQuery({
-    queryKey: [
-      'flow-runs',
-      {
-        ...scope,
-        stateType,
-        phase: phaseFilter !== 'all' && !stateType ? phaseFilter : '',
-        flowId,
-        deploymentId,
-        workPoolId,
-        workQueueId,
-        limit,
-        offset,
-      },
-    ],
-    queryFn: () =>
-      api.listFlowRuns({
-        ...scope,
-        state_type: stateType || undefined,
-        phase: phaseFilter !== 'all' && !stateType ? phaseFilter : undefined,
-        flow_id: flowId || undefined,
-        deployment_id: deploymentId || undefined,
-        work_pool_id: workPoolId || undefined,
-        work_queue_id: workQueueId || undefined,
-        limit,
-        offset,
-      }),
+    queryKey: ['flow-runs', params],
+    enabled: !searching && !runsPreset,
+    queryFn: () => api.listFlowRuns(params),
     refetchInterval: (query) =>
       shouldPausePoll(authModalOpen, query.state.error) ? false : refreshMs || false,
-    placeholderData: keepPreviousData,
   });
 
   const flowMap = useMemo(
@@ -184,15 +186,7 @@ export function FlowRunsView() {
   );
 
   const rawRuns = runsQ.data?.flow_runs ?? [];
-  const searchFilteredRuns = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return rawRuns;
-    return rawRuns.filter((r) => {
-      const fName = flowMap.get(r.flow_id) ?? '';
-      const dName = r.deployment_id ? (depMap.get(r.deployment_id) ?? '') : '';
-      return `${r.name} ${r.id} ${fName} ${dName}`.toLowerCase().includes(q);
-    });
-  }, [depMap, flowMap, rawRuns, search]);
+  const searchFilteredRuns = searching ? [] : rawRuns;
 
   const groupedByPhase = useMemo(() => {
     const buckets: Record<RunPhase, FlowRun[]> = { active: [], upcoming: [], past: [] };
@@ -224,7 +218,7 @@ export function FlowRunsView() {
 
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [phaseFilter, stateType, flowId, deploymentId, workPoolId, workQueueId, search, offset, limit]);
+  }, [phaseFilter, stateType, flowId, deploymentId, workPoolId, workQueueId, search, offset, limit, scope]);
 
   const runs = useMemo(() => {
     if (phaseFilter === 'all') return searchFilteredRuns;
@@ -379,7 +373,9 @@ export function FlowRunsView() {
             type="search"
             className="rf-input"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            maxLength={256}
+            aria-busy={searching || runsQ.isFetching}
+            onChange={(e) => { setSearch(e.target.value); setOffset(0); }}
             aria-label={t('runs.searchPlaceholder')}
             placeholder={t('runs.searchPlaceholder')}
           />
@@ -639,7 +635,7 @@ export function FlowRunsView() {
               {runs.length === 0 ? (
                 <tr>
                   <td colSpan={8}>
-                    <EmptyState message={t('runs.empty')} />
+                    <EmptyState message={t(searching || runsQ.isPending ? 'label.loading' : 'runs.empty')} />
                   </td>
                 </tr>
               ) : useGroupedSections ? (
@@ -698,7 +694,7 @@ export function FlowRunsView() {
             <button
               type="button"
               className="rf-btn rf-btn-ghost rf-btn-xs"
-              disabled={rawRuns.length < limit}
+              disabled={searching || rawRuns.length < limit}
               onClick={() => setOffset((o) => o + limit)}
             >
               <span>{t('btn.next')}</span>

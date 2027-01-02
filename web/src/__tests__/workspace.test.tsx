@@ -133,7 +133,7 @@ it('drops the previous workspace run selection and preset from state and URL', a
   renderWorkspace();
   await screen.findByText('workspace alpha');
   fireEvent.click(screen.getByText('Inspect run'));
-  expect(window.location.hash).toBe('#runs/previous-run');
+  expect(window.location.hash).toBe('#runs/previous-run?flow_id=previous-flow');
   fireEvent.click(screen.getByText('Switch workspace'));
   await screen.findByText('workspace beta');
   expect(screen.queryByText('previous-run')).not.toBeInTheDocument();

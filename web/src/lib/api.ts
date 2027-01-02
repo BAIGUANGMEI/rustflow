@@ -291,6 +291,7 @@ export const api = {
     if (params.deployment_id) qs.set('deployment_id', params.deployment_id);
     if (params.work_pool_id) qs.set('work_pool_id', params.work_pool_id);
     if (params.work_queue_id) qs.set('work_queue_id', params.work_queue_id);
+    if (params.q?.trim()) qs.set('q', params.q.trim());
     if (params.created_from) qs.set('created_from', params.created_from);
     if (params.created_before) qs.set('created_before', params.created_before);
     if (params.root_flow_run_id) qs.set('root_flow_run_id', params.root_flow_run_id);

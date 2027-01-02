@@ -18,7 +18,9 @@ import {
   saveStoredTimeZone,
   setActiveTimeZone,
 } from '../lib/timezone';
-import type { AuthConfig, EventRecord, RouteId, StateType } from '../types/api';
+import type { AuthConfig, EventRecord, RouteId } from '../types/api';
+import { readRunSearch, runSearchSuffix, type RunsNavPreset } from '../lib/runSearch';
+export type { RunsNavPreset } from '../lib/runSearch';
 
 export type Theme = 'dark' | 'light';
 export type SseStatus = 'connecting' | 'live' | 'reconnecting' | 'paused' | 'error';
@@ -27,16 +29,6 @@ export interface ToastItem {
   id: number;
   message: string;
   kind: 'ok' | 'bad' | 'warn' | 'info';
-}
-
-export interface RunsNavPreset {
-  created_from?: string;
-  created_before?: string;
-  state_type?: StateType | '';
-  flow_id?: string;
-  deployment_id?: string;
-  work_pool_id?: string;
-  work_queue_id?: string;
 }
 
 const VALID_ROUTES = new Set<RouteId>([
@@ -56,7 +48,7 @@ const VALID_ROUTES = new Set<RouteId>([
 ]);
 
 function parseHashRoute(): { route: RouteId; runId: string | null } {
-  const raw = (window.location.hash || '').replace(/^#/, '').trim();
+  const raw = window.location.hash.split('?')[0].replace(/^#/, '').trim();
   if (!raw) return { route: 'overview', runId: null };
   if (raw.startsWith('runs/')) {
     const id = raw.slice(5).trim();
@@ -239,7 +231,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setRunsPreset(null);
       setSelectedPoolName(undefined);
       // Preserve a deep link when initially signing in to its workspace.
-      if (drawerRunIdRef.current && (auth.workspace !== next.workspace || auth.mode !== 'none')) {
+      if ((drawerRunIdRef.current || route === 'runs') && (auth.workspace !== next.workspace || auth.mode !== 'none')) {
         setDrawerRunId(null);
         window.history.replaceState(null, '', `#${route}`);
       }
@@ -263,34 +255,32 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     (nextRoute: RouteId, opts?: NavigationOptions) => {
       setRoute(nextRoute);
       setSelectedPoolName(nextRoute === 'pools' ? opts?.poolName : undefined);
-      if (opts?.runsPreset) {
-        setRunsPreset(opts.runsPreset);
-      }
-      if (opts?.runId !== undefined) {
-        setDrawerRunId(opts.runId);
-      }
-      const nextHash = opts?.runId ? `#runs/${opts.runId}` : `#${nextRoute}`;
-      if (window.location.hash !== nextHash) {
-        window.history.replaceState(null, '', nextHash);
-      }
+      setRunsPreset(nextRoute === 'runs' ? opts?.runsPreset ?? {} : null);
+      setDrawerRunId(opts?.runId ?? null);
+      const suffix = nextRoute === 'runs' ? runSearchSuffix(opts?.runsPreset ?? {}) : '';
+      const nextHash = (opts?.runId ? `#runs/${opts.runId}` : `#${nextRoute}`) + suffix;
+      if (window.location.hash !== nextHash) window.history.pushState(null, '', nextHash);
     },
     []
   );
 
   const openRunDrawer = useCallback((runId: string) => {
     setDrawerRunId(runId);
-    const nextHash = `#runs/${runId}`;
-    if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
-    }
+    const hash = window.location.hash;
+    const suffix = hash.startsWith('#runs') && hash.includes('?') ? hash.slice(hash.indexOf('?')) : '';
+    const nextHash = `#runs/${runId}${suffix}`;
+    if (hash === nextHash) return;
+    if (hash.startsWith('#runs/')) window.history.replaceState(window.history.state, '', nextHash);
+    else window.history.pushState({ runOrigin: hash || '#overview' }, '', nextHash);
   }, []);
 
   const closeRunDrawer = useCallback(() => {
     setDrawerRunId(null);
-    const nextHash = `#${route}`;
-    if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
-    }
+    const hash = window.location.hash;
+    const suffix = route === 'runs' && hash.includes('?') ? hash.slice(hash.indexOf('?')) : '';
+    const nextHash = `#${route}${suffix}`;
+    if (window.history.state?.runOrigin === nextHash) window.history.back();
+    else if (hash !== nextHash) window.history.replaceState(null, '', nextHash);
   }, [route]);
 
   const clearRunsPreset = useCallback(() => setRunsPreset(null), []);
@@ -308,6 +298,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     const onHash = () => {
       const parsed = parseHashRoute();
       setRoute(parsed.route);
+      setRunsPreset(parsed.route === 'runs' ? readRunSearch(window.location.hash) : null);
       setSelectedPoolName(undefined);
       setDrawerRunId(parsed.runId);
     };

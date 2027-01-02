@@ -344,7 +344,7 @@ export const zh: Record<TranslationKey, string> = {
   'runs.empty': '没有匹配当前筛选条件的运行记录。',
   'runs.filters': '筛选',
   'runs.page': '第',
-  'runs.searchPlaceholder': '本页名称或 ID',
+  'runs.searchPlaceholder': '全量搜索名称或执行 ID',
   'runs.bulkCancelTitle': '批量取消运行实例',
   'runs.bulkCancelDesc': '所选中的未终态运行将以以下原因发起取消。',
   'runs.bulkResult': '取消结果汇总',

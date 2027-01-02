@@ -116,6 +116,29 @@ describe('WebUI interactive components', () => {
     }
   });
 
+  it('restores a shared history link and searches across pages without sending the previous offset', async () => {
+    window.history.replaceState(null, '', '#runs?q=before&state_type=failed&limit=25&offset=50&view=flat');
+    const fetchSpy = mockJsonFetch({ '/flow-runs?': { flow_runs: [] } });
+    try {
+      withProviders(<FlowRunsView />);
+      const query = screen.getByRole('searchbox');
+      expect(query).toHaveValue('before');
+      const listRequests = () => fetchSpy.mock.calls
+        .filter(([url]) => String(url).includes('/flow-runs?'))
+        .map(([url]) => new URL(String(url), location.origin).searchParams);
+      await waitFor(() => expect(listRequests().at(-1)?.get('offset')).toBe('50'));
+      fireEvent.change(query, { target: { value: '流/%_42' } });
+      await waitFor(() => expect(listRequests().at(-1)?.get('q')).toBe('流/%_42'));
+      expect(listRequests().at(-1)?.get('offset')).toBe('0');
+      expect(listRequests().at(-1)?.get('state_type')).toBe('failed');
+      expect(decodeURIComponent(location.hash)).toContain('q=流/%_42');
+      expect(location.hash).not.toContain('offset=');
+    } finally {
+      fetchSpy.mockRestore();
+      window.history.replaceState(null, '', '#overview');
+    }
+  });
+
   it('OverviewView uses global totals without requesting every worker, job template or rule', async () => {
     const fetchSpy = mockJsonFetch({
       '/api/v1/overview': {
@@ -512,7 +535,7 @@ describe('WebUI interactive components', () => {
       expect(calls.some((u) => u.includes('deployment_id=d-1'))).toBe(true);
     });
 
-    fireEvent.click(screen.getByLabelText('Select run active-etl'));
+    fireEvent.click(await screen.findByLabelText('Select run active-etl'));
     fireEvent.click(screen.getByRole('button', { name: /Cancel Selected/i }));
     fireEvent.click(screen.getByRole('button', { name: /Cancel Selected \(1\)/i }));
 
@@ -1381,14 +1404,14 @@ describe('WebUI interactive components', () => {
 
     // Filter to Upcoming only
     fireEvent.click(screen.getByRole('button', { name: /Upcoming \(1\)/i }));
-    expect(screen.getByText('scheduled-report')).toBeInTheDocument();
+    expect(await screen.findByText('scheduled-report')).toBeInTheDocument();
     expect(screen.queryByText('running-etl')).not.toBeInTheDocument();
     expect(screen.queryByText('finished-sync')).not.toBeInTheDocument();
     expect(container.querySelectorAll('tr[data-phase-section]')).toHaveLength(0);
 
     // Filter to Past only (inactive tab omits misleading count while server-filtered)
     fireEvent.click(screen.getByRole('button', { name: 'Past' }));
-    expect(screen.getByText('finished-sync')).toBeInTheDocument();
+    expect(await screen.findByText('finished-sync')).toBeInTheDocument();
     expect(screen.queryByText('running-etl')).not.toBeInTheDocument();
     expect(screen.queryByText('scheduled-report')).not.toBeInTheDocument();
 

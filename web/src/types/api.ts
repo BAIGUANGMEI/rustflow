@@ -399,6 +399,7 @@ export interface RunActivity {
 }
 
 export interface FlowRunsQueryParams {
+  q?: string;
   created_from?: string;
   created_before?: string;
   flow_id?: string;
