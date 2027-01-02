@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.12.6] — 2027-01-02
+
+### GPU lease recovery and hardware validation
+- Inspect retained leases with `rustflow db reconcile-gpu`. After verifying process exit, operators can reclaim a specific abandoned claim with a recorded reason. Single-board RTX 5080 drills cover CUDA execution, contention, cancellation, failed jobs and worker loss on SQLite and PostgreSQL 17.
+
 ## [0.12.5] — 2027-01-02
 
 ### GPU workbench
