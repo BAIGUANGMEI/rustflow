@@ -1,23 +1,17 @@
-import type { FlowRun, StateType } from '../../types/api';
+import type { StateType } from '../../types/api';
 import { stateMeta } from '../../lib/format';
 import { useI18n } from '../../i18n';
 
 export function StateDonut({
-  runs,
+  counts,
   onSelectState,
 }: {
-  runs: FlowRun[];
+  counts: Record<string, number>;
   onSelectState?: (state: StateType) => void;
 }) {
   const { t, lang } = useI18n();
-  const counts: Record<string, number> = {};
-  for (const r of runs) {
-    counts[r.state_type] = (counts[r.state_type] || 0) + 1;
-  }
   const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-  const total = runs.length;
-  const completed = counts.completed || 0;
-  const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+  const total = entries.reduce((sum, [, count]) => sum + count, 0);
 
   const size = 132;
   const cx = size / 2;
@@ -30,7 +24,7 @@ export function StateDonut({
 
   return (
     <div className="flex w-full flex-wrap items-center justify-center gap-3">
-      <svg viewBox={`0 0 ${size} ${size}`} className="size-28 shrink-0" role="img" aria-label="State distribution">
+      <svg viewBox={`0 0 ${size} ${size}`} className="size-28 shrink-0" role="img" aria-label={t('ov.distTitle')}>
         {total === 0 ? (
           <circle
             cx={cx}
@@ -69,13 +63,13 @@ export function StateDonut({
           y={cy - 4}
           textAnchor="middle"
           fill="var(--text)"
-          fontSize={22}
+          fontSize={total >= 1000000 ? 14 : 20}
           fontWeight={700}
         >
-          {total > 0 ? `${pct}%` : '—'}
+          {total || '—'}
         </text>
         <text x={cx} y={cy + 14} textAnchor="middle" fill="var(--text-muted)" fontSize={10}>
-          {completed}/{total} {t('label.total')}
+          {t('label.total')}
         </text>
       </svg>
 

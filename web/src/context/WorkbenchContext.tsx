@@ -30,6 +30,8 @@ export interface ToastItem {
 }
 
 export interface RunsNavPreset {
+  created_from?: string;
+  created_before?: string;
   state_type?: StateType | '';
   flow_id?: string;
   deployment_id?: string;

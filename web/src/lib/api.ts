@@ -17,6 +17,7 @@ import type {
   FlowRun,
   FlowRunDetailResponse,
   FlowRunsQueryParams,
+  RunActivity,
   LogEntry,
   MisfirePolicy,
   Overview,
@@ -282,12 +283,16 @@ export const api = {
     apiRequest<{ flow: Flow }>('/api/v1/flows', { method: 'POST', body: payload }),
 
   // Flow Runs
+  runActivity: (window: string) =>
+    apiRequest<RunActivity>(`/api/v1/flow-runs/activity?window=${encodeURIComponent(window)}`),
   listFlowRuns: (params: FlowRunsQueryParams = {}) => {
     const qs = new URLSearchParams();
     if (params.flow_id) qs.set('flow_id', params.flow_id);
     if (params.deployment_id) qs.set('deployment_id', params.deployment_id);
     if (params.work_pool_id) qs.set('work_pool_id', params.work_pool_id);
     if (params.work_queue_id) qs.set('work_queue_id', params.work_queue_id);
+    if (params.created_from) qs.set('created_from', params.created_from);
+    if (params.created_before) qs.set('created_before', params.created_before);
     if (params.root_flow_run_id) qs.set('root_flow_run_id', params.root_flow_run_id);
     if (params.state_type) qs.set('state_type', params.state_type);
     if (params.state_types && params.state_types.length > 0) {

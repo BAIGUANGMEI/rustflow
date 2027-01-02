@@ -85,6 +85,37 @@ function mockJsonFetch(routes: Record<string, unknown>) {
 }
 
 describe('WebUI interactive components', () => {
+  it('links state totals outside the recent page to the exact creation window', async () => {
+    const created_from = '2026-01-01T00:00:00Z';
+    const created_before = '2026-01-02T00:00:00Z';
+    const fetchSpy = mockJsonFetch({
+      '/flow-runs/activity?window=24h': {
+        created_from, created_before, bucket_us: 7_200_000_000,
+        buckets: [{ failed: 3, running: 1 }, { completed: 117, cancelled: 2 }],
+      },
+      '/flow-runs?': { flow_runs: [] },
+    });
+    function Explorer() {
+      return useWorkbench().route === 'runs' ? <FlowRunsView /> : <OverviewView />;
+    }
+    try {
+      window.history.replaceState(null, '', '#overview');
+      withProviders(<Explorer />);
+      expect(await screen.findByText('97.5% success')).toBeInTheDocument();
+      expect(screen.getAllByText('123').length).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole('button', { name: /Failed.*3/ }));
+      expect(await screen.findByText('Clear time range')).toBeInTheDocument();
+      await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => {
+        const query = new URL(String(url), location.origin).searchParams;
+        return query.get('state_type') === 'failed' && query.get('created_from') === created_from
+          && query.get('created_before') === created_before;
+      })).toBe(true));
+    } finally {
+      window.history.replaceState(null, '', '#overview');
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('OverviewView uses global totals without requesting every worker, job template or rule', async () => {
     const fetchSpy = mockJsonFetch({
       '/api/v1/overview': {

@@ -6,6 +6,7 @@ import { lookupQueries } from '../lib/lookupQueries';
 import {
   classifyRunPhase,
   formatDurationMs,
+  formatIsoWithOffset,
   RUN_FILTER_STATES,
   runDurationMs,
   stateMeta,
@@ -85,6 +86,7 @@ export function FlowRunsView() {
     clearRunsPreset,
     toast,
     timeZoneOffset,
+    resolvedTimeZone,
   } = useWorkbench();
 
   const [phaseFilter, setPhaseFilter] = useState<'all' | RunPhase>('all');
@@ -95,6 +97,7 @@ export function FlowRunsView() {
   const [workPoolId, setWorkPoolId] = useState('');
   const [workQueueId, setWorkQueueId] = useState('');
   const [search, setSearch] = useState('');
+  const [scope, setScope] = useState<{ created_from?: string; created_before?: string }>({});
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filterCount = [
     phaseFilter !== 'all', stateType, flowId, deploymentId, workPoolId, workQueueId,
@@ -109,6 +112,7 @@ export function FlowRunsView() {
 
   useEffect(() => {
     if (!runsPreset) return;
+    setScope({ created_from: runsPreset.created_from, created_before: runsPreset.created_before });
     if (runsPreset.state_type !== undefined) {
       setStateType(runsPreset.state_type);
       setPhaseFilter('all');
@@ -138,6 +142,7 @@ export function FlowRunsView() {
     queryKey: [
       'flow-runs',
       {
+        ...scope,
         stateType,
         phase: phaseFilter !== 'all' && !stateType ? phaseFilter : '',
         flowId,
@@ -150,6 +155,7 @@ export function FlowRunsView() {
     ],
     queryFn: () =>
       api.listFlowRuns({
+        ...scope,
         state_type: stateType || undefined,
         phase: phaseFilter !== 'all' && !stateType ? phaseFilter : undefined,
         flow_id: flowId || undefined,
@@ -273,6 +279,7 @@ export function FlowRunsView() {
   };
 
   const resetFilters = () => {
+    setScope({});
     setPhaseFilter('all');
     setStateType('');
     setFlowId('');
@@ -344,6 +351,16 @@ export function FlowRunsView() {
 
   return (
     <div className="flex flex-col gap-4">
+      {scope.created_from && scope.created_before && (
+        <div className="flex flex-wrap items-center gap-2 text-caption text-[var(--text-secondary)]">
+          <span>{t('ov.window')}</span>
+          <span className="tnum">{formatIsoWithOffset(scope.created_from, resolvedTimeZone)}</span>
+          <span>→</span>
+          <span className="tnum">{formatIsoWithOffset(scope.created_before, resolvedTimeZone)}</span>
+          <button type="button" className="rf-btn rf-btn-xs rf-btn-ghost"
+            onClick={() => { setScope({}); setOffset(0); }}>{t('runs.clearWindow')}</button>
+        </div>
+      )}
       {(runsQ.error || flowsQ.error || depsQ.error || poolsQ.error) && (
         <QueryErrorBanner
           error={runsQ.error || flowsQ.error || depsQ.error || poolsQ.error}

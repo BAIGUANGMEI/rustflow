@@ -8,6 +8,9 @@ export const stateNames: Record<StateType, string> = {
 };
 
 export const zh: Record<TranslationKey, string> = {
+  'ov.rateScope': '完成数 ÷（完成数 + 失败数 + 崩溃数）',
+  'ov.metricScope': '时间范围仅影响流程运行。任务、事件和自动化计数从服务启动时累计。',
+  'runs.clearWindow': '清除时间范围',
   'runs.rowCount': '{n} 条记录',
   'runs.perPage': '每页 {n} 条',
   'runs.cancellable': '可取消 {n} 项',
@@ -267,7 +270,7 @@ export const zh: Record<TranslationKey, string> = {
   'label.reason': '原因',
 
   // Overview
-  'ov.window': '时间窗口',
+  'ov.window': '流程创建时间',
   'ov.kpiFlowRuns': '流程运行数',
   'ov.kpiTaskRuns': '任务运行数',
   'ov.kpiEvents': '事件写入数',
@@ -279,12 +282,12 @@ export const zh: Record<TranslationKey, string> = {
   'ov.completed': '已完成',
   'ov.webhooks': 'Webhook',
   'ov.enabledRules': '启用规则',
-  'ov.throughputTitle': '执行吞吐趋势',
-  'ov.throughputSub': '按时间分桶展示完成、失败与进行中的运行数',
+  'ov.throughputTitle': '流程创建趋势',
+  'ov.throughputSub': '按创建时间展示运行的当前状态，失败数包含崩溃。',
   'ov.distTitle': '状态分布',
-  'ov.distSub': '点击状态条目可跳转筛选运行记录',
+  'ov.distSub': '点击状态，查看该时间范围内的运行。',
   'ov.durationTitle': '近期运行耗时',
-  'ov.durationSub': '点击柱体打开运行详情抽屉',
+  'ov.durationSub': '展示最近 18 次运行，点击柱体查看详情。',
   'ov.recentRuns': '近期运行记录',
   'ov.upcomingTitle': '即将触发的调度',
   'ov.upcomingSub': '基于当前活跃 Deployment 实时计算',

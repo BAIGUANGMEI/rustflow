@@ -1,4 +1,7 @@
 export const en = {
+  'ov.rateScope': 'Completed ÷ (completed + failed + crashed)',
+  'ov.metricScope': 'The window applies to flow runs. Task, event and automation counters cover server uptime.',
+  'runs.clearWindow': 'Clear time range',
   'runs.rowCount': '{n} rows',
   'runs.perPage': '{n} / page',
   'runs.cancellable': '{n} cancellable',
@@ -258,7 +261,7 @@ export const en = {
   'label.reason': 'Reason',
 
   // Overview
-  'ov.window': 'Window',
+  'ov.window': 'Run creation window',
   'ov.kpiFlowRuns': 'Flow Runs',
   'ov.kpiTaskRuns': 'Task Runs',
   'ov.kpiEvents': 'Events Ingested',
@@ -270,12 +273,12 @@ export const en = {
   'ov.completed': 'completed',
   'ov.webhooks': 'webhooks',
   'ov.enabledRules': 'enabled rules',
-  'ov.throughputTitle': 'Execution Throughput',
-  'ov.throughputSub': 'Completed, failed, and in-flight runs bucketed over time',
+  'ov.throughputTitle': 'Flow runs by creation time',
+  'ov.throughputSub': 'Current states of runs created in each interval. Failures include crashes.',
   'ov.distTitle': 'State Distribution',
-  'ov.distSub': 'Click any state to filter Flow Runs',
+  'ov.distSub': 'Select a state to see runs from this window.',
   'ov.durationTitle': 'Recent Run Durations',
-  'ov.durationSub': 'Click any bar to open the Run Inspector',
+  'ov.durationSub': 'Select one of the latest 18 runs to inspect it.',
   'ov.recentRuns': 'Recent Flow Runs',
   'ov.upcomingTitle': 'Upcoming Scheduled Runs',
   'ov.upcomingSub': 'Next executions across active deployments',

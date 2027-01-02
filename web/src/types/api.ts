@@ -391,7 +391,16 @@ export interface FlowRunDetailResponse {
   artifacts: Artifact[];
 }
 
+export interface RunActivity {
+  created_from: string;
+  created_before: string;
+  bucket_us: number;
+  buckets: Record<string, number>[];
+}
+
 export interface FlowRunsQueryParams {
+  created_from?: string;
+  created_before?: string;
   flow_id?: string;
   deployment_id?: string;
   work_pool_id?: string;
