@@ -1035,6 +1035,7 @@ async fn m11_worker_session_fencing_and_stream_backpressure() {
     // StreamWork with max_concurrent = 1 must deliver run1 and NOT claim run2 while run1 is active.
     let mut stream = wc
         .stream_work(v1::StreamWorkRequest {
+            native_gpu_driver: String::new(),
             worker_id: reg_b.worker_id.clone(),
             work_pool_id: pool.id.to_string(),
             max_concurrent: 1,

@@ -365,6 +365,7 @@ impl RustflowWorker {
 
             let request = auth_req(
                 v1::StreamWorkRequest {
+                    native_gpu_driver: String::new(),
                     worker_id: worker_id.clone(),
                     work_pool_id: work_pool_id.clone(),
                     max_concurrent: u32::try_from(self.config.max_concurrent.max(1))

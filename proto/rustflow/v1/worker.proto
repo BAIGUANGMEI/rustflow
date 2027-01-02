@@ -7,6 +7,8 @@ import "rustflow/v1/orchestration.proto";
 
 service WorkerService {
   rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+  rpc ActivateGpus(GpuClaimRequest) returns (GpuClaimResponse);
+  rpc ReleaseGpus(GpuClaimRequest) returns (GpuClaimResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc StreamWork(StreamWorkRequest) returns (stream WorkAssignment);
   rpc PollWork(PollWorkRequest) returns (PollWorkResponse);
@@ -43,7 +45,20 @@ message HeartbeatResponse {
   google.protobuf.Timestamp server_time = 2;
 }
 
+message GpuClaimRequest {
+  string worker_id = 1;
+  string session_id = 2;
+  string flow_run_id = 3;
+  int64 claim_version = 4;
+}
+
+message GpuClaimResponse {
+  repeated string device_uuids = 1;
+}
+
 message StreamWorkRequest {
+  // Only workers implementing the one-shot launch gate advertise this.
+  string native_gpu_driver = 5;
   string worker_id = 1;
   string work_pool_id = 2;
   uint32 max_concurrent = 3;

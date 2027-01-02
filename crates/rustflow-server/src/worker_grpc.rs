@@ -13,7 +13,7 @@ use rustflow_events::EventIngestor;
 use rustflow_proto::convert::datetime_to_proto;
 use rustflow_proto::v1;
 use rustflow_proto::v1::worker_service_server::WorkerService;
-use rustflow_storage::{StorageBackend, WorkClaim};
+use rustflow_storage::{GpuOwner, StorageBackend, WorkClaim};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -185,6 +185,15 @@ impl WorkerGrpcService {
     }
 }
 
+fn gpu_owner(req: v1::GpuClaimRequest) -> Result<GpuOwner, Status> {
+    Ok(GpuOwner {
+        worker_id: parse_id(&req.worker_id, "worker_id")?,
+        session_id: parse_id(&req.session_id, "session_id")?,
+        run_id: parse_id(&req.flow_run_id, "flow_run_id")?,
+        claim_version: req.claim_version,
+    })
+}
+
 fn parse_id<T>(raw: &str, field: &str) -> Result<T, Status>
 where
     T: FromStr,
@@ -323,6 +332,58 @@ impl WorkerService for WorkerGrpcService {
         }))
     }
 
+    async fn activate_gpus(
+        &self,
+        request: Request<v1::GpuClaimRequest>,
+    ) -> Result<Response<v1::GpuClaimResponse>, Status> {
+        let owner = gpu_owner(request.into_inner())?;
+        if !self
+            .storage
+            .can_start_flow_run(
+                owner.run_id,
+                owner.worker_id,
+                owner.session_id,
+                owner.claim_version,
+            )
+            .await
+            .map_err(map_err_to_status)?
+        {
+            return Err(Status::failed_precondition(
+                "GPU assignment no longer current",
+            ));
+        }
+        let ids = self
+            .storage
+            .workers()
+            .activate_gpus(owner)
+            .await
+            .map_err(map_err_to_status)?;
+        if ids.is_empty() {
+            return Err(Status::failed_precondition(
+                "GPU claim missing or already activated",
+            ));
+        }
+        Ok(Response::new(v1::GpuClaimResponse { device_uuids: ids }))
+    }
+
+    async fn release_gpus(
+        &self,
+        request: Request<v1::GpuClaimRequest>,
+    ) -> Result<Response<v1::GpuClaimResponse>, Status> {
+        // A draining session can still prove that its own process exited.
+        let owner = gpu_owner(request.into_inner())?;
+        let released = self
+            .storage
+            .workers()
+            .release_gpus(owner)
+            .await
+            .map_err(map_err_to_status)?;
+        tracing::info!(run=%owner.run_id,version=owner.claim_version,released,"GPU release acknowledged");
+        Ok(Response::new(v1::GpuClaimResponse {
+            device_uuids: vec![],
+        }))
+    }
+
     async fn heartbeat(
         &self,
         request: Request<v1::HeartbeatRequest>,
@@ -413,6 +474,7 @@ impl WorkerService for WorkerGrpcService {
             .get_work_pool(pool_id)
             .await
             .map_err(map_err_to_status)?;
+        let native_driver = req.native_gpu_driver;
         let max_concurrent = req.max_concurrent.clamp(1, MAX_WORK_CLAIM_LIMIT);
 
         let wakeup = self.work_hub.wakeup(pool_id);
@@ -458,16 +520,34 @@ impl WorkerService for WorkerGrpcService {
                             break;
                         }
                     };
-                    if !pool.paused {
+                    let gpu = match rustflow_core::gpu::GpuRequest::from_template(
+                        &pool.base_job_template,
+                    ) {
+                        Ok(gpu) => gpu,
+                        Err(err) => {
+                            permit.send(Err(map_err_to_status(err)));
+                            break;
+                        }
+                    };
+                    let compatible = gpu.is_none()
+                        || (worker_id.is_some()
+                            && session_id.is_some()
+                            && matches!(native_driver.as_str(), "process" | "docker")
+                            && native_driver == pool.pool_type);
+                    if !pool.paused && compatible {
                         match storage
                             .flow_runs()
-                            .claim_pending_flow_runs_with_capacity(
-                                pool_id,
-                                worker_id,
-                                session_id,
-                                1,
-                                Some(max_concurrent),
+                            .claim_native_work(
+                                WorkClaim {
+                                    work_pool_id: pool_id,
+                                    worker_id,
+                                    session_id,
+                                    limit: 1,
+                                    max_active: Some(max_concurrent),
+                                    deployment_id: None,
+                                },
                                 now_utc(),
+                                gpu,
                             )
                             .await
                         {

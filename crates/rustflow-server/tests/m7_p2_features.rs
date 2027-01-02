@@ -762,6 +762,7 @@ async fn stream_work_picks_up_updated_template_and_builtin_block_type_protected(
     let mut worker = WorkerServiceClient::new(ch);
     let mut stream = worker
         .stream_work(v1::StreamWorkRequest {
+            native_gpu_driver: String::new(),
             worker_id: String::new(),
             work_pool_id: pool.id.to_string(),
             max_concurrent: 2,
