@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented here (matching repository `CHANGELOG.md`).
 
+## [0.11.1] — 2027-01-02
+
+### Run activity and drill-downs
+- The overview counts all runs created in the selected window in SQLite and PostgreSQL. State links keep the same time bounds. The success rate uses completed, failed and crashed runs, while the duration chart shows the latest 18 runs.
+
 ## [0.11.0] — 2027-01-02
 
 ### Roomier workbench controls
