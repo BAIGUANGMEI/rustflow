@@ -23,3 +23,20 @@ A single database transaction checks a fresh worker snapshot, claims one schedul
 `rustflow gpu plan --count 1 --min-memory-mib 12288 --min-free-mib 1024` previews a local placement using current hardware. It neither queries server leases nor reserves a card. Inspect the `placement.selected` array and rejection counts. An empty array means the complete set could not be placed.
 
 Use the same constraints in a pool, for example `{"gpu":{"count":1,"min_memory_mib":12288,"min_free_mib":1024}}`. The optional `model` matches the full NVML name ignoring ASCII case. Both thresholds are **per device**, in binary MiB. The scheduler filters ineligible and leased devices, then prefers the smallest adequate total capacity, more free memory and finally UUID order. Use actual NVML capacity instead of nominal advertised memory. These are admission thresholds, never hard memory limits.
+
+## Native launch
+
+Use a dedicated process or Docker work pool. Keep the usual flow command and add the GPU request at the top level of its job template. For example, run `rustflow worker start --pool cuda --name host-a --driver process --gpu` against a pool with this template.
+
+```json
+{
+  "command": ["python", "/jobs/workflow.py"],
+  "gpu": {"count": 1, "min_memory_mib": 8192, "min_free_mib": 1024}
+}
+```
+
+The server requires the matching native driver and a fresh sample. The worker activates the claimed UUIDs once, checks local availability again and passes the exact list through `CUDA_VISIBLE_DEVICES`, `NVIDIA_VISIBLE_DEVICES` and `RUSTFLOW_GPU_UUIDS`. Docker also receives an NVIDIA DeviceRequest with explicit device IDs. Use a local NVIDIA-enabled Docker daemon and keep the job in the foreground. Process visibility relies on trusted code. Do not run untrusted jobs, leave detached children behind, or assign the same boards to an unrelated scheduler.
+
+A confirmed exit, including a failed foreground process, releases the original claim. An uncertain exit or lost activation reply retains the reservation. Check the host before clearing a held lease. An offline worker or completed flow alone is insufficient evidence that the process stopped.
+
+With the Python SDK installed, run `python scripts/test_gpu.py target/debug/rustflow` to start a disposable Process worker and validate a small CUDA kernel (compute capability 8.0 or newer). For a local Docker daemon with `python:3.12-slim` already pulled, run `cargo test -p rustflow-worker --all-features --lib nvidia_device_request_runs_cuda_kernel -- --ignored`. Both checks compare the physical CUDA UUID with the assigned UUID.

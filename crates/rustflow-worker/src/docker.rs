@@ -321,3 +321,28 @@ impl InfraDriver for DockerDriver {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires an NVIDIA GPU, a local GPU-capable Docker engine and python:3.12-slim"]
+    async fn nvidia_device_request_runs_cuda_kernel() {
+        let id = rustflow_gpu::discover().unwrap().remove(0).uuid;
+        let driver = DockerDriver::connect_local(None).unwrap();
+        let mut job=crate::render_job_template(
+            r#"{"image":"python:3.12-slim","env":{"NVIDIA_VISIBLE_DEVICES":"all"},"gpu":{"count":1}}"#,
+            &rustflow_proto::v1::FlowRunMessage::default(),"http://localhost"
+        ).unwrap();
+        job.gpu.as_mut().unwrap().ids = vec![id];
+        job.command = vec![
+            "python".into(),
+            "-c".into(),
+            include_str!("../../../scripts/test_gpu.py").into(),
+            "--kernel-only".into(),
+        ];
+        let result = driver.execute(job, CancellationToken::new()).await.unwrap();
+        assert!(result.success, "{}", result.stderr_tail);
+        assert_eq!(result.stdout_tail.trim(), "25280");
+    }
+}
