@@ -2,6 +2,11 @@
 
 All notable changes to `rustflow` are documented in this file.
 
+## [0.12.5] - 2027-01-02
+
+### GPU workbench
+- Add native GPU requirements in the pool editor. Inspect memory, utilization, temperature and power alongside admission reasons and lease links in the bilingual console. Worker rosters omit registration session IDs.
+
 ## [0.12.4] - 2027-01-02
 
 ### Native GPU execution
